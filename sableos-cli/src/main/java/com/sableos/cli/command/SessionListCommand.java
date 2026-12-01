@@ -28,7 +28,7 @@ public class SessionListCommand implements Runnable {
 
     private static final String QUERY =
         "SELECT session_id, profile_name, status, last_active_at FROM sessions"
-            + " ORDER BY last_active_at DESC";
+            + " ORDER BY last_active_at DESC LIMIT 100";
 
     @Override
     public void run() {

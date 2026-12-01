@@ -17,6 +17,7 @@ import com.sableos.core.agent.AgentService;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.web.GlobalExceptionHandler;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -107,7 +108,7 @@ class SessionApiControllerTest {
   void createUsesWebChannelAndAnonymousUser() throws Exception {
     Session session = new Session("web:anonymous:default", "default", "web", "anonymous");
     when(profileRegistry.exists("default")).thenReturn(true);
-    when(sessionManager.getOrCreate("web", "anonymous", "default")).thenReturn(session);
+    when(sessionManager.open("web", "anonymous", "default", OpenIntent.USAGE)).thenReturn(session);
 
     mvc.perform(
             post("/api/v1/sessions")
@@ -118,7 +119,26 @@ class SessionApiControllerTest {
         .andExpect(jsonPath("$.data.channel").value("web"))
         .andExpect(jsonPath("$.data.userId").value("anonymous"));
 
-    verify(sessionManager).getOrCreate("web", "anonymous", "default");
+    verify(sessionManager).open("web", "anonymous", "default", OpenIntent.USAGE);
+  }
+
+  @Test
+  @DisplayName("建会话_newConversation为true时显式新开")
+  void createWithNewConversationUsesNewIntent() throws Exception {
+    Session session = new Session("web:anonymous:default:fresh", "default", "web", "anonymous");
+    when(profileRegistry.exists("default")).thenReturn(true);
+    when(sessionManager.open("web", "anonymous", "default", OpenIntent.NEW)).thenReturn(session);
+
+    mvc.perform(
+            post("/api/v1/sessions")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"profile\":\"default\",\"newConversation\":true}"
+                        .getBytes(StandardCharsets.UTF_8)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.id").value("web:anonymous:default:fresh"));
+
+    verify(sessionManager).open("web", "anonymous", "default", OpenIntent.NEW);
   }
 
   @Test

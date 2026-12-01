@@ -173,7 +173,7 @@ Skill 绑定通过 Agent 目录下 `skills/` 的相对软连接表达，不写�
 
 | 命令 | 模式 | 说明 |
 | --- | --- | --- |
-| `sableos chat` | 交互对话 | 本地 CLI 交互 |
+| `sableos chat` | 交互对话 | 本地 CLI。`--new` 新开一条，`--session <id>` 继续指定会话 |
 | `sableos serve` | Web Service | 启动 REST API 服务，定时任务随之常驻调度 |
 | `sableos gateway` | 守护进程 | 同时挂载多个渠道 |
 
@@ -183,7 +183,7 @@ Skill 绑定通过 Agent 目录下 `skills/` 的相对软连接表达，不写�
 
 | 资源 | 端点 | 说明 |
 | --- | --- | --- |
-| 会话管理 | `POST /api/v1/sessions` | 创建会话 |
+| 会话管理 | `POST /api/v1/sessions` | 创建会话。默认接着活动的粘性会话；`newConversation: true` 另开一条 |
 | 会话管理 | `POST /api/v1/sessions/{id}/messages` | 发消息 |
 | 会话管理 | `GET /api/v1/sessions` | 列出会话（最近 100 条摘要，可选 `?status=active`） |
 | 会话管理 | `GET /api/v1/sessions/{id}` | 查历史 |

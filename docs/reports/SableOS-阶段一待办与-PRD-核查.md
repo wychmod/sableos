@@ -116,13 +116,13 @@ flowchart LR
 
 ### 6.1 新对话
 
-现状：`session_id = channel:user:profile`，`getOrCreate` 幂等。同一个人、同一个 Agent、同一个入口永远是同一条会话。`POST /api/v1/sessions` 复用旧会话，不是新开一轮。技术债见 [TD-002](../TECH_DEBT.md)。显式新建要同时表达两种调用：人新开一轮，以及第 6.5 节里主会话派出去的子会话。
+现状：使用面已能显式新开，规格见 [017](../../specs/017-explicit-new-session/spec.md)。粘性三段标识仍是 `channel:user:profile`，新开的会话在后面再加一段实例。定时任务和管理台固定会话仍各是一条。技术债见 [TD-002](../TECH_DEBT.md)。第 6.5 节的子会话以后复用这次的新开动作。
 
-- [ ] **定身份方案并写成 spec。** 粘性默认保留：定时任务（`scheduler`）和管理台固定会话（`admin:console:<name>`）继续一条积上下文。使用面另加实例维度，拼接仍只在 `SessionManager.sessionId` 一处。既有三元组 id 要能继续打开。
-- [ ] **能显式新开一条。** 同一 channel、user、profile 下可再有一条独立历史；旧的留着可查。归档后可以新开，而不是又回到被归档的那条。
+- [x] **定身份方案并写成 spec。** 粘性默认保留：定时任务（`scheduler`）和管理台固定会话（`admin:console:<name>`）继续一条积上下文。使用面另加实例维度，拼接仍只在 `SessionManager.sessionId` 一处。既有三元组 id 要能继续打开。
+- [x] **能显式新开一条。** 同一 channel、user、profile 下可再有一条独立历史；旧的留着可查。归档后可以新开，而不是又回到被归档的那条。
 - [ ] **列表分得清。** `GET /api/v1/sessions` 与 `sableos session list` 能区分同一 Agent 下的多条。会话变多后补分页和服务端搜索（现在只取最近 100 条），管理台会话页和对话页共用。
-- [ ] **CLI 能新开一轮。** `sableos chat` 现在每次启动都接着上次。补新开命令（或等价参数），不新开时行为与现在一致。
-- [ ] **改测试口径。** `SessionManagerTest` 里「同一三元组永远同一条」改成「默认粘性，显式新开才是另一条」。有迁移或兼容测试证明旧 id 仍能读。
+- [x] **CLI 能新开一轮。** `sableos chat --new` 新开一条，`--session <id>` 继续指定的一条。活动的粘性会话在不带这两个参数时仍被接着用。
+- [x] **改测试口径。** `SessionManagerTest` 里「同一三元组永远同一条」改成「默认粘性，显式新开才是另一条」。有迁移或兼容测试证明旧 id 仍能读。
 
 ### 6.2 流式
 

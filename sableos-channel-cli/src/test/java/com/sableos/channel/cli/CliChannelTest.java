@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.sableos.core.agent.AgentService;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionManager.OpenIntent;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -48,7 +49,7 @@ class CliChannelTest {
   @DisplayName("逐行转交引擎并打印回复_读到quit退出")
   void run_forwardsEachLine_andStopsOnQuit() {
     Session session = new Session("cli:u:default", "default", "cli", "u");
-    when(sessionManager.getOrCreate("cli", "u", "default")).thenReturn(session);
+    when(sessionManager.open("cli", "u", "default", OpenIntent.USAGE)).thenReturn(session);
     when(agentService.process(eq(session), any())).thenReturn("回复");
 
     ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -67,7 +68,7 @@ class CliChannelTest {
   @DisplayName("EOF等同退出_空行跳过不转交")
   void run_stopsOnEof_andSkipsBlankLines() {
     Session session = new Session("cli:u:default", "default", "cli", "u");
-    when(sessionManager.getOrCreate("cli", "u", "default")).thenReturn(session);
+    when(sessionManager.open("cli", "u", "default", OpenIntent.USAGE)).thenReturn(session);
     when(agentService.process(eq(session), any())).thenReturn("回复");
 
     ByteArrayOutputStream buf = new ByteArrayOutputStream();

@@ -39,8 +39,31 @@ jobs:
           cache: maven
       # Full quality gate: spotless → checkstyle → compile → test → pmd/p3c →
       # spotbugs+findsecbugs. Any violation fails the job.
+      #
+      # ubuntu-26.04 ships Maven 3.9.15, whose default lifecycle resolves
+      # maven-clean-plugin 3.4.1 before compile. A negative hit in the restored
+      # ~/.m2 cache (or a one-off central 404) fails the job in about a second
+      # with "POM is missing" / "Could not find artifact", so the gate never
+      # runs. Drop that cached miss and retry once. Test or later-plugin
+      # failures are not retried.
       - name: mvn verify
-        run: mvn -B clean verify
+        run: |
+          set -euo pipefail
+          log="${RUNNER_TEMP:-/tmp}/mvn-verify.log"
+          set +e
+          mvn -B clean verify 2>&1 | tee "$log"
+          code=${PIPESTATUS[0]}
+          set -e
+          if [[ "$code" -eq 0 ]]; then
+            exit 0
+          fi
+          if grep -q 'maven-clean-plugin' "$log" && grep -q 'could not be resolved' "$log"; then
+            echo "maven-clean-plugin resolution failed; clearing the cached miss and retrying once"
+            rm -rf "${HOME}/.m2/repository/org/apache/maven/plugins/maven-clean-plugin"
+            mvn -B -U clean verify
+          else
+            exit "$code"
+          fi
 
   # 008：白名单规则与存储行为必须三平台一致（Windows 路径分隔符 / 盘符、macOS 大小写）。
   # 只跑聚焦测试，全量门禁仍由上面的 Ubuntu job 承担，避免 macOS runner 拖慢流水线。

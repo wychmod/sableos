@@ -6,12 +6,14 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.session.SessionMessage;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -26,6 +28,8 @@ import org.springframework.data.domain.Sort;
  * D-03/D-04）。
  */
 public class JpaSessionManager implements SessionManager {
+
+  private static final String STATUS_ARCHIVED = "archived";
 
   private final SessionRepository repository;
   private final ObjectMapper mapper;
@@ -53,6 +57,33 @@ public class JpaSessionManager implements SessionManager {
   }
 
   @Override
+  public Session open(String channel, String userId, String profileName, OpenIntent intent) {
+    if (intent == null || intent == OpenIntent.STICKY) {
+      return getOrCreate(channel, userId, profileName);
+    }
+    if (intent == OpenIntent.NEW) {
+      return openNew(channel, userId, profileName);
+    }
+    String id = SessionManager.sessionId(channel, userId, profileName);
+    Optional<SessionEntity> existing = repository.findById(id);
+    if (existing.isEmpty()) {
+      return getOrCreate(channel, userId, profileName);
+    }
+    if (!STATUS_ARCHIVED.equals(existing.get().getStatus())) {
+      return restore(existing.get());
+    }
+    return openNew(channel, userId, profileName);
+  }
+
+  /** 显式新开：新标识、空历史，不改任何已有行。 */
+  private Session openNew(String channel, String userId, String profileName) {
+    String id =
+        SessionManager.sessionId(channel, userId, profileName, UUID.randomUUID().toString());
+    repository.insertIfAbsent(id, channel, userId, profileName, Timestamp.from(Instant.now()));
+    return restore(repository.findById(id).orElseThrow());
+  }
+
+  @Override
   public Optional<Session> get(String sessionId) {
     return repository.findById(sessionId).map(this::restore);
   }
@@ -63,7 +94,7 @@ public class JpaSessionManager implements SessionManager {
     if (entity == null) {
       return false;
     }
-    entity.setStatus("archived");
+    entity.setStatus(STATUS_ARCHIVED);
     // 首次归档才写时间；重复归档保持原值（幂等，便于审计追溯第一次归档时刻）
     if (entity.getArchivedAt() == null) {
       entity.setArchivedAt(Instant.now());

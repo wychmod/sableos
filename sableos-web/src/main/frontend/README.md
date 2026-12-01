@@ -62,7 +62,7 @@ src/
 
 | 方法 | 路径 | 用途 | 页面 |
 | --- | --- | --- | --- |
-| POST | `/sessions` | 建会话（幂等，同 profile + userId 复用） | 会话 |
+| POST | `/sessions` | 建会话。活动的粘性会话会复用；`newConversation: true` 另开一条 | 会话 |
 | POST | `/sessions/{id}/messages` | 发送消息（非流式） | 会话 |
 | GET | `/sessions` | 列出会话（最近 100 条摘要，可选 `?status=`） | 会话 |
 | GET | `/sessions/{id}` | 查询会话与最近历史 | 会话 |

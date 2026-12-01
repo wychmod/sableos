@@ -3,6 +3,7 @@ package com.sableos.channel.cli;
 import com.sableos.core.agent.AgentService;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.trace.TraceContext;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -32,9 +33,21 @@ public class CliChannel {
     this.sessionManager = sessionManager;
   }
 
-  /** 从终端进入交互对话，直到 {@code /quit} 或 EOF。 */
+  /** 从终端进入交互对话，直到 {@code /quit} 或 EOF。不新开时走使用面默认。 */
   public void run(String profileName, String userId) {
-    run(profileName, userId, stdinReader(), System.out);
+    run(profileName, userId, false, null, stdinReader(), System.out);
+  }
+
+  /**
+   * 从终端进入交互对话。
+   *
+   * @param profileName Agent 运行配置名
+   * @param userId 用户标识
+   * @param startNew 为 true 时新开一条，不接着粘性会话
+   * @param sessionId 非空时只继续这一条；不存在则退出且不新建
+   */
+  public void run(String profileName, String userId, boolean startNew, String sessionId) {
+    run(profileName, userId, startNew, sessionId, stdinReader(), System.out);
   }
 
   /**
@@ -46,7 +59,30 @@ public class CliChannel {
    * @param out 输出目标
    */
   void run(String profileName, String userId, BufferedReader in, PrintStream out) {
-    Session session = sessionManager.getOrCreate(TraceContext.CHANNEL_CLI, userId, profileName);
+    run(profileName, userId, false, null, in, out);
+  }
+
+  /**
+   * 交互循环（可见给单测）。先按意图打开会话，再逐行转交。
+   *
+   * @param profileName Agent 运行配置名
+   * @param userId 用户标识
+   * @param startNew 为 true 时新开一条
+   * @param sessionId 指定已有会话；与 {@code startNew} 同时给出，或标识不存在时，不新建
+   * @param in 输入源
+   * @param out 输出目标
+   */
+  public void run(
+      String profileName,
+      String userId,
+      boolean startNew,
+      String sessionId,
+      BufferedReader in,
+      PrintStream out) {
+    Session session = openConversation(profileName, userId, startNew, sessionId, out);
+    if (session == null) {
+      return;
+    }
     out.printf("已连接 Agent [%s]，输入 %s 退出。%n", profileName, QUIT);
     while (true) {
       out.print("> ");
@@ -63,6 +99,35 @@ public class CliChannel {
       String reply = agentService.process(session, line);
       out.println(reply);
     }
+  }
+
+  /**
+   * 按命令行意图打开会话。失败时已经向 {@code out} 写过原因，并保证没有新建行。
+   *
+   * @param profileName Agent 运行配置名
+   * @param userId 用户标识
+   * @param startNew 是否新开
+   * @param sessionId 已有标识；null 表示不指定
+   * @param out 失败原因的输出
+   * @return 打开到的会话；拒绝或标识不存在时为 null
+   */
+  public Session openConversation(
+      String profileName, String userId, boolean startNew, String sessionId, PrintStream out) {
+    if (sessionId != null) {
+      if (startNew) {
+        out.println("不能同时新开并指定会话。");
+        return null;
+      }
+      return sessionManager
+          .get(sessionId)
+          .orElseGet(
+              () -> {
+                out.println("会话不存在: " + sessionId);
+                return null;
+              });
+    }
+    OpenIntent intent = startNew ? OpenIntent.NEW : OpenIntent.USAGE;
+    return sessionManager.open(TraceContext.CHANNEL_CLI, userId, profileName, intent);
   }
 
   /** stdin 的 reader：有 console 用 console reader，否则跟 JVM 默认编码（不硬编码 UTF-8）。 */

@@ -3,6 +3,7 @@ package com.sableos.web.api;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.session.SessionMessage;
 import com.sableos.web.api.dto.CreateSessionRequest;
 import com.sableos.web.api.dto.MessageView;
@@ -55,7 +56,7 @@ public class SessionApiController {
     this.agentCallExecutor = agentCallExecutor;
   }
 
-  /** 建会话：同三元组幂等，返回既有会话与历史。 */
+  /** 建会话：默认接着活动的粘性会话；{@code newConversation=true} 时另开一条空历史。 */
   @PostMapping
   public ApiResponse<SessionView> create(@RequestBody CreateSessionRequest request) {
     if (request == null || request.profile() == null || request.profile().isBlank()) {
@@ -69,8 +70,10 @@ public class SessionApiController {
         (request.userId() == null || request.userId().isBlank())
             ? ApiConstraints.DEFAULT_USER
             : request.userId();
+    OpenIntent intent =
+        Boolean.TRUE.equals(request.newConversation()) ? OpenIntent.NEW : OpenIntent.USAGE;
     return ApiResponse.ok(
-        toView(sessionManager.getOrCreate(ApiConstraints.CHANNEL_WEB, userId, profile)));
+        toView(sessionManager.open(ApiConstraints.CHANNEL_WEB, userId, profile, intent)));
   }
 
   /** 发消息：校验 32KB 上限与会话存在性，处理权交给与 CLI 相同的入口。 */
