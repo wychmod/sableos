@@ -219,7 +219,7 @@ Skill 绑定通过 Agent 目录下 `skills/` 的相对软连接表达，不写�
 
 定时任务的定义仍只写在 `AGENT.md` frontmatter 的 `schedules` 里；上述端点只管理运行状态、执行历史与启停，不管理 cron 定义。通知渠道在 `AGENT.md` 正文按名引用，不进入 frontmatter。
 
-管理台由同一个进程托管在 `/admin`，Swagger UI 在 `/swagger-ui`。端口取 `server.port`（默认 `8080`），环境变量 `SERVER_PORT` 可覆盖。
+管理台由同一个进程托管在 `/admin`，Swagger UI 入口是 `/swagger-ui.html`（302 到 `/swagger-ui/index.html`）。端口取 `server.port`（默认 `8080`），环境变量 `SERVER_PORT` 可覆盖。
 
 ### 构建管理台与启动
 
@@ -238,7 +238,7 @@ java -jar sableos-boot/target/sableos-boot-*.jar serve
 # 4. 验收三面
 curl localhost:8080/api/v1/health   # REST 通
 # 浏览器打开 http://localhost:8080/admin   管理台
-# 浏览器打开 http://localhost:8080/swagger-ui   接口文档
+# 浏览器打开 http://localhost:8080/swagger-ui.html   接口文档（或 /swagger-ui/index.html）
 ```
 
 两条必须知道的约束：

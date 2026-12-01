@@ -400,7 +400,7 @@ Web Service 是 SableOS 的对外完整门面，业务系统通过 REST API 接�
 
 **`GlobalExceptionHandler` 模块。** 统一异常处理，把异常转成标准 JSON 响应信封 `ApiResponse`（`code`、`message`、`data`、`timestamp`；成功与错误共用一个信封）。此信封第24节随白名单管理端点已建于 `sableos-web`，26 节复用、不另建 ErrorBody。
 
-**OpenAPI 文档模块。** 通过 `springdoc-openapi` 自动生成 OpenAPI 3.0 文档，暴露在 `/swagger-ui`。
+**OpenAPI 文档模块。** 通过 `springdoc-openapi` 自动生成 OpenAPI 3.0 文档，入口是 `/swagger-ui.html`（重定向到 `/swagger-ui/index.html`）。
 
 ### 7.2 核心阶段 11 个端点（+ 第 30 节补齐 14 个 Agent 管理端点）
 

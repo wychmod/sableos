@@ -79,6 +79,29 @@ class ScheduleApiControllerTest {
   }
 
   @Test
+  @DisplayName("v2按id读取_未定义GET返回404")
+  void v2GetById_unsupportedMethodReturns404() throws Exception {
+    when(store.find(1L)).thenReturn(Optional.of(task(1L, "demo", "daily", true, false)));
+
+    mvc.perform(get("/api/v2/schedules/1"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404))
+        .andExpect(jsonPath("$.message").value("Resource not found"));
+
+    mvc.perform(get("/api/v2/schedules/99"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404))
+        .andExpect(jsonPath("$.message").value("Resource not found"));
+
+    mvc.perform(get("/api/v2/schedules/not-a-number"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404))
+        .andExpect(jsonPath("$.message").value("Resource not found"));
+
+    verify(store, never()).find(anyLong());
+  }
+
+  @Test
   @DisplayName("v2执行不存在任务_返回404")
   void v2Executions_missingTaskReturns404() throws Exception {
     when(store.find(99L)).thenReturn(Optional.empty());
