@@ -29,6 +29,8 @@ import org.springframework.data.domain.Sort;
  */
 public class JpaSessionManager implements SessionManager {
 
+  private static final String STATUS_ARCHIVED = "archived";
+
   private final SessionRepository repository;
   private final ObjectMapper mapper;
 
@@ -67,7 +69,7 @@ public class JpaSessionManager implements SessionManager {
     if (existing.isEmpty()) {
       return getOrCreate(channel, userId, profileName);
     }
-    if (!"archived".equals(existing.get().getStatus())) {
+    if (!STATUS_ARCHIVED.equals(existing.get().getStatus())) {
       return restore(existing.get());
     }
     return openNew(channel, userId, profileName);
@@ -92,7 +94,7 @@ public class JpaSessionManager implements SessionManager {
     if (entity == null) {
       return false;
     }
-    entity.setStatus("archived");
+    entity.setStatus(STATUS_ARCHIVED);
     // 首次归档才写时间；重复归档保持原值（幂等，便于审计追溯第一次归档时刻）
     if (entity.getArchivedAt() == null) {
       entity.setArchivedAt(Instant.now());
