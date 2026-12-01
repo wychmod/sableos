@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-14
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 **Input**: User description: "第16节需求：Provider——对接大模型的统一入口。背景与价值：Agent 的大脑是 LLM，ReAct 循环每转一圈都要调一次模型；企业场景有三个现实约束——多家模型并存（不同 Agent 用不同家）、模型要能随时换（不锁任何一家厂商）、每次调用要可审计（花了多少 token、失败为什么）。没有统一抽象层，上层代码就会和某家 SDK 耦合死，换模型等于改代码。用户场景：同一实例上运维 Agent 用 deepseek、客服 Agent 用 qwen 并存不串台；改 Agent 的 provider/model 只改配置不碰代码；审计员事后可查每次调用的模型、token、耗时、失败原因。明确不做：ReAct 循环本身、工具的真正执行、fallback/熔断/hedge racing、成本聚合看板、流式响应。"
 

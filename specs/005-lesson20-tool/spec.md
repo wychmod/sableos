@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-16
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 ## Clarifications
 

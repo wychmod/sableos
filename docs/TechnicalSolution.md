@@ -203,7 +203,7 @@ Memory 是 Agent OS 区别于普通 chatbot 的核心能力。三层记忆是完
 
 **三档后端实现（核心阶段一次交付，靠配置 `memory.backend` 选一个）。** 递进对应第 21 节讲的三级演进：
 
-- **`MarkdownMemoryStore`（默认）。** 底层操作 `.sableos/memory/MEMORY.md` 一个 Markdown 文件，按 `## 核心记忆` / `## 归档记忆` 两个 header 分区（详见 5.2）；截断是字符串裁归档段，检索是行匹配（015 起不区分大小写）。零依赖、人可读、git 可跟踪，记忆量不大时的首选。**定位为单机档**：记忆本体在本地文件系统，多副本部署无法共享——分布式部署请选 sqlite（共享 DB）或 mem0 等 DELEGATED 档（FR-016）。
+- **`MarkdownMemoryStore`（默认）。** 按 Profile 分文件。有 Agent 执行上下文时写 `.sableos/agents/<name>/MEMORY.md`，否则回退 `.sableos/memory/<profile>/MEMORY.md`。文件内按 `## 核心记忆` / `## 归档记忆` 两个 header 分区（详见 5.2）；截断是字符串裁归档段，检索是行匹配（015 起不区分大小写）。零依赖、人可读、git 可跟踪，记忆量不大时的首选。**定位为单机档**：记忆本体在本地文件系统，多副本部署无法共享——分布式部署请选 sqlite（共享 DB）或 mem0 等 DELEGATED 档（FR-016）。
 - **`SqliteMemoryStore`。** 记忆按条入库到 `memory_entries` 表（手工建表脚本，与 sessions/审计表同口径），截断变成归档查询的 `LIMIT N`、检索变成 SQL `LIKE`、核心区用 `WHERE scope='CORE'` 全量取。仍**零外部依赖**（复用已有 SQLite），记忆量上千、要结构化查询时的升级档。
 - **`Mem0MemoryStore`。** 接一个**自托管** Mem0 记忆层（数据不出域），Java 侧走 REST 集成，`append/load/recall` 翻译成 Mem0 的 add/get/search——提炼、冲突消解、语义检索都交给 Mem0。凭证与地址走环境变量占位。这是"真需要智能记忆"时的外部集成档，对应第 21 节第十四节"记忆若非核心差异化能力、集成可自托管方案是理性选择"。
 
@@ -215,7 +215,7 @@ Memory 是 Agent OS 区别于普通 chatbot 的核心能力。三层记忆是完
 
 ### 5.2 MEMORY.md 文件设计（默认后端 `MarkdownMemoryStore`）
 
-默认后端的文件位置 `.sableos/memory/MEMORY.md`，内部用两个一级分区组织，每条记忆带日期 header：
+默认后端按 Profile 分文件：有 Agent 执行上下文时是 `.sableos/agents/<name>/MEMORY.md`，否则是 `.sableos/memory/<profile>/MEMORY.md`。文件内部用两个一级分区组织，每条记忆带日期 header：
 
 ![MEMORY.md 内部结构：核心记忆区永远保留，截断和检索只作用在归档记忆区](images/docs-memory-structure.svg)
 
@@ -266,17 +266,19 @@ SableOS 内部统一的 Tool 抽象接口。内置 Tool、`@Tool` 注解的 Plug
 
 ![Tool 调用流程：LLM 决定调用 → SableOS 执行 → 外部世界 → 结果回填](images/docs-tool-flow.svg)
 
-### 6.2 内置 Tool（九个）
+### 6.2 内置 Tool（十四个）
 
-核心阶段提供九个内置 Tool，分五组：
+v0.1.0 注册十四个内置 Tool。最初方案列了九个，实现时又补了 `edit_file`、`grep`、`glob`、`ask_user`、`web_search`，仍走同一套 `SableTool` 与沙箱。
 
-- **`FileTools`**：`read_file`、`write_file`、`list_dir`，执行前调用 `Sandbox.enforce(...)` 做路径白名单检查
-- **`ShellTools`**：`shell` Tool 直接执行白名单内的可执行文件与参数数组，带超时；不经 Shell 解释
+- **`FileTools`**：`read_file`、`write_file`、`list_dir`、`edit_file`、`grep`、`glob`。文件类执行前调用 `Sandbox.enforce(...)` 做路径白名单检查
+- **`ShellTools`**：`shell` 直接执行白名单内的可执行文件与参数数组，带超时；不经 Shell 解释
 - **`HttpTools`**：`http_get`、`http_post`，带域名白名单
 - **`MemoryTools`**：`save_memory`、`recall_memory`（归 Memory 模块，但作为内置 Tool 注册）
-- **`NotifyTools`**：`notify`（把消息推送到全局注册表中按名引用的通知渠道，详见 6.8）
+- **`NotifyTools`**：`notify`。这个工具直接实现 `SableTool`，不是 `@Tool` 注解来源。把消息推送到全局注册表中按名引用的通知渠道，详见 6.8
+- **`InteractionTools`**：`ask_user`。`serve` 和 `gateway` 没有可阻塞的标准输入，调用会立刻失败
+- **`WebSearchTools`**：`web_search`
 
-这九个覆盖"让 Agent 能读写文件、跑命令、调外部 API、记事、往外推通知"的最短链路。
+这十四个覆盖读写与局部修改文件、搜索、跑命令、调外部 API、记事、问人、上网检索和往外推通知。
 
 ![Plugin Tool 三档：零代码 AGENT.md 目录+MCP、轻代码自写 MCP server、重代码 @Tool Java Bean，门槛从低到高](images/docs-plugin-tool-tiers.svg)
 
@@ -483,10 +485,11 @@ Web Service 是 SableOS 的对外完整门面，业务系统通过 REST API 接�
 
 ```text
 .sableos/
-├── agents/            # 每个子目录 = 一个 Agent（AGENT.md + skills/软连接 + scripts/ REFERENCE.md）
+├── agents/            # 每个子目录 = 一个 Agent（AGENT.md + 该 Agent 的 MEMORY.md + skills/软连接 + scripts/ REFERENCE.md）
 ├── skills/            # 公共 Skill 实体库（SKILL.md + 可选附属资源）
 ├── memory/
-│   └── MEMORY.md      # 长期记忆
+│   └── <profile>/
+│       └── MEMORY.md  # 无 Agent 上下文时的回退；有上下文时写在 agents/<name>/MEMORY.md
 ├── mcp_servers.yaml   # MCP 配置
 ├── sessions/          # Session 数据
 ├── logs/              # 日志
@@ -655,7 +658,7 @@ session list
 
 ## 10. 项目工程结构
 
-SableOS 是 Maven 多模块项目，由 14 个模块组成：
+SableOS 的目标是 14 个模块。v0.1.0 的 parent POM 已包含 `core`、`provider`、`memory`、`tool`、`channel-cli`、`web`、`storage`、`cli`、`boot` 这 9 个。`persona`、`knowledge`、`channel-feishu`、`channel-wecom`、`channel-dingtalk` 仍是目标清单，仓库里还没有对应模块：
 
 | 模块名 | 职责 |
 | -------- | ------ |

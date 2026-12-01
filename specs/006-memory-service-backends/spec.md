@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-16
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 **Input**: User description: "第22节需求：sableos-memory——长期记忆可插拔门面与三档后端"
 

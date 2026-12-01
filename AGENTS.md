@@ -2,7 +2,7 @@
 
 > **本文件（`AGENTS.md`）是仓库内 AI coding agent 的唯一权威指南**，Claude Code、Codex、Cursor 等一律读这一份。`CLAUDE.md` 只是指向本文件的入口，不含任何项目内容 —— 两边冲突时以本文件为准，且只需维护本文件。
 >
-> SableOS 目前处于**文档先行阶段**：主体开发尚未开始，仓库里现有 `docs/`（六份文档）、`design/`（设计留档）、`website/`（线上站点）与 Maven 多模块骨架。动手写代码前，先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
+> v0.1.0 的运行时已经落地：parent POM 交付 9 个模块，第 16–31 节的规格与验收在 `specs/`。人格库、知识库和三个 IM 渠道模块仍是目标，还没有建库。动手前先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
 
 ## 1. 项目是什么
 
@@ -20,7 +20,9 @@ SableOS 是一个**企业能完全掌控的、Java 原生的、私有可审计�
 
 ## 2. 仓库现状
 
-- 仓库当前包含：`docs/` 六份文档、`design/` 设计留档、`website/` 线上站点、`README.md`、`AGENTS.md`（本文件）、`CLAUDE.md`（指向本文件的入口），以及 **Maven 多模块骨架**（2026-09-27 初始化）：parent POM + 9 个核心模块（core / provider / memory / tool / channel-cli / web / storage / cli / boot），`mvn clean package` 可通过，`sableos-boot` 产出可执行 fat JAR。
+> v0.1.0 时，下面时间线里的 9 个模块已经是可运行的运行时。人格库、知识库和三个 IM 渠道仍然没有模块目录。第 16–31 节的规格与验收在 `specs/`。
+
+- 仓库当前包含：`docs/` 六份文档、`design/` 设计留档、`website/` 线上站点、`README.md`、`AGENTS.md`（本文件）、`CLAUDE.md`（指向本文件的入口），以及 **Maven 多模块工程**（2026-09-27 按 9 个模块初始化）：parent POM + core / provider / memory / tool / channel-cli / web / storage / cli / boot。`mvn clean package` 可通过，`sableos-boot` 产出可执行 fat JAR。
 - **工程地基已于 2026-10-12 落地**（按 `sableos-init` skill 执行，提交链 `b37e5f4`→`1ac85d3` + `24dd3b8`）：依赖版本锁定、结构化日志、Actuator/Prometheus、虚拟线程、统一响应信封 + `GlobalExceptionHandler` + OpenAPI、四层质量门槛（见 5.3）、`ci.yml` 与本地钩子。
 - **链路标识（traceId）已于 2026-10-14 落地**（提交链 `a206f1a`→`91505fc`→`2b3a691`）：`com.sableos.core.trace` 内核（W3C `traceparent` 解析 + 快照式跨线程传播）、web 侧 `TraceFilter`、boot 侧唯一 `TaskDecorator`、信封第 5 字段 `traceId`。审计表的 `trace_id` 列已随按节迁移落地（`db/migration/{sqlite,postgresql}/V1__llm_calls.sql`、`V2__tool_invocations.sql`；第三表 `sessions` 归 18 节）。
 - 骨架按《技术方案》第 13 章第一周的 9 模块口径落地；第 10 章的 14 模块清单（多 persona / knowledge / 三渠道模块）在实施到对应能力时再补模块。各模块依赖按实施节奏补齐：storage 的 JPA / SQLite / Flyway 已就位，provider 的 Spring AI Alibaba 等随 US1 加入。
@@ -141,7 +143,7 @@ design/assets/*.svg           ->  website/assets/img/*  （线上产物）
 
 ## 7. 模块与范围
 
-SableOS 是 Maven 多模块项目，**以《技术方案》第 10 章为准，共 14 个模块**：
+SableOS 的目标清单以《技术方案》第 10 章为准，共 14 个模块。v0.1.0 已交付其中 9 个（`core`、`provider`、`memory`、`tool`、`channel-cli`、`web`、`storage`、`cli`、`boot`）。下表里的 `persona`、`knowledge` 和三个渠道模块还没有对应目录：
 
 | 模块名 | 职责 |
 | --- | --- |
@@ -210,8 +212,8 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 
 | 事项 | 状态与口径 |
 | --- | --- |
-| 架构/流程图 | `docs/` 12 处图片引用（`TechnicalSolution.md` 11 + `sableos.md` 1）统一指向 `images/*.svg`；`logo.svg` 已于 2026-09-29 换新。**剩余 11 张未绘制，引用悬空**（清单见 `design/README.md`）。 |
-| 文档修订不同步 | 以《技术方案》为准：① 模块数 `AiProgrammingGuide.md` 五处（35/176/204/405/481 行）与 §13 第一周仍写 9，实际 14；② CLI 子命令 §8.7 写 12、§10 写 13（025 起加 `agent import`）；③ 验收 Demo `DemandAnalysis.md` §13 写"两个"、`TechnicalSolution.md` §11.5/12/15 写三个（多"每日 GitHub 日报"）——**以技术方案为准**；④ 长期记忆 §5.1 写"三档一次交付"，实际只有 Markdown（默认）+ SQLite，Mem0 后置（原 D-04 随 `17e2cfc` 移除，22 节 Memory 落地时补研究记录）。 |
+| 架构/流程图 | `docs/images/` 下 11 张架构图和 `logo.svg` 已入库，引用不再悬空。`architecture.svg` 仍是早期冷灰蓝，和现行品牌色不一致。 |
+| 文档修订不同步 | 目标 14 模块、v0.1.0 已交付 9 个。`AiProgrammingGuide.md` 里「第一周骨架 9 个模块」是历史口径，不是第 10 章的目标数。CLI 子命令以代码为准。三个业务 Agent 以第 31 节为准。长期记忆三档（Markdown / SQLite / Mem0）都有实现；Mem0 的外部服务联通仍是可选验收。 |
 | Boot 4.x 迁移 | 3.5.16 是 Boot 3.5 OSS 线终版，Spring Framework 6.2.19 的 6 条 CVSS≥8 CVE 在 OSS 线**无修复版**，过渡期以抑制放行（5.3 节，**抑制移除条件 = 迁移落地**）。须联动 Spring AI 1.1.x→2.x、springdoc 2.8→3.x、JUnit 6，单独排 Spec-Kit 任务，**勿在业务 task 里顺手升级**。 |
 
 ### B. 已落地索引

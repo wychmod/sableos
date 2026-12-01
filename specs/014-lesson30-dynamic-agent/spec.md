@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-31
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 **Input**: User description: "第30节需求：动态管理 Agent——上传即上线、可生成、可浏览（口径以实现回写 §5 为准）"
 

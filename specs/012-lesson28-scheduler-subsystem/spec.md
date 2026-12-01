@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-31
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 **Input**: User description: "第28节需求：定时任务子系统与通知渠道注册表——让底座在无人值守时也持续正确"
 

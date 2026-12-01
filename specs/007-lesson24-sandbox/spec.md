@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-27
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 **Input**: User description: "第24节需求：Sandbox 白名单校验——为工具执行砌一道可演进的墙，核心阶段只做应用层白名单"
 

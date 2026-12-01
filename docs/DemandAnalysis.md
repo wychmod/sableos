@@ -203,11 +203,12 @@ sableos init   # 在当前目录下创建 .sableos/ 工作区
 
 ```text
 .sableos/
-├── agents/            # 每个子目录 = 一个 Agent（AGENT.md + skills/软连接 + scripts/ REFERENCE.md）
+├── agents/            # 每个子目录 = 一个 Agent（AGENT.md + 该 Agent 的 MEMORY.md + skills/软连接 + scripts/ REFERENCE.md）
 ├── skills/            # 公共 Skill 实体库（每个子目录一个 SKILL.md + 可选附属资源）
 ├── output/            # Agent 产出物
 ├── memory/
-│   └── MEMORY.md      # 长期记忆文件
+│   └── <profile>/
+│       └── MEMORY.md  # 无 Agent 上下文时的回退；有上下文时写在 agents/<name>/MEMORY.md
 ├── sessions/          # 会话历史
 ├── logs/              # 结构化日志
 ├── AGENTS.md          # Bootstrap：项目级 agent 行为说明
@@ -318,7 +319,7 @@ ReAct 循环是 Agent 的核心工作机制，也是 SableOS 最关键的一段�
 
 #### 长期记忆（极简版）
 
-- 存在 `.sableos/memory/MEMORY.md` 一个 Markdown 文件，跨所有对话保留
+- 第 30 节起按 Agent 分文件：有执行上下文时落在 `.sableos/agents/<name>/MEMORY.md`，否则回退 `.sableos/memory/<profile>/MEMORY.md`。同一个 Agent 的多次对话共享这一份
 - Agent 通过两个内置 Tool 主动读写：
   - `save_memory(content)`：把要长期记住的事追加到 MEMORY.md
   - `recall_memory(query)`：按关键词检索 MEMORY.md 里的相关内容
@@ -650,7 +651,7 @@ Session 超时无消息 → 结束，对话历史归档可查
 
 ### Memory（文件形态，非数据库表）
 
-长期记忆是 `.sableos/memory/MEMORY.md` 一个 Markdown 文件，按追加方式写入，无结构化 schema。扩展阶段引入向量库后，Memory 才有结构化的 embedding 存储。
+长期记忆默认是 Markdown 文件，按追加方式写入，无结构化 schema。第 30 节起，有 Agent 执行上下文时落在 `.sableos/agents/<name>/MEMORY.md`，否则回退 `.sableos/memory/<profile>/MEMORY.md`。扩展阶段引入向量库后，Memory 才有结构化的 embedding 存储。
 
 ### Tool Invocation（记录每次 Tool 调用）
 
