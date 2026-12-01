@@ -27,6 +27,15 @@ public class FileTools {
   /** grep / glob 单次返回上限，防超大目录撑爆上下文。 */
   private static final int MAX_MATCHES = 200;
 
+  /** read_file 缺省起始行（1 起算）。 */
+  private static final int DEFAULT_READ_OFFSET = 1;
+
+  /** read_file 单次最多返回的行数，也是缺省 limit。 */
+  private static final int MAX_READ_LINES = 2000;
+
+  /** 行号右对齐宽度：{@code %6d}。 */
+  private static final int LINE_NUMBER_WIDTH = 6;
+
   /** 截断标注：到限且仍有命中时追加。 */
   private static final String TRUNCATION_NOTE = "...（已达 " + MAX_MATCHES + " 条上限，结果截断）";
 
@@ -39,18 +48,97 @@ public class FileTools {
     this.sandbox = sandbox;
   }
 
-  @Tool(name = "read_file", description = "读取指定路径的文本文件内容")
-  public String readFile(@ToolParam(description = "要读取的文件路径") String path) {
+  @Tool(name = "read_file", description = "读取文本文件的指定行范围，返回带行号的内容")
+  public String readFile(
+      @ToolParam(description = "文件路径") String path,
+      @ToolParam(required = false, description = "起始行号，从 1 开始，默认 1") Integer offset,
+      @ToolParam(required = false, description = "最多读取行数，默认 2000，上限 2000") Integer limit) {
     sandbox.enforce(new SandboxAction(ActionType.FILE_READ, path));
+    int start = offset == null ? DEFAULT_READ_OFFSET : offset;
+    rejectInvalidRange(start, limit);
+    boolean limitClamped = limit != null && limit > MAX_READ_LINES;
+    int maxLines = limit == null ? MAX_READ_LINES : Math.min(limit, MAX_READ_LINES);
     Path file = Path.of(path);
     if (!Files.isRegularFile(file)) {
       throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
     }
+    List<String> lines = readLines(file, path);
+    if (lines.isEmpty()) {
+      // 空文件优先于「起始行超出范围」：默认从第 1 行读一个 0 行文件，应告诉模型它是空的。
+      if (start == DEFAULT_READ_OFFSET) {
+        return "（空文件）";
+      }
+      return outOfRange(lines.size(), start);
+    }
+    if (start > lines.size()) {
+      return outOfRange(lines.size(), start);
+    }
+    int end = Math.min(lines.size(), start + maxLines - 1);
+    StringBuilder out = new StringBuilder();
+    for (int lineNo = start; lineNo <= end; lineNo++) {
+      if (out.length() > 0) {
+        out.append('\n');
+      }
+      out.append(formatLine(lineNo, lines.get(lineNo - 1)));
+    }
+    // 读到末页不追加截断提示；limit 超过上限时，把「上限 2000」写进截断提示。
+    if (end < lines.size()) {
+      out.append('\n');
+      out.append(truncationNote(lines.size(), start, end, limitClamped));
+    }
+    return out.toString();
+  }
+
+  /** offset 或 limit 小于 1：抛出点名参数的 {@link IllegalArgumentException}。执行器把它收成失败结果，模型看不到裸栈。 */
+  private static void rejectInvalidRange(int start, Integer limit) {
+    boolean badOffset = start < DEFAULT_READ_OFFSET;
+    boolean badLimit = limit != null && limit < 1;
+    if (badOffset && badLimit) {
+      throw new IllegalArgumentException(
+          "参数错误：offset 必须从 1 开始（实际为 " + start + "），limit 必须大于等于 1（实际为 " + limit + "）");
+    }
+    if (badOffset) {
+      throw new IllegalArgumentException("参数错误：offset 必须从 1 开始，实际为 " + start);
+    }
+    if (badLimit) {
+      throw new IllegalArgumentException("参数错误：limit 必须大于等于 1，实际为 " + limit);
+    }
+  }
+
+  private static List<String> readLines(Path file, String path) {
     try {
-      return Files.readString(file);
+      return Files.readAllLines(file);
     } catch (IOException e) {
       throw new UncheckedIOException("读取文件失败: " + path, e);
     }
+  }
+
+  /** 行号右对齐 6 位 + TAB + 原文。分隔用 TAB，避免正文里的冒号和 grep 的 {@code 文件:行号:内容} 撞车。 */
+  private static String formatLine(int lineNumber, String text) {
+    return String.format("%" + LINE_NUMBER_WIDTH + "d\t%s", lineNumber, text);
+  }
+
+  /** 未读到末尾时的截断提示。{@code limitClamped} 时在同一句里说明上限。 */
+  private static String truncationNote(int total, int from, int to, boolean limitClamped) {
+    StringBuilder note = new StringBuilder();
+    note.append("\u2026（共 ")
+        .append(total)
+        .append(" 行，已显示 ")
+        .append(from)
+        .append('\u2013')
+        .append(to)
+        .append("；用 offset=")
+        .append(to + 1)
+        .append(" 继续");
+    if (limitClamped) {
+      note.append("；上限 ").append(MAX_READ_LINES);
+    }
+    note.append('）');
+    return note.toString();
+  }
+
+  private static String outOfRange(int total, int start) {
+    return "（文件共 " + total + " 行，起始行 " + start + " 超出范围）";
   }
 
   @Tool(name = "write_file", description = "把内容写入指定路径的文件（覆盖写）")

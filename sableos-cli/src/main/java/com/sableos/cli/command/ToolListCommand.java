@@ -25,7 +25,7 @@ public class ToolListCommand implements Runnable {
 
     /** 静态内置工具面（名称 + 一行简述），与第 20 节注册表登记一致。 */
     private static final String[][] BUILTIN_TOOLS = {
-      {"read_file", "读取指定路径的文本文件内容"},
+      {"read_file", "读取文本文件的指定行范围，返回带行号的内容"},
       {"write_file", "把内容写入指定路径的文件（覆盖写）"},
       {"list_dir", "列出指定目录下的文件和子目录名"},
       {"shell", "执行已在白名单中的可执行文件（参数原样、不经 Shell 解释）"},
