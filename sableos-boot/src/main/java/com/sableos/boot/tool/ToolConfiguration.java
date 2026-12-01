@@ -10,6 +10,7 @@ import com.sableos.tool.builtin.InteractionTools;
 import com.sableos.tool.builtin.NotifyTools;
 import com.sableos.tool.builtin.ShellTools;
 import com.sableos.tool.builtin.TodoTools;
+import com.sableos.tool.builtin.WebFetchTools;
 import com.sableos.tool.builtin.WebSearchTools;
 import com.sableos.tool.interaction.ConsoleUserInteraction;
 import com.sableos.tool.interaction.UnsupportedUserInteraction;
@@ -128,6 +129,8 @@ public class ToolConfiguration {
     registry.registerAnnotated(new HttpTools(sandbox, restClient));
     registry.registerAnnotated(new InteractionTools(userInteraction));
     registry.registerAnnotated(new WebSearchTools(searchProvider));
+    // 手动跟随重定向，每一跳都再 enforce；客户端本身仍禁止自动跳转。
+    registry.registerAnnotated(new WebFetchTools(sandbox, restClient));
     // 任务清单按当前会话放内存，不落库；工具自己拒绝缺失的会话 / Profile。
     registry.registerAnnotated(new TodoTools(new InMemoryTodoStore()));
     // 28 节：notify 每次执行从全局注册表解析渠道，改渠道无需重启 Agent。

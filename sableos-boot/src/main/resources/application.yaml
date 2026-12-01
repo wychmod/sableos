@@ -123,7 +123,7 @@ sableos:
       propagate-w3c: true
 
   # --- 出站 HTTP 超时（28 节）---
-  # 共享 RestClient 供 http_get / http_post / notify / web search 使用；定时任务跑在 4 线程的
+  # 共享 RestClient 供 http_get / http_post / notify / web search / web_fetch 使用；定时任务跑在 4 线程的
   # 调度池上，无界等待会让一个挂死的对端占住槽位，故必须有界（课件 §2.4）。
   http:
     connect-timeout: 10s

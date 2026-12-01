@@ -79,6 +79,10 @@
          用于把"结构性纪律"变成 CI 红线（见 sableos-tool 的 ToolSandboxWiringTest）。 -->
     <archunit.version>1.4.1</archunit.version>
 
+    <!-- web_fetch 的 HTML 解析（唯一新增依赖）。1.24.1 无已知 CVE；
+         CVE-2026-75140（XmlTreeBuilder 内存耗尽）已在 1.23.2 修复。 -->
+    <jsoup.version>1.24.1</jsoup.version>
+
     <!-- 开发规范：Google 格式（Spotless）+ 阿里 P3C（PMD 6.x，2.1.1 为兼容线）+ Checkstyle 兜底 -->
     <spotless.version>2.43.0</spotless.version>
     <maven-pmd-plugin.version>3.21.2</maven-pmd-plugin.version>
@@ -265,6 +269,12 @@
         <artifactId>archunit-junit5</artifactId>
         <version>${archunit.version}</version>
         <scope>test</scope>
+      </dependency>
+      <!-- jsoup：web_fetch 把 HTML 转成 Markdown。无传递依赖，版本只在这里锁。 -->
+      <dependency>
+        <groupId>org.jsoup</groupId>
+        <artifactId>jsoup</artifactId>
+        <version>${jsoup.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

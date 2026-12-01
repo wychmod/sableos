@@ -10,6 +10,7 @@ import com.sableos.tool.builtin.InteractionTools;
 import com.sableos.tool.builtin.NotifyTools;
 import com.sableos.tool.builtin.ShellTools;
 import com.sableos.tool.builtin.TodoTools;
+import com.sableos.tool.builtin.WebFetchTools;
 import com.sableos.tool.builtin.WebSearchTools;
 import com.sableos.tool.interaction.UnsupportedUserInteraction;
 import com.sableos.tool.sandbox.PermissiveSandbox;
@@ -38,6 +39,7 @@ class SableToolContractTest {
     registry.registerAnnotated(new HttpTools(sandbox, restClient));
     registry.registerAnnotated(new InteractionTools(new UnsupportedUserInteraction()));
     registry.registerAnnotated(new WebSearchTools(query -> List.of()));
+    registry.registerAnnotated(new WebFetchTools(sandbox, restClient));
     registry.registerAnnotated(new TodoTools(new InMemoryTodoStore()));
     registry.register(new NotifyTools(sandbox, (target, content) -> {}, Map.of()));
     return registry.all().stream().map(tool -> Arguments.of(tool.getName(), tool));
