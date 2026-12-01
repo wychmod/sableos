@@ -5,7 +5,7 @@ import picocli.CommandLine.Command;
 /**
  * 轻命令：列出内置工具面。不起 Spring、秒回。
  *
- * <p>输出静态内置清单（13 个）；运行期实时清单（含 MCP 连接结果）由运行期引擎持有，归第 26 节 Web 管理台——轻命令不启动 Spring、
+ * <p>输出静态内置清单（14 个）；运行期实时清单（含 MCP 连接结果）由运行期引擎持有，归第 26 节 Web 管理台——轻命令不启动 Spring、
  * 无法枚举运行期工具表，故此处只列静态内置面，如实标注、不造假数据。
  */
 @Command(
@@ -38,6 +38,7 @@ public class ToolListCommand implements Runnable {
       {"ask_user", "向当前用户提问并等待回答（无人值守渠道明确报不支持）"},
       {"web_search", "用搜索引擎检索网页，返回标题、链接和摘要列表"},
       {"notify", "向已注册的通知渠道推送一条消息（渠道注册表归后续节）"},
+      {"todo_write", "创建或更新当前会话的任务清单（每次传全量列表）"},
     };
 
     @Override
