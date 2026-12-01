@@ -136,6 +136,9 @@ class ReactAssemblyTest {
     assertThat(toolCatalog.find("todo_write")).isNotNull();
     assertThat(toolCatalog.find("todo_write").getDescription())
         .isEqualTo("创建或更新当前会话的任务清单（每次传全量列表）");
+    assertThat(toolCatalog.find("web_fetch")).isNotNull();
+    assertThat(toolCatalog.find("web_fetch").getDescription())
+        .isEqualTo("抓取网页并返回正文（HTML 转 Markdown），用于阅读搜索结果");
     assertThat(toolCatalog.toolsFor(profile)).isEmpty();
     // 22 节：PromptBuilder 的 MemoryProvider 必须是 MemoryServiceImpl（16 节的 null 占位已删）
     assertThat(memoryProvider).isInstanceOf(MemoryServiceImpl.class);

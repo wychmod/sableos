@@ -10,8 +10,9 @@ import org.springframework.ai.tool.ToolCallback;
  * {@code @Tool} 注解管道的机制本体：把 Spring AI 扫描出的 {@link ToolCallback}（schema 已自动生成）包装成 {@link
  * SableTool}——内置工具与业务方方式三共用这条管道（技术方案 §6.5/§6.6）。
  *
- * <p>宪法 III：这里只借 Spring AI 的 schema 生成与方法反射调用；执行的发起方是 ToolExecutor， 不存在框架自动执行路径。异常不捕获——ToolExecutor
- * 统一转失败结果并落审计。
+ * <p>宪法 III：这里只借 Spring AI 的 schema 生成与方法反射调用；执行的发起方是 ToolExecutor，
+ * 不存在框架自动执行路径。未声明的异常不捕获——ToolExecutor 统一转失败结果并落审计。{@link ToolFailureException} 是唯一的例外：{@code @Tool}
+ * 方法的返回值只能表达成功，需要区分「不可重试 / 可重试」时抛它，这里还原成 {@link ToolResult#failure}。其它异常仍原样上抛。
  */
 public class AnnotatedToolAdapter implements SableTool {
 
@@ -44,7 +45,27 @@ public class AnnotatedToolAdapter implements SableTool {
 
   @Override
   public ToolResult execute(JsonNode input) {
-    String output = callback.call(input == null ? "{}" : input.toString());
-    return ToolResult.success(output);
+    try {
+      String output = callback.call(input == null ? "{}" : input.toString());
+      return ToolResult.success(output);
+    } catch (RuntimeException ex) {
+      ToolFailureException signal = signalOf(ex);
+      if (signal == null) {
+        throw ex;
+      }
+      return ToolResult.failure(signal.getMessage(), signal.isRetryable());
+    }
+  }
+
+  /** Spring AI 会把工具方法抛出的异常包进 {@code ToolExecutionException}，沿 cause 链找回信号。 */
+  private static ToolFailureException signalOf(Throwable error) {
+    Throwable current = error;
+    while (current != null) {
+      if (current instanceof ToolFailureException signal) {
+        return signal;
+      }
+      current = current.getCause();
+    }
+    return null;
   }
 }

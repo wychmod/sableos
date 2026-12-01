@@ -17,9 +17,9 @@ import org.springframework.web.client.RestClient;
 /**
  * 重定向不跟随验收（沙箱 SSRF 回归锁）。
  *
- * <p>共享 {@link RestClient} 被 {@code http_get} / {@code http_post} / {@code notify} / web search
- * 共用，而这些工具都只在**发请求前**校验一次域名白名单（{@code sandbox.enforce(HTTP_REQUEST, url)}）。 一旦客户端自行跟随 30x，第二跳的
- * {@code Location} 就完全绕过了白名单——白名单内主机返回 302 指向 {@code 169.254.169.254} 或任意内网端口，就能把沙箱读穿。
+ * <p>共享 {@link RestClient} 被 {@code http_get} / {@code http_post} / {@code notify} / web search /
+ * {@code web_fetch} 共用。前四者只在发请求前校验一次域名白名单；{@code web_fetch} 自己手动跟随并在每一跳再 {@code enforce}。 一旦客户端自行跟随
+ * 30x，第二跳的 {@code Location} 就完全绕过了白名单——白名单内主机返回 302 指向 {@code 169.254.169.254} 或任意内网端口，就能把沙箱读穿。
  *
  * <p>此前用 {@code SimpleClientHttpRequestFactory}（基于 {@code HttpURLConnection}），其实例级 {@code
  * getInstanceFollowRedirects()} 默认就是 {@code true}，白名单因此形同虚设。本测试用一个 「302 跳到本站另一个端口」的本地服务锁住这个行为。
