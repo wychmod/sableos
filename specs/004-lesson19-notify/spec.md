@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-15
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 **Input**: User description: "第19节需求：Notify（出站通知）——入站有 Channel 负责『消息怎么进来』，Notify 补对称的另一半：『结果怎么主动送出去』。背景与价值：CLI 和 Web Service 都是『人推』——有人发起一次调用、Agent 处理完把响应同步返回给发起者，不需要额外的推送机制；但一旦触发源变成『到点自动』（定时查天气、每日科技新闻汇总），这条链路就断了——没有人在另一端等着接收响应，Agent 必须主动把结果送到人能看到的地方。没有这个模块，每个业务方定义 Agent 时都要自己手写『调 http_post 打 webhook URL』或各配一份 IM 的 MCP server——重复且不统一。Notify 把『往外推一条消息』这件最常见的事统一掉，也是后续 Memory、Sandbox 会反复用到的『接口先行』设计习惯的第一次亮相，是 25 节定时模块与 31 节 Demo 的出口。用户场景：①每天早上自动查天气、生成穿搭建议并主动推送到配置好的群，无人等待、无需人工干预；②对话里直接让 Agent 推送一条测试消息并确认『已推送』；③运营方把通知从 A 群换到 B 群只改运行时配置，不碰代码、不改对话、不重启。功能需求：FR1 出站通知抽象（接口语汇零渠道特有词，通知目标=渠道类型+一份配置映射）；FR2 核心阶段一档通用 webhook 实现（把内容包成 JSON 发一次 POST、地址取自配置不得硬编码、对端非成功响应与连接失败必须异常上抛绝不静默吞掉、失败走工具执行统一审计路径）；FR3 notify 内置工具（content 必传、channel 可选按全局注册表渠道名引用、缺省取第一个、未注册/未配置明确报错零请求；注册表本体随后续节）；FR4 发出前预留域名白名单校验位（与 http_post 共享机制，实现归 23/24 节）；FR5 渠道配置属运行时配置、不出现在对话与工具签名、凭证走环境变量占位。明确不做：企微/飞书/钉钉专用 API（签名算法、AccessToken 刷新）留扩展阶段；Sandbox 校验本身不实现；入站/出站不合并抽象；notify 完整接线（@Tool 注册归 20 节、Sandbox.enforce 归 23/24 节）不在本轮可独立验证范围。验收标准：可自动化部分由课件『验收 harness』承载（mvn test 全绿即通过）——第一批：POST 一次/body 带 content、地址来自配置非硬编码、5xx 异常上抛、缺 url 报错点名零请求；第二批（24 节后补跑）：渠道解析与 enforce 先于 send 的 InOrder 顺序断言。依赖与假设：16 节 Provider/审计路径、17 节 ToolExecutor/ToolResult/SableTool/ProfileContext、18 节会话/CLI 均已交付；渠道模型按技术方案 §6.8 与 AGENTS.md §6 走全局注册表按名引用（课件『Profile 新增 notify_channels 字段』为过时漂移，已拍板）；假 webhook 用 JDK 内置 HttpServer（零新第三方依赖）；notify 实现保持纯 POJO（装配归 20 节 ToolRegistry）。"
 

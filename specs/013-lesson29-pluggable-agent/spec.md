@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-31
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 **Input**: User description: "第29节需求：插件化 Agent——一个目录定义一个会自己跑的 Agent"
 

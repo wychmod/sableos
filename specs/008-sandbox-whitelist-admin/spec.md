@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-29
 
-**Status**: Draft
+**Status**: Implemented（见 [acceptance-report.md](./acceptance-report.md)）
 
 **Input**: User description: "把 docs/requirements/Sandbox白名单管理接口设计.md 落成可实施的 feature —— 为第 24 节的白名单提供运行时增删改查，改动立即生效、持久化重启仍在、跨平台一致可验证。"
 

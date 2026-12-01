@@ -86,15 +86,15 @@ Claude 生态里真正的对标物不是 Skill 而是 Subagent。**SableOS Agent
 | --- | --- |
 | 对接 LLM | Provider 抽象统一对接主流大模型与本地推理（Ollama、vLLM 等）；多 Provider 通过显式映射并存，运行时切换无锁定 |
 | ReAct 循环 | 自实现的推理引擎：LLM 决定调不调工具、调哪个，执行后回填结果继续推理，直到给出最终响应或达到最大迭代次数（默认 10） |
-| Memory 记忆 | 统一门面提供会话记忆与长期记忆；长期记忆默认落 `.sableos/memory/MEMORY.md`，后端可插拔（Markdown / SQLite / 自托管 Mem0） |
-| Tool 体系 | 九个内置 Tool（文件、Shell、HTTP、记忆、通知五组）加 Plugin Tool 三档接入；MCP Client 对接外部工具；文件、Shell、HTTP 与通知类调用经 `Sandbox` 白名单校验，全部调用落 `tool_invocations` 审计 |
+| Memory 记忆 | 统一门面提供会话记忆与长期记忆。有 Agent 上下文时，Markdown 落在 `.sableos/agents/<name>/MEMORY.md`；没有上下文时回退 `.sableos/memory/<profile>/MEMORY.md`。后端可插拔（Markdown / SQLite / 自托管 Mem0） |
+| Tool 体系 | 14 个内置工具：`read_file`、`write_file`、`list_dir`、`edit_file`、`grep`、`glob`、`shell`、`http_get`、`http_post`、`save_memory`、`recall_memory`、`notify`、`ask_user`、`web_search`。另有 Plugin Tool 三档与 MCP Client。文件、Shell、HTTP 与通知类调用经 `Sandbox` 白名单校验，全部调用落 `tool_invocations` 审计 |
 | Web Service | 所有能力经 REST API 对外暴露，核心阶段 11 个端点 + 第 30 节 14 个 Agent 管理端点；业务系统用任何语言经 HTTP 接入，`/admin` 管理台与接口同进程托管 |
 
 > 引擎与能力之间、能力与外部之间都通过抽象接口解耦：扩展阶段加新 Channel、新 Provider、新 Tool 只需在边缘扩展，不动核心引擎。
 
 ### 工程结构
 
-Maven 多模块项目，共 14 个模块（以[《技术方案》第 10 章](docs/TechnicalSolution.md)为准）：
+目标结构是 14 个模块（以[《技术方案》第 10 章](docs/TechnicalSolution.md)为准）。v0.1.0 的 parent POM 已交付下面 9 个；人格库、知识库、飞书、企微、钉钉五个模块还没有建库。
 
 | 模块 | 职责 |
 | --- | --- |
@@ -334,7 +334,7 @@ curl -s -X POST $B/api/v1/notify-channels \
 
 SableOS 由 [sable-labs](docs/sable-labs.md) 社区发起——一个 AI coding 驱动的 AI 探索社区：用 AI 写代码、做设计、推进工程，把想法变成能跑的东西并开源出来。欢迎围绕 Agent 方向发起或加入项目。
 
-当前处于阶段一（单机运行时内核）实现完成状态，欢迎通过 Issue / PR 参与讨论与共建：
+当前处于阶段一（单机运行时内核）实现完成状态。贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。欢迎通过 Issue / PR 参与讨论与共建：
 
 - 对设计文档提出问题与修正；文档之间出现修订不同步时，以[《技术方案》](docs/TechnicalSolution.md)为准
 - 开发流程按 Spec-Kit 驱动（准备阶段产出宪章、spec、plan，按 user story 实施，每个 user story 结束后做一致性检查），见[《AI 编程指南》](docs/AiProgrammingGuide.md)
@@ -342,4 +342,4 @@ SableOS 由 [sable-labs](docs/sable-labs.md) 社区发起——一个 AI coding 
 
 ## 许可证
 
-[Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。
+[Apache License 2.0](LICENSE)。

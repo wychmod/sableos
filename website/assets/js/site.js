@@ -337,7 +337,7 @@
     "nav.roadmap": "Roadmap",
     "nav.docs": "Docs",
 
-    "hero.badge.doc": "Docs-first · preview",
+    "hero.badge.doc": "v0.1.0",
     "hero.title":
       "Let every enterprise run its own <em>Agents</em> in natural language",
     "hero.slogan":
@@ -351,7 +351,7 @@
     "hero.stat.core.unit": " ",
     "hero.stat.core.label": "Core capabilities",
     "hero.stat.modules.unit": " ",
-    "hero.stat.modules.label": "Maven modules",
+    "hero.stat.modules.label": "Target modules",
     "hero.stat.jar.unit": " ",
     "hero.stat.jar.label": "Executable JAR",
     "hero.stat.code.unit": "lines",
@@ -363,9 +363,9 @@
     "term.toolCall": "· Calling tool http_get …",
     "term.result":
       "✓ 1 of 3 services timed out; inspection report generated",
-    "hero.note.title": "Docs-first stage",
+    "hero.note.title": "The runtime builds and runs",
     "hero.note.text":
-      'The commands above follow the Technical Solution and become available once the core phase ships. The repo currently contains a 9-module skeleton; <code class="sd-inline-code">mvn clean package</code> passes.',
+      'The commands above match the current jar. The parent POM delivers 9 modules; persona, knowledge, Feishu, WeCom and DingTalk are not in the repo yet. <code class="sd-inline-code">mvn clean package</code> produces <code class="sd-inline-code">sableos-boot-0.1.0-SNAPSHOT.jar</code>.',
 
     "why.eyebrow": "Why SableOS",
     "why.title": "Most Agents stall at demos, stuck on four thresholds",
@@ -427,13 +427,13 @@
       "A self-implemented reasoning engine: the LLM decides whether and which tool to call; results feed back into the loop until a final answer or the iteration cap (default 10).",
     "core.c3.title": "Memory",
     "core.c3.text":
-      'One facade for session and long-term memory. Long-term memory persists to <code class="sd-inline-code">.sableos/memory/MEMORY.md</code> by default, with pluggable backends (Markdown / SQLite / self-hosted Mem0).',
+      'One facade for session and long-term memory. With an Agent context, Markdown is written to <code class="sd-inline-code">.sableos/agents/&lt;name&gt;/MEMORY.md</code>; otherwise it falls back to <code class="sd-inline-code">.sableos/memory/&lt;profile&gt;/MEMORY.md</code>. Backends are pluggable (Markdown / SQLite / self-hosted Mem0).',
     "core.c4.title": "Tool system",
     "core.c4.text":
-      'Nine built-in Tools plus three tiers of Plugin Tool integration; an MCP client connects external tools. File, shell, HTTP and notification calls pass <code class="sd-inline-code">Sandbox</code> whitelist checks, and every call lands in the <code class="sd-inline-code">tool_invocations</code> audit trail.',
+      'Fourteen built-in Tools plus three tiers of Plugin Tool integration; an MCP client connects external tools. File, shell, HTTP and notification calls pass <code class="sd-inline-code">Sandbox</code> whitelist checks, and every call lands in the <code class="sd-inline-code">tool_invocations</code> audit trail.',
     "core.c5.title": "Web Service",
     "core.c5.text":
-      "Every capability is exposed over REST API — 10 endpoints in the core phase. Business systems integrate over HTTP in any language.",
+      "Every capability is exposed over REST. The core phase has 11 endpoints, plus Agent management, schedule v2, notify channels and the sandbox whitelist. Business systems integrate over HTTP in any language; /admin is served by the same process.",
     "core.c6.title": "Three evolution tracks",
     "core.c6.text":
       "Single-node runtime kernel → distributed foundation → cross-node Agent collaboration. Horizontal capabilities (multi-tenancy, SSO, full audit queries, observability) land alongside each phase.",
@@ -486,11 +486,11 @@
     "arch.chip.fs": ".sableos/ filesystem",
     "arch.mavenTitle": "Project structure · Maven multi-module",
     "arch.tbl.caption":
-      "Per chapter 10 of the Technical Solution: 14 modules targeted; 9 in place today.",
+      "Per chapter 10 of the Technical Solution: 14 modules targeted; v0.1.0 delivers 9 of them.",
     "arch.tbl.thModule": "Module",
     "arch.tbl.thRole": "Responsibility",
     "arch.tbl.thStatus": "Status",
-    "arch.status.now": "Skeleton",
+    "arch.status.now": "Delivered",
     "arch.status.planned": "Planned",
     "arch.r.core":
       "Core abstractions and interfaces: SableTool, Profile, ContextLoader, ReActLoop, PromptBuilder, ToolExecutor, AgentService, AgentScheduler",
@@ -521,7 +521,7 @@
     "qs.lead":
       "You need JDK 21 or later, Maven, and one LLM provider — a cloud API, or an OpenAI-compatible local service such as Ollama / vLLM.",
     "qs.s1.title": "Build",
-    "qs.s1.text": "Produces the executable fat JAR. Verifiable at the skeleton stage.",
+    "qs.s1.text": "Produces the executable fat JAR: sableos-boot-0.1.0-SNAPSHOT.jar.",
     "qs.s2.title": "Initialize the workspace",
     "qs.s2.text":
       'Creates the <code class="sd-inline-code">.sableos/</code> directory structure.',
@@ -553,7 +553,8 @@
     "qs.tree.c5": "# optional: scripts",
     "qs.tree.c6": "# shared Skill library",
     "qs.tree.c7": "# custom personas",
-    "qs.tree.c8": "# long-term memory",
+    "qs.tree.c8": "# fallback when there is no Agent context",
+    "qs.tree.c8b": "# this Agent's long-term memory",
     "qs.modesTitle": "Three run modes",
     "qs.modes.thCmd": "Command",
     "qs.modes.thMode": "Mode",
@@ -593,7 +594,7 @@
     "road.title": "Slow is smooth, smooth is fast",
     "road.lead":
       "Make the single-node runtime kernel solid first — running and managing a fleet of Agents on one node that genuinely works — then grow distributed capabilities on top of it.",
-    "road.label.now": "Now",
+    "road.label.now": "v0.1.0",
     "road.label.planned": "Planned",
     "road.label.vision": "Vision",
     "road.ph1.title": "Phase 1 · Single-node runtime kernel",
@@ -612,7 +613,7 @@
       "Cross-node discovery, delegation and reliable async collaboration for Agents across nodes",
     "road.note.title": "Horizontal capabilities · landing alongside each phase",
     "road.note.text":
-      "Multi-tenancy, SSO, full audit queries, tool governance, observability and a web admin console.",
+      "Multi-tenancy, SSO, full audit queries, tool governance and observability.",
 
     "eco.eyebrow": "Ecosystem & standards",
     "eco.title": "Interoperate with the ecosystem — don't invent protocols",
@@ -654,7 +655,7 @@
 
     "cta.title": "Help us make this Agent foundation solid",
     "cta.text":
-      "SableOS is initiated by the sable-labs community — an AI-exploration community driven by AI coding. We are docs-first today; join the discussion and co-build via Issues and PRs.",
+      "SableOS is initiated by the sable-labs community — an AI-exploration community driven by AI coding. v0.1.0 includes the runtime, the admin console and three sample Agents. Join via Issues and PRs.",
     "cta.issues": "Open an Issue",
     "cta.readSolution": "Read the Technical Solution",
 
@@ -666,7 +667,7 @@
     "foot.link.repo": "GitHub repository",
     "foot.link.issues": "Issues / PR",
     "foot.mission": "Long-term goal: become an Apache Foundation project",
-    "foot.badge.doc": "Docs-first",
+    "foot.badge.doc": "v0.1.0",
   };
 
   // 快照原文：切回中文时逐元素恢复，避免维护一份中文词典

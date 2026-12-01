@@ -4,7 +4,7 @@
 
 ## 1. 当前结论
 
-**第 31 节三个业务 Agent 已实现并实跑。** 发布尚需正式渠道连续两日收件、独立机器部署及版本归档。第 32 节的总结和路线图已经写成，收官结论仍需按实际发布状态更新。
+**第 31 节三个业务 Agent 已实现并实跑。** 发布材料随本提交齐备，课程标签记为 `v0.1.0`，Maven 版本仍是 `0.1.0-SNAPSHOT`。正式渠道连续两个自然日收件，以及另一台干净机器的 30 分钟部署，没有留证。
 
 | 核查项 | 已完成或已验证 | 仍待完成或留证 |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | Maven 构建 | `mvn clean verify` 通过 662 项，0 失败、0 错误、0 跳过，生成 `sableos-boot-0.1.0-SNAPSHOT.jar` | OWASP 依赖扫描按仓库配置由 CI 独立执行，本次本地构建跳过 |
 | 真实模型和运行验收 | 9 项集成测试全部通过。三个 Demo 使用指定模型、真实数据源与本机 Webhook 接收器跑通。并发 200 路全部返回 200，上游故障返回 503，上游超时约 60 秒返回 504 | 见第 3、4 节剩余验收 |
 | Spec-Kit 留证 | 既有 14 个 feature 的独立验收报告齐备，第 31 节另有规格和实测报告 | 第 31 节正式发布任务待完成 |
-| 首版发布 | 本地可执行 SNAPSHOT 已构建，官网已在线，GitHub 仓库已公开 | 本地无 `v0.1.0` 标签。GitHub 标签和 Releases 列表为空，按版本查询均返回 404 |
+| 首版发布 | 发布材料已写入本提交：许可证、贡献指南、第 32 节、文档口径和官网。可执行文件仍是 `sableos-boot-0.1.0-SNAPSHOT.jar`，课程标签记为 `v0.1.0` | 正式渠道连续两日收件、另一台干净机器的 30 分钟部署没有留证 |
 
 构建配置与公开发布记录见 [根 POM](../../pom.xml)、[CI](../../.github/workflows/ci.yml)、[项目官网](https://wychmod.github.io/sableos/)、[GitHub Tags](https://github.com/wychmod/sableos/tags)、[GitHub Releases](https://github.com/wychmod/sableos/releases)。
 
@@ -69,10 +69,10 @@ flowchart LR
 | 第 28 节 · 定时子系统 | 已实现，真模型及浏览器已通过 | 真模型按 cron 执行并投递，独立进程重启后恢复会话和任务。浏览器验证 `/api/v2/schedules` 列表、停用、启用、立即执行和历史，均返回 200。见 [012 验收](../../specs/012-lesson28-scheduler-subsystem/acceptance-report.md)、[本轮复测](../../specs/016-lesson31-demos/acceptance-report.md)。 |
 | 第 29 节 · 插件化 Agent | 已实现，实际工作区已通过 | 在空工作区安装文件式 Agent，确认相对软链绑定 Skill，编辑定义后由文件监听热更新，同一 Agent 随后以新配置定时推送。见 [013 验收](../../specs/013-lesson29-pluggable-agent/acceptance-report.md)。 |
 | 第 30 节 · 动态管理 Agent | 已实现，真模型和浏览器已有验收 | 已验证 API 录入、真模型草稿生成、生成预览后另行保存、试聊与归档。通过 API 录入的天气 Agent 使用真模型按 cron 投递。见 [014 验收](../../specs/014-lesson30-dynamic-agent/acceptance-report.md)。 |
-| 第 31 节 · 三个业务 Agent 与首版发布 | **三个 Demo 已实现，正式发布待验收** | 三个 Agent 均使用指定模型读取实际数据并由 cron 投递到本地接收器。正式连续两日收件、独立机器部署和 `v0.1.0` 待完成。见 [第 31 节验收](../../specs/016-lesson31-demos/acceptance-report.md)。 |
-| 第 32 节 · 总结、规划与社区推进 | **总结已完成，收官与社区事项待验收** | 总结、路线图、公开仓库、官网和 README Quickstart 可查。根据正式发布结果更新课件，独立 `LICENSE` 与 `CONTRIBUTING.md` 仍待补齐。见 [README](../../README.md)、[官网源码](../../website/index.html)。 |
+| 第 31 节 · 三个业务 Agent 与首版发布 | **三个 Demo 已实现。** `v0.1.0` 按课程口径随本提交发布 | 三个 Agent 均使用指定模型读取实际数据并由 cron 投递到本地接收器。正式连续两日收件和独立机器部署仍未留证。见 [第 31 节验收](../../specs/016-lesson31-demos/acceptance-report.md)。 |
+| 第 32 节 · 总结、规划与社区推进 | 收官叙述、许可证和贡献指南已补 | 课件改为三个 Agent。根目录有 `LICENSE` 与 `CONTRIBUTING.md`。正式两日收件仍见第 3 节。 |
 | 附录 · Harness 设计 | 已采用，验收报告已归档 | 质量门禁、分节测试和 H0–H6 验收记录可查。既有 feature 的独立报告已补齐，真实模型和本机 Webhook 实跑另见第 31 节。 |
-| 附录 · Spec-Kit 执行指导 | 已采用，元数据待对齐 | 已形成 spec、plan、tasks 等产物。10 个已做过的 feature 的 `spec.md` 仍显示 `Draft`。 |
+| 附录 · Spec-Kit 执行指导 | 已采用，已完成规格改为 Implemented | 有验收报告的 feature 不再标 Draft。 |
 
 编号 **5、11、14** 在 `docs/class/` 中没有独立源文件。第 32 节提到第 5 节官网，现有 [官网](https://wychmod.github.io/sableos/) 和 [Pages 工作流](../../.github/workflows/pages.yml) 可核实这个交付。第 11、14 节缺原始验收口径，暂无法逐项判断。
 
@@ -81,8 +81,8 @@ flowchart LR
 三套定义、安装步骤与本地定时对账见 [Demo 快速开始](../../examples/lesson31/README.md) 和 [第 31 节验收](../../specs/016-lesson31-demos/acceptance-report.md)。
 
 - [ ] **正式时段收件**。确认目标 Webhook 接收地址及企业群格式。连续两个自然日核实 08:00 天气、09:00 科技日报、09:30 GitHub 日报，每次只收到一条并能与审计对上。
-- [ ] **首版发布**。从另一台干净机器按快速开始做 30 分钟部署验收。正式收件验完后归档发布产物并打 `v0.1.0` 标签。
-- [ ] **更新第 32 节收官材料**。待正式发布后更新课件收官叙述。按课程交付口径补齐独立许可证文件与贡献指南。
+- [ ] **干净机器部署**。从另一台干净机器按快速开始做 30 分钟部署验收。打上 `v0.1.0` 不代替这项留证。
+- [x] **更新第 32 节收官材料**。课件收官叙述改为三个 Agent。根目录已有 `LICENSE`（Apache-2.0）和 `CONTRIBUTING.md`。
 
 发布判据见 [第 31 节课件](<../class/第31节：天气、科技日报、GitHub 日报 Agent 开发与演示 发布、打包、第一个版本.md>) 和 [第 32 节课件](<../class/第32节：第一阶段总结、后续规划与社区推进.md>)。
 
@@ -91,7 +91,7 @@ flowchart LR
 - [ ] **独立 Java 工具扩展**。课件要求业务 `@Tool` Bean 能被自动发现。当前启动配置显式登记内置工具，自定义工具可用 `ToolRegistry.registerAnnotated` 登记。仍需确认自动发现口径并补一次独立 Java 工具的真模型演示。
 - [ ] **真实 Mem0 联通（可选）**。使用 Mem0 Platform 或自托管服务做一次外部写入和召回。
 - [ ] **管理台静态资源与构建依赖**。浏览器请求 `/favicon.ico` 返回 404。`npm audit --omit=dev` 为 0，完整审计有 3 个中等级通报，均来自 `vue-tsc` 的开发依赖链。
-- [ ] **清理文档漂移**。对齐实际 9 模块与目标 14 模块的表述、当前 14 个工具、按 Agent 查询记忆、Markdown 实际落盘位置以及定时管理 API 版本。对齐已有 SVG 和规格元数据。
+- [x] **清理文档漂移**。README、技术方案、需求分析、`AGENTS.md` 和官网已写成「目标 14 模块、v0.1.0 交付 9 个」。技术方案 §6.2 与 README 按当前 14 个内置工具列出。Markdown 记忆写成 `agents/<name>/MEMORY.md`，无上下文时回退 `memory/<profile>/MEMORY.md`。定时管理仍以 `/api/v2/schedules` 为主路径。`docs/images/` 的 11 张架构图改为已入库。10 份仍标 Draft 的 spec 改为 Implemented。官网不再写「文档先行」。
 
 重点证据见 [第 26 节验收](../../specs/010-lesson26-web-service/acceptance-report.md)、[第 28 节验收](../../specs/012-lesson28-scheduler-subsystem/acceptance-report.md) 和 [Markdown 记忆实现](../../sableos-memory/src/main/java/com/sableos/memory/store/MarkdownMemoryStore.java)。
 

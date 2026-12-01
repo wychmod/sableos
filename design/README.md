@@ -89,8 +89,7 @@ curl -s https://api.github.com/repos/<owner>/<repo>/environments/github-pages/de
 
 **字重只用三档（400 / 500 / 600）。** 中文在 600 以上容易糊，粗体上限压到 600。
 
-**"文档先行"是设计过的一等状态。** 页面没有隐瞒项目还只有骨架，而是用徽标、提示条、模块表的状态列明确表达。  
-项目每推进一步只需改文案与状态字段，版式不受影响。
+**状态只改文案，不改版式。** 站点初稿把「文档先行 · 预览稿」做成一等状态，评审台 `preview/` 仍保留那一版。v0.1.0 起线上文案改为已交付：徽标是 `v0.1.0`，模块表里 9 个模块为已交付，人格库、知识库和三个渠道仍是规划。
 
 ## 标识方案
 
@@ -287,7 +286,7 @@ sableos/
 > 注：站点正文里的 `sable-labs` 是**社区名**（源自 `docs/sable-labs.md` 的叙事），
 > 与仓库地址无关，保持不变。
 
-## 已知待办：12 处架构配图仍缺失
+## 架构配图
 
 `docs/sableos.md` 与 `docs/TechnicalSolution.md` 共 **12 处**图片引用，现统一指向
 **文档同目录下的 `docs/images/`**（与既有的 `docs/images/architecture.svg` 同一约定）。
@@ -296,22 +295,22 @@ sableos/
 而 `public/` 是构建期产物目录的约定，本站点是**零构建纯静态**，没有这一步，所以已改为 docs 本地路径，
 让文档不再依赖 `website/` 的目录形状。
 
-当前状态：**1 处已补齐，11 处仍缺**。
+当前状态：**12 处文件都已在 `docs/images/`**。`architecture.svg` 仍是早期冷灰蓝，和现行品牌色不一致。
 
 | 目标文件（`docs/images/` 下） | 内容 | 状态 |
 | --- | --- | --- |
 | `logo.svg` | 文档侧标识 | ✅ 已替换为新标识（源自 `website/assets/img/logo.svg`） |
-| `docs-architecture-light.svg` | 整体架构：接入层 → Agent 层 → 引擎层 → 能力层 → 基础层 | ⬜ 待绘制 |
-| `docs-provider.svg` | Provider 架构：ReAct 循环 → ProviderService → 显式映射的 ChatModel → 各家 LLM API | ⬜ 待绘制 |
-| `docs-react-loop-detail.svg` | ReAct 循环：Reason → Act → Observe，直到无工具调用或达最大轮数 | ⬜ 待绘制 |
-| `docs-memory-service.svg` | Memory 架构：MemoryService 门面统一收口 SessionManager 与 LongTermMemory | ⬜ 待绘制 |
-| `docs-memory-structure.svg` | MEMORY.md 内部结构：核心记忆区永远保留，截断与检索只作用于归档区 | ⬜ 待绘制 |
-| `docs-tool-flow.svg` | Tool 调用流程：LLM 决定调用 → SableOS 执行 → 外部世界 → 结果回填 | ⬜ 待绘制 |
-| `docs-plugin-tool-tiers.svg` | Plugin Tool 三档：零代码目录+MCP、轻代码自写 MCP server、重代码 @Tool | ⬜ 待绘制 |
-| `docs-sandbox-flow.svg` | Sandbox 校验流程：File/Shell/HttpTools 调 WhitelistSandbox.enforce | ⬜ 待绘制 |
-| `docs-notify.svg` | NotifyTools 设计：接口先行，核心阶段只实现 WebhookNotifyAdapter | ⬜ 待绘制 |
-| `docs-scheduler.svg` | 定时任务是第三种触发源，与 CLI / Web Service 同调 AgentService | ⬜ 待绘制 |
-| `docs-agent-lifecycle.svg` | 两条录入路径一段注册代码，免重启即上线 | ⬜ 待绘制 |
+| `docs-architecture-light.svg` | 整体架构：接入层 → Agent 层 → 引擎层 → 能力层 → 基础层 | ✅ 已入库 |
+| `docs-provider.svg` | Provider 架构：ReAct 循环 → ProviderService → 显式映射的 ChatModel → 各家 LLM API | ✅ 已入库 |
+| `docs-react-loop-detail.svg` | ReAct 循环：Reason → Act → Observe，直到无工具调用或达最大轮数 | ✅ 已入库 |
+| `docs-memory-service.svg` | Memory 架构：MemoryService 门面统一收口 SessionManager 与 LongTermMemory | ✅ 已入库 |
+| `docs-memory-structure.svg` | MEMORY.md 内部结构：核心记忆区永远保留，截断与检索只作用于归档区 | ✅ 已入库 |
+| `docs-tool-flow.svg` | Tool 调用流程：LLM 决定调用 → SableOS 执行 → 外部世界 → 结果回填 | ✅ 已入库 |
+| `docs-plugin-tool-tiers.svg` | Plugin Tool 三档：零代码目录+MCP、轻代码自写 MCP server、重代码 @Tool | ✅ 已入库 |
+| `docs-sandbox-flow.svg` | Sandbox 校验流程：File/Shell/HttpTools 调 WhitelistSandbox.enforce | ✅ 已入库 |
+| `docs-notify.svg` | NotifyTools 设计：接口先行，核心阶段只实现 WebhookNotifyAdapter | ✅ 已入库 |
+| `docs-scheduler.svg` | 定时任务是第三种触发源，与 CLI / Web Service 同调 AgentService | ✅ 已入库 |
+| `docs-agent-lifecycle.svg` | 两条录入路径一段注册代码，免重启即上线 | ✅ 已入库 |
 
 绘制时建议直接复用 `tokens.css` 的 sable / ember 色值，避免与站点风格脱节 ——
 现有的 `docs/images/architecture.svg` 还是仓库早期的冷灰蓝配色，与现行品牌色不一致，
