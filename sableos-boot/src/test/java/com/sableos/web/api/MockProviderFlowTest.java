@@ -21,6 +21,7 @@ import com.sableos.core.react.ReActLoop;
 import com.sableos.core.session.MessageRole;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.tool.ToolExecutor;
 import com.sableos.core.tool.ToolInvocationAuditor;
 import com.sableos.memory.MemoryServiceImpl;
@@ -225,6 +226,18 @@ class MockProviderFlowTest {
     public Session getOrCreate(String channel, String userId, String profileName) {
       String id = SessionManager.sessionId(channel, userId, profileName);
       return sessions.computeIfAbsent(id, key -> new Session(key, profileName, channel, userId));
+    }
+
+    /** 这条手工装配只服务「活动或不存在的粘性会话」那条旧链路。归档后拆开的行为由 {@code JpaSessionManager} 的测试验收，不在这里再写一套。 */
+    @Override
+    public Session open(String channel, String userId, String profileName, OpenIntent intent) {
+      if (intent == OpenIntent.NEW) {
+        String id =
+            SessionManager.sessionId(
+                channel, userId, profileName, java.util.UUID.randomUUID().toString());
+        return sessions.computeIfAbsent(id, key -> new Session(key, profileName, channel, userId));
+      }
+      return getOrCreate(channel, userId, profileName);
     }
 
     @Override

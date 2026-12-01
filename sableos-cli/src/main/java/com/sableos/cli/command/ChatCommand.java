@@ -21,6 +21,12 @@ public class ChatCommand implements Runnable {
   @Option(names = "--profile", defaultValue = "default", description = "使用的 Agent（Profile 名）")
   String profileName;
 
+  @Option(names = "--new", description = "新开一轮，不接着原来的粘性会话")
+  boolean startNew;
+
+  @Option(names = "--session", description = "继续指定的会话标识；不存在则退出，不新建")
+  String sessionId;
+
   @Override
   public void run() {
     try (ConfigurableApplicationContext context =
@@ -28,7 +34,7 @@ public class ChatCommand implements Runnable {
             .web(WebApplicationType.NONE)
             .bannerMode(Banner.Mode.OFF)
             .run()) {
-      context.getBean(CliChannel.class).run(profileName, currentUser());
+      context.getBean(CliChannel.class).run(profileName, currentUser(), startNew, sessionId);
     }
   }
 

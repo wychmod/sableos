@@ -16,10 +16,25 @@ import java.util.Optional;
 public interface SessionManager extends SessionStore {
 
   /**
+   * 打开会话时调用方能表达的三种意图。调用方不拼标识。
+   *
+   * <ul>
+   *   <li>{@link #STICKY}：永远是三段式那一条，归档只是标记。定时任务和管理台固定会话只用它。
+   *   <li>{@link #USAGE}：使用面默认。粘性会话活动或不存在时与 {@code getOrCreate} 相同；已归档则另开一条，不改归档行。
+   *   <li>{@link #NEW}：无论粘性会话是否活动，都另开一条空历史，不改已有行。
+   * </ul>
+   */
+  enum OpenIntent {
+    STICKY,
+    USAGE,
+    NEW
+  }
+
+  /**
    * 会话标识的唯一拼接公式：{@code channel:user:profile}（如 {@code cli:wang:default}）。
    *
    * <p>channel 取值与 {@link com.sableos.core.trace.TraceContext} 的 {@code CHANNEL_CLI/WEB/SCHEDULER}
-   * 同口径。 全代码库只此一处按该公式拼接（H4④）。
+   * 同口径。 全代码库只此一处按该公式拼接（H4④）。新开的会话在此基础上再加一段，仍由本方法拼出。
    *
    * @param channel 触发渠道（cli / web / scheduler）
    * @param userId 用户标识
@@ -27,7 +42,24 @@ public interface SessionManager extends SessionStore {
    * @return 稳定、可读、跨入口一致的会话标识
    */
   static String sessionId(String channel, String userId, String profileName) {
-    return channel + ":" + userId + ":" + profileName;
+    return sessionId(channel, userId, profileName, null);
+  }
+
+  /**
+   * 唯一拼接点。{@code instance} 为空时就是三段式标识；非空时再追加一段，供显式新开使用。
+   *
+   * @param channel 触发渠道
+   * @param userId 用户标识
+   * @param profileName Agent 运行配置名
+   * @param instance 新开会话的实例段；粘性会话传 null 或空白
+   * @return 会话标识
+   */
+  static String sessionId(String channel, String userId, String profileName, String instance) {
+    String base = channel + ":" + userId + ":" + profileName;
+    if (instance == null || instance.isBlank()) {
+      return base;
+    }
+    return base + ":" + instance;
   }
 
   /**
@@ -41,6 +73,24 @@ public interface SessionManager extends SessionStore {
    * @return 该三元组对应的会话（多轮对话靠它串接）
    */
   Session getOrCreate(String channel, String userId, String profileName);
+
+  /**
+   * 按意图打开会话。
+   *
+   * <p>默认只实现 {@link OpenIntent#STICKY}，让尚未覆盖新意图的测试替身保持可编译。持久化实现必须覆盖全部意图。
+   *
+   * @param channel 触发渠道
+   * @param userId 用户标识
+   * @param profileName Agent 运行配置名
+   * @param intent 粘性、使用面默认，或显式新开
+   * @return 打开到的会话
+   */
+  default Session open(String channel, String userId, String profileName, OpenIntent intent) {
+    if (intent != OpenIntent.STICKY) {
+      throw new UnsupportedOperationException("当前实现只支持粘性打开");
+    }
+    return getOrCreate(channel, userId, profileName);
+  }
 
   /**
    * 按会话标识取回。
