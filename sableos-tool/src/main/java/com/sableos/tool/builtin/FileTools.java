@@ -18,7 +18,7 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
 /**
- * 内置文件工具（read_file / write_file / list_dir / edit_file / grep / glob）。
+ * 内置文件工具（read_file / write_file / list_dir / edit_file / multi_edit / grep / glob）。
  *
  * <p>硬规矩：每个方法第一行过 {@code sandbox.enforce} 路径白名单——校验不过异常拦下，文件根本不碰（契约 S1）。
  */
@@ -32,6 +32,9 @@ public class FileTools {
 
   /** read_file 单次最多返回的行数，也是缺省 limit。 */
   private static final int MAX_READ_LINES = 2000;
+
+  /** multi_edit 一次调用允许的编辑条数。空列表或超过此数直接拒绝，避免一次塞爆审计。 */
+  private static final int MAX_EDITS = 50;
 
   /** 行号右对齐宽度：{@code %6d}。 */
   private static final int LINE_NUMBER_WIDTH = 6;
@@ -199,6 +202,24 @@ public class FileTools {
     }
   }
 
+  /**
+   * 一处精确替换。{@code replaceAll} 为空或 false 时，{@code oldString} 必须在当前文本里唯一出现；为 true
+   * 时替换全部不重叠出现，并在结果里带回次数。后一条编辑作用于前一条改完的文本。
+   */
+  public record Edit(String oldString, String newString, Boolean replaceAll) {}
+
+  @Tool(name = "multi_edit", description = "在一个文件内按顺序应用多处精确替换，全部成功才写入")
+  public String multiEdit(
+      @ToolParam(description = "文件路径") String path,
+      @ToolParam(description = "编辑列表，按顺序应用") List<Edit> edits) {
+    sandbox.enforce(new SandboxAction(ActionType.FILE_WRITE, path));
+    rejectEditCount(edits);
+    int[] counts = new int[edits.size()];
+    String updated = applyAll(readWholeFile(path), edits, counts);
+    writeWholeFile(path, updated);
+    return formatMultiEditResult(path, counts);
+  }
+
   @Tool(name = "grep", description = "在指定路径下按正则搜索文件内容，返回匹配的 文件:行号:内容")
   public String grep(
       @ToolParam(description = "要搜索的正则表达式") String pattern,
@@ -251,6 +272,113 @@ public class FileTools {
     }
     return hits.isEmpty() ? "（无匹配）" : String.join("\n", hits);
   }
+
+  /** 空列表或超过 {@link #MAX_EDITS} 直接拒绝。调用点必须在 {@code sandbox.enforce} 之后。 */
+  private static void rejectEditCount(List<Edit> edits) {
+    if (edits == null || edits.isEmpty()) {
+      throw new IllegalArgumentException("edits 为空，拒绝执行（允许 1~" + MAX_EDITS + " 条）");
+    }
+    if (edits.size() > MAX_EDITS) {
+      throw new IllegalArgumentException(
+          "edits 超过 " + MAX_EDITS + " 条上限，实际为 " + edits.size() + " 条");
+    }
+  }
+
+  /** 读全文。文件不存在或不是普通文件时点名路径，且不进入写入。 */
+  private static String readWholeFile(String path) {
+    Path file = Path.of(path);
+    if (!Files.isRegularFile(file)) {
+      throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
+    }
+    try {
+      return Files.readString(file);
+    } catch (IOException e) {
+      throw new UncheckedIOException("读取文件失败: " + path, e);
+    }
+  }
+
+  /** 在内存里按顺序应用全部 edit。任一失败直接抛出，调用方不得写盘。出现次数按不重叠替换计，与 {@code String#replace} 一致。 */
+  private static String applyAll(String original, List<Edit> edits, int[] counts) {
+    String current = original;
+    for (int i = 0; i < edits.size(); i++) {
+      Applied applied = applyOne(current, edits.get(i), i + 1);
+      current = applied.content();
+      counts[i] = applied.replacements();
+    }
+    return current;
+  }
+
+  private static Applied applyOne(String content, Edit edit, int index) {
+    if (edit == null || edit.oldString() == null || edit.oldString().isEmpty()) {
+      throw new IllegalArgumentException("第 " + index + " 个 edit 空 oldString");
+    }
+    String oldString = edit.oldString();
+    // 缺省新文本视为删掉这段：模型省略 newString 时仍是一次明确替换，不是失败。
+    String newString = edit.newString() == null ? "" : edit.newString();
+    int count = countOccurrences(content, oldString);
+    if (count == 0) {
+      throw new IllegalArgumentException("第 " + index + " 个 edit 未找到原文本");
+    }
+    boolean replaceAll = Boolean.TRUE.equals(edit.replaceAll());
+    if (!replaceAll && count > 1) {
+      throw new IllegalArgumentException(
+          "第 "
+              + index
+              + " 个 edit 多处匹配：原文本出现 "
+              + count
+              + " 次，第 2 次出现于偏移 "
+              + secondOccurrence(content, oldString)
+              + "，未开启 replaceAll");
+    }
+    int replacements = replaceAll ? count : 1;
+    return new Applied(content.replace(oldString, newString), replacements);
+  }
+
+  /** 不重叠出现次数。空 needle 由调用方提前拒绝，这里的步长至少为 1。 */
+  private static int countOccurrences(String content, String needle) {
+    int count = 0;
+    int from = 0;
+    int step = needle.length();
+    while (from <= content.length() - step) {
+      int found = content.indexOf(needle, from);
+      if (found < 0) {
+        return count;
+      }
+      count++;
+      from = found + step;
+    }
+    return count;
+  }
+
+  private static int secondOccurrence(String content, String needle) {
+    int first = content.indexOf(needle);
+    return content.indexOf(needle, first + needle.length());
+  }
+
+  private static void writeWholeFile(String path, String content) {
+    try {
+      Files.writeString(Path.of(path), content);
+    } catch (IOException e) {
+      throw new UncheckedIOException("编辑文件失败: " + path, e);
+    }
+  }
+
+  /** {@code 已编辑 N 处} 的 N 是 edit 条数；每一行再给出该条实际替换了几次。 */
+  private static String formatMultiEditResult(String path, int[] counts) {
+    StringBuilder out = new StringBuilder();
+    out.append("已编辑 ").append(counts.length).append(" 处: ").append(path);
+    for (int i = 0; i < counts.length; i++) {
+      out.append('\n')
+          .append("第 ")
+          .append(i + 1)
+          .append(" 个 edit 替换 ")
+          .append(counts[i])
+          .append(" 次");
+    }
+    return out.toString();
+  }
+
+  private record Applied(String content, int replacements) {}
 
   /** 逐行匹配追加；返回 true 表示已达上限且仍有新命中（真截断）。单文件读取失败（二进制/非 UTF-8）跳过继续。 */
   private static boolean appendMatches(Path file, Pattern regex, List<String> matches) {

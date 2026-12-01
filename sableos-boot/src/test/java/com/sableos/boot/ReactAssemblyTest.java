@@ -130,6 +130,9 @@ class ReactAssemblyTest {
     assertThat(toolCatalog.find("http_get")).isNotNull();
     assertThat(toolCatalog.find("save_memory")).isNotNull();
     assertThat(toolCatalog.find("recall_memory")).isNotNull();
+    assertThat(toolCatalog.find("multi_edit")).isNotNull();
+    assertThat(toolCatalog.find("multi_edit").getDescription())
+        .isEqualTo("在一个文件内按顺序应用多处精确替换，全部成功才写入");
     assertThat(toolCatalog.toolsFor(profile)).isEmpty();
     // 22 节：PromptBuilder 的 MemoryProvider 必须是 MemoryServiceImpl（16 节的 null 占位已删）
     assertThat(memoryProvider).isInstanceOf(MemoryServiceImpl.class);

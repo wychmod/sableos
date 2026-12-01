@@ -1,5 +1,6 @@
 package com.sableos.tool.builtin;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -18,6 +19,8 @@ import com.sableos.tool.sandbox.SandboxViolationException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
@@ -328,6 +331,269 @@ class FileToolsTest {
         IllegalArgumentException.class, () -> tools.editFile(file.toString(), "key: v", "key: w"));
 
     assertEquals("key: v\nkey: v\n", Files.readString(file));
+  }
+
+  @Test
+  @DisplayName("multi_edit 三处替换全部生效，并带回每条的替换次数")
+  void multiEdit_appliesThreeEdits(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("A.java");
+    Files.writeString(file, "int x = 1;\nint y = 2;\nint z = 3;\n");
+
+    String result =
+        tools.multiEdit(
+            file.toString(),
+            List.of(
+                new FileTools.Edit("int x = 1", "int x = 10", false),
+                new FileTools.Edit("int y = 2", "int y = 20", false),
+                new FileTools.Edit("int z = 3", "int z = 30", null)));
+
+    assertEquals("int x = 10;\nint y = 20;\nint z = 30;\n", Files.readString(file));
+    assertTrue(result.startsWith("已编辑 3 处: " + file));
+    assertTrue(result.contains("第 1 个 edit 替换 1 次"));
+    assertTrue(result.contains("第 2 个 edit 替换 1 次"));
+    assertTrue(result.contains("第 3 个 edit 替换 1 次"));
+  }
+
+  @Test
+  @DisplayName("multi_edit 第 2 个 edit 失败时文件一个字节都不变")
+  void multiEdit_secondEditFailsLeavesFileBytesUntouched(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("a.java");
+    String original = "class A { int x = 1; }";
+    Files.writeString(file, original);
+    byte[] before = Files.readAllBytes(file);
+
+    // 规格 7.3：第一条在内存里会成功，第二条必失败；失败结果由执行器收成 ToolResult，文件零写入。
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                tools.multiEdit(
+                    file.toString(),
+                    List.of(
+                        new FileTools.Edit("int x = 1", "int x = 2", false),
+                        new FileTools.Edit("不存在的文本", "y", false))));
+
+    assertTrue(ex.getMessage().contains("第 2 个"));
+    assertTrue(ex.getMessage().contains("未找到"));
+    assertArrayEquals(before, Files.readAllBytes(file));
+    assertEquals(original, Files.readString(file));
+  }
+
+  @Test
+  @DisplayName("multi_edit 后一条编辑看到前一条改完的文本")
+  void multiEdit_laterEditSeesEarlierInsertion(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("A.java");
+    Files.writeString(file, "class A { }");
+
+    String result =
+        tools.multiEdit(
+            file.toString(),
+            List.of(
+                new FileTools.Edit("class A { }", "class A { int x = 1; }", false),
+                new FileTools.Edit("int x = 1", "int x = 2", false)));
+
+    assertEquals("class A { int x = 2; }", Files.readString(file));
+    assertTrue(result.contains("已编辑 2 处: " + file));
+    assertTrue(result.contains("第 1 个 edit 替换 1 次"));
+    assertTrue(result.contains("第 2 个 edit 替换 1 次"));
+  }
+
+  @Test
+  @DisplayName("multi_edit replaceAll 替换全部并返回次数")
+  void multiEdit_replaceAllCountsOccurrences(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("names.txt");
+    Files.writeString(file, "foo foo foo");
+
+    String result =
+        tools.multiEdit(file.toString(), List.of(new FileTools.Edit("foo", "bar", true)));
+
+    assertEquals("bar bar bar", Files.readString(file));
+    assertTrue(result.startsWith("已编辑 1 处: " + file));
+    assertTrue(result.contains("第 1 个 edit 替换 3 次"));
+  }
+
+  @Test
+  @DisplayName("multi_edit 多处匹配且未开 replaceAll 时报错且文件不变")
+  void multiEdit_multipleMatchesWithoutReplaceAllFails(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("dup.txt");
+    Files.writeString(file, "keep\nbar bar\n");
+    byte[] before = Files.readAllBytes(file);
+
+    IllegalArgumentException disabled =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                tools.multiEdit(
+                    file.toString(),
+                    List.of(
+                        new FileTools.Edit("keep", "kept", false),
+                        new FileTools.Edit("bar", "baz", false))));
+    assertTrue(disabled.getMessage().contains("第 2 个"));
+    assertTrue(disabled.getMessage().contains("多处匹配"));
+    assertTrue(disabled.getMessage().contains("第 2 次出现"));
+    assertArrayEquals(before, Files.readAllBytes(file));
+
+    IllegalArgumentException defaulted =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                tools.multiEdit(file.toString(), List.of(new FileTools.Edit("bar", "baz", null))));
+    assertTrue(defaulted.getMessage().contains("第 1 个"));
+    assertTrue(defaulted.getMessage().contains("多处匹配"));
+    assertArrayEquals(before, Files.readAllBytes(file));
+  }
+
+  @Test
+  @DisplayName("multi_edit 空 oldString 点名第几个 edit，且不写文件")
+  void multiEdit_emptyOldStringNamesEdit(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("a.txt");
+    Files.writeString(file, "keep");
+    byte[] before = Files.readAllBytes(file);
+
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> tools.multiEdit(file.toString(), List.of(new FileTools.Edit("", "x", false))));
+
+    assertTrue(ex.getMessage().contains("第 1 个"));
+    assertTrue(ex.getMessage().contains("空 oldString"));
+    assertArrayEquals(before, Files.readAllBytes(file));
+  }
+
+  @Test
+  @DisplayName("multi_edit 空列表或超过 50 条直接拒绝，文件不变")
+  void multiEdit_rejectsEmptyOrOversizedBatch(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("a.txt");
+    Files.writeString(file, "keep");
+    byte[] before = Files.readAllBytes(file);
+
+    IllegalArgumentException empty =
+        assertThrows(
+            IllegalArgumentException.class, () -> tools.multiEdit(file.toString(), List.of()));
+    assertTrue(empty.getMessage().contains("为空"));
+    assertArrayEquals(before, Files.readAllBytes(file));
+
+    IllegalArgumentException missing =
+        assertThrows(IllegalArgumentException.class, () -> tools.multiEdit(file.toString(), null));
+    assertTrue(missing.getMessage().contains("为空"));
+    assertArrayEquals(before, Files.readAllBytes(file));
+
+    List<FileTools.Edit> tooMany = new ArrayList<>();
+    for (int i = 0; i < 51; i++) {
+      tooMany.add(new FileTools.Edit("keep", "kept", false));
+    }
+    IllegalArgumentException over =
+        assertThrows(
+            IllegalArgumentException.class, () -> tools.multiEdit(file.toString(), tooMany));
+    assertTrue(over.getMessage().contains("50"));
+    assertTrue(over.getMessage().contains("51"));
+    assertArrayEquals(before, Files.readAllBytes(file));
+  }
+
+  @Test
+  @DisplayName("multi_edit 恰好 50 条全部生效")
+  void multiEdit_acceptsFiftyEdits(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("batch.txt");
+    StringBuilder original = new StringBuilder();
+    List<FileTools.Edit> edits = new ArrayList<>();
+    for (int i = 0; i < 50; i++) {
+      String token = String.format("k%02d", i);
+      original.append(token).append('\n');
+      edits.add(new FileTools.Edit(token, String.format("v%02d", i), false));
+    }
+    Files.writeString(file, original.toString());
+
+    String result = tools.multiEdit(file.toString(), edits);
+
+    assertTrue(result.startsWith("已编辑 50 处: " + file));
+    assertTrue(result.contains("第 50 个 edit 替换 1 次"));
+    String written = Files.readString(file);
+    assertTrue(written.contains("v00"));
+    assertTrue(written.contains("v49"));
+    assertFalse(written.contains("k00"));
+    assertFalse(written.contains("k49"));
+  }
+
+  @Test
+  @DisplayName("multi_edit 白名单没过时不读不写，参数非法也不能绕过")
+  void multiEdit_sandboxIsFirstExternalAction(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("secret.txt");
+    Files.writeString(file, "top-secret");
+    byte[] before = Files.readAllBytes(file);
+    AtomicReference<SandboxAction> seen = new AtomicReference<>();
+    Sandbox denying =
+        action -> {
+          seen.set(action);
+          throw new SandboxViolationException("路径不在白名单");
+        };
+
+    assertThrows(
+        SandboxViolationException.class,
+        () ->
+            new FileTools(denying)
+                .multiEdit(
+                    file.toString(), List.of(new FileTools.Edit("top-secret", "nope", false))));
+    assertEquals(ActionType.FILE_WRITE, seen.get().type());
+    assertEquals(file.toString(), seen.get().target());
+    assertArrayEquals(before, Files.readAllBytes(file));
+
+    AtomicInteger denied = new AtomicInteger();
+    Sandbox denyingFirst =
+        action -> {
+          denied.incrementAndGet();
+          throw new SandboxViolationException("路径不在白名单");
+        };
+    assertThrows(
+        SandboxViolationException.class,
+        () -> new FileTools(denyingFirst).multiEdit(file.toString(), List.of()));
+    assertEquals(1, denied.get(), "空列表也得先过白名单，不能先返回参数错误");
+    assertArrayEquals(before, Files.readAllBytes(file));
+  }
+
+  @Test
+  @DisplayName("multi_edit 经注解管道注册后，schema 可调用且失败消息含第 N 个")
+  void multiEdit_registersAndRoundTripsThroughToolCallback(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("pipe.txt");
+    Files.writeString(file, "alpha beta");
+    ToolRegistry registry = new ToolRegistry();
+    registry.registerAnnotated(new FileTools(new PermissiveSandbox()));
+    SableTool multiEdit = registry.find("multi_edit");
+
+    assertEquals("在一个文件内按顺序应用多处精确替换，全部成功才写入", multiEdit.getDescription());
+    JsonNode schema = MAPPER.readTree(multiEdit.getInputSchema());
+    assertTrue(schema.get("properties").has("path"));
+    assertTrue(schema.get("properties").has("edits"));
+    String required = schema.get("required").toString();
+    assertTrue(required.contains("path"));
+    assertTrue(required.contains("edits"));
+
+    String path = file.toString().replace("\\", "\\\\").replace("\"", "\\\"");
+    ToolResult ok =
+        multiEdit.execute(
+            MAPPER.readTree(
+                "{\"path\":\""
+                    + path
+                    + "\",\"edits\":[{\"oldString\":\"alpha\",\"newString\":\"ALPHA\"},"
+                    + "{\"oldString\":\"beta\",\"newString\":\"BETA\",\"replaceAll\":false}]}"));
+    assertTrue(ok.success());
+    assertTrue(ok.content().contains("已编辑 2 处: "));
+    assertTrue(ok.content().contains("第 1 个 edit 替换 1 次"));
+    assertEquals("ALPHA BETA", Files.readString(file));
+
+    byte[] before = Files.readAllBytes(file);
+    RuntimeException failed =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                multiEdit.execute(
+                    MAPPER.readTree(
+                        "{\"path\":\""
+                            + path
+                            + "\",\"edits\":[{\"oldString\":\"ALPHA\",\"newString\":\"A\"},"
+                            + "{\"oldString\":\"不存在\",\"newString\":\"x\"}]}")));
+    assertTrue(failed.getMessage().contains("第 2 个"));
+    assertTrue(failed.getMessage().contains("未找到"));
+    assertArrayEquals(before, Files.readAllBytes(file));
   }
 
   @Test

@@ -5,7 +5,7 @@ import picocli.CommandLine.Command;
 /**
  * 轻命令：列出内置工具面。不起 Spring、秒回。
  *
- * <p>输出静态内置清单（12 个）；运行期实时清单（含 MCP 连接结果）由运行期引擎持有，归第 26 节 Web 管理台——轻命令不启动 Spring、
+ * <p>输出静态内置清单（13 个）；运行期实时清单（含 MCP 连接结果）由运行期引擎持有，归第 26 节 Web 管理台——轻命令不启动 Spring、
  * 无法枚举运行期工具表，故此处只列静态内置面，如实标注、不造假数据。
  */
 @Command(
@@ -32,6 +32,7 @@ public class ToolListCommand implements Runnable {
       {"http_get", "发起一个 HTTP GET 请求，返回响应体"},
       {"http_post", "发起一个 HTTP POST 请求（JSON body），返回响应体"},
       {"edit_file", "把文件中一段唯一出现的旧文本替换为新文本（局部编辑）"},
+      {"multi_edit", "在一个文件内按顺序应用多处精确替换，全部成功才写入"},
       {"grep", "在指定路径下按正则搜索文件内容，返回 文件:行号:内容"},
       {"glob", "在指定目录下按 glob 通配（如 **/*.java）查找文件路径"},
       {"ask_user", "向当前用户提问并等待回答（无人值守渠道明确报不支持）"},
