@@ -5,6 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.tool.SableTool;
+import com.sableos.core.tool.ToolResult;
+import com.sableos.tool.ToolRegistry;
 import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.PermissiveSandbox;
 import com.sableos.tool.sandbox.Sandbox;
@@ -13,6 +18,7 @@ import com.sableos.tool.sandbox.SandboxViolationException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.DisplayName;
@@ -22,15 +28,32 @@ import org.junit.jupiter.api.io.TempDir;
 /** FileTools 的回归测试：正常路径 + 白名单拦截 + 唯一编辑点 + grep/glob 上限与跳过语义。 */
 class FileToolsTest {
 
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+
+  /** 与规格表一致的截断提示（未夹上限）。 */
+  private static final String CONTINUATION = "…（共 %d 行，已显示 %d–%d；用 offset=%d 继续）";
+
+  /** 单次返回上限，和实现里的缺省/上限一致。 */
+  private static final int MAX_READ_LINES = 2000;
+
+  /** 10 万行用例的返回体积上限，证明没有把整文件塞回上下文。 */
+  private static final int MAX_RETURN_CHARS = 200 * 1024;
+
   private final FileTools tools = new FileTools(new PermissiveSandbox());
 
   @Test
-  @DisplayName("read_file 返回文件全文")
-  void readFile_returnsFileContent(@TempDir Path dir) throws IOException {
+  @DisplayName("read_file 默认带行号，读到末页不加截断提示")
+  void readFile_returnsNumberedLinesWithoutTruncationNote(@TempDir Path dir) throws IOException {
     Path file = dir.resolve("note.txt");
-    Files.writeString(file, "你好，SableOS");
+    Files.writeString(file, "你好，SableOS\nkey: value\na\tb\n");
 
-    assertEquals("你好，SableOS", tools.readFile(file.toString()));
+    String result = tools.readFile(file.toString(), null, null);
+
+    assertEquals(
+        numbered(1, "你好，SableOS") + "\n" + numbered(2, "key: value") + "\n" + numbered(3, "a\tb"),
+        result);
+    assertFalse(result.contains("…"), "末页不追加截断提示");
+    assertFalse(result.contains("继续"));
   }
 
   @Test
@@ -67,10 +90,208 @@ class FileToolsTest {
         };
     FileTools guarded = new FileTools(denying);
 
-    assertThrows(SandboxViolationException.class, () -> guarded.readFile(file.toString()));
+    assertThrows(
+        SandboxViolationException.class, () -> guarded.readFile(file.toString(), null, null));
     assertEquals(ActionType.FILE_READ, seen.get().type(), "校验动作应为 FILE_READ");
     assertEquals(file.toString(), seen.get().target());
     assertEquals("top-secret", Files.readString(file), "拦截后文件不得被碰");
+
+    // 参数非法也不能绕过白名单：enforce 仍是第一动作，文件零接触。
+    AtomicInteger denied = new AtomicInteger();
+    Sandbox denyingFirst =
+        action -> {
+          denied.incrementAndGet();
+          throw new SandboxViolationException("路径不在白名单");
+        };
+    assertThrows(
+        SandboxViolationException.class,
+        () -> new FileTools(denyingFirst).readFile(file.toString(), 0, null));
+    assertEquals(1, denied.get());
+    assertEquals("top-secret", Files.readString(file));
+  }
+
+  @Test
+  @DisplayName("read_file 默认最多 2000 行，并带截断提示")
+  void readFile_defaultsToTwoThousandLinesWithContinuation(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("long.txt");
+    writeLines(file, MAX_READ_LINES + 1);
+
+    String result = tools.readFile(file.toString(), null, null);
+
+    assertEquals(numbered(1, "line-1"), firstLine(result));
+    assertTrue(result.contains(numbered(MAX_READ_LINES, "line-" + MAX_READ_LINES)));
+    assertFalse(result.contains("line-" + (MAX_READ_LINES + 1)));
+    assertTrue(result.endsWith(continuation(MAX_READ_LINES + 1, 1, MAX_READ_LINES)));
+    assertFalse(result.contains("上限"), "缺省 limit 不是「请求超过上限」");
+  }
+
+  @Test
+  @DisplayName("read_file 恰好 2000 行是末页，不加提示")
+  void readFile_exactMaxLinesIsLastPage(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("exact.txt");
+    writeLines(file, MAX_READ_LINES);
+
+    String result = tools.readFile(file.toString(), null, null);
+
+    assertTrue(result.endsWith(numbered(MAX_READ_LINES, "line-" + MAX_READ_LINES)));
+    assertFalse(result.contains("…"));
+  }
+
+  @Test
+  @DisplayName("read_file 按 offset/limit 返回区间，未到末尾时提示下一偏移")
+  void readFile_offsetAndLimitSelectWindow(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("window.txt");
+    writeLines(file, 5);
+
+    String result = tools.readFile(file.toString(), 2, 2);
+
+    assertEquals(
+        numbered(2, "line-2") + "\n" + numbered(3, "line-3") + "\n" + continuation(5, 2, 3),
+        result);
+  }
+
+  @Test
+  @DisplayName("read_file 读到末页不追加截断提示")
+  void readFile_lastPageOmitsTruncationNote(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("tail.txt");
+    writeLines(file, 5);
+
+    String result = tools.readFile(file.toString(), 4, 10);
+
+    assertEquals(numbered(4, "line-4") + "\n" + numbered(5, "line-5"), result);
+    assertFalse(result.contains("…"));
+    assertFalse(result.contains("继续"));
+  }
+
+  @Test
+  @DisplayName("read_file 起始行超出总行数时说明总行数，不抛异常")
+  void readFile_offsetBeyondEndNamesTotal(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("short.txt");
+    writeLines(file, 5);
+
+    assertEquals("（文件共 5 行，起始行 6 超出范围）", tools.readFile(file.toString(), 6, null));
+  }
+
+  @Test
+  @DisplayName("read_file limit 超过 2000 时夹到上限，并在截断提示里说明")
+  void readFile_limitAboveCapIsClampedAndNoted(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("clamp.txt");
+    writeLines(file, MAX_READ_LINES + 500);
+
+    String result = tools.readFile(file.toString(), 1, MAX_READ_LINES + 3000);
+
+    assertTrue(result.contains(numbered(1, "line-1")));
+    assertTrue(result.contains(numbered(MAX_READ_LINES, "line-" + MAX_READ_LINES)));
+    assertFalse(result.contains("line-" + (MAX_READ_LINES + 1)));
+    assertTrue(
+        result.endsWith(
+            "…（共 "
+                + (MAX_READ_LINES + 500)
+                + " 行，已显示 1–"
+                + MAX_READ_LINES
+                + "；用 offset="
+                + (MAX_READ_LINES + 1)
+                + " 继续；上限 "
+                + MAX_READ_LINES
+                + "）"));
+  }
+
+  @Test
+  @DisplayName("read_file 空文件返回占位文案")
+  void readFile_emptyFileReturnsPlaceholder(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("empty.txt");
+    Files.writeString(file, "");
+
+    assertEquals("（空文件）", tools.readFile(file.toString(), null, null));
+    assertEquals("（文件共 0 行，起始行 5 超出范围）", tools.readFile(file.toString(), 5, 10));
+  }
+
+  @Test
+  @DisplayName("read_file 文件不存在或不是普通文件时点名路径")
+  void readFile_missingOrNonRegularFileNamesPath(@TempDir Path dir) {
+    Path missing = dir.resolve("missing.txt");
+
+    IllegalArgumentException missingEx =
+        assertThrows(
+            IllegalArgumentException.class, () -> tools.readFile(missing.toString(), null, null));
+    assertTrue(missingEx.getMessage().contains(missing.toString()));
+
+    IllegalArgumentException dirEx =
+        assertThrows(IllegalArgumentException.class, () -> tools.readFile(dir.toString(), 1, 10));
+    assertTrue(dirEx.getMessage().contains(dir.toString()));
+    assertTrue(dirEx.getMessage().contains("不是普通文件"));
+  }
+
+  @Test
+  @DisplayName("read_file 非法 offset/limit 点名参数")
+  void readFile_invalidOffsetOrLimitNamesParameter(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("note.txt");
+    Files.writeString(file, "keep\n");
+
+    IllegalArgumentException offsetEx =
+        assertThrows(IllegalArgumentException.class, () -> tools.readFile(file.toString(), 0, 10));
+    assertTrue(offsetEx.getMessage().contains("参数错误"));
+    assertTrue(offsetEx.getMessage().contains("offset"));
+    assertEquals("keep\n", Files.readString(file));
+
+    IllegalArgumentException limitEx =
+        assertThrows(IllegalArgumentException.class, () -> tools.readFile(file.toString(), 1, 0));
+    assertTrue(limitEx.getMessage().contains("参数错误"));
+    assertTrue(limitEx.getMessage().contains("limit"));
+
+    IllegalArgumentException both =
+        assertThrows(IllegalArgumentException.class, () -> tools.readFile(file.toString(), -1, -2));
+    assertTrue(both.getMessage().contains("offset"));
+    assertTrue(both.getMessage().contains("limit"));
+  }
+
+  @Test
+  @DisplayName("read_file 十万行文件只回传窗口，返回字符数小于 200KB")
+  void readFile_largeFileReturnStaysUnder200Kb(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("huge.txt");
+    writeLines(file, 100_000);
+
+    String result = tools.readFile(file.toString(), null, null);
+
+    assertTrue(result.length() < MAX_RETURN_CHARS, "实际长度 " + result.length());
+    assertTrue(result.contains(numbered(1, "line-1")));
+    assertTrue(result.contains(numbered(MAX_READ_LINES, "line-" + MAX_READ_LINES)));
+    assertFalse(result.contains("line-2001"));
+    assertFalse(result.contains("line-100000"));
+    assertTrue(result.endsWith(continuation(100_000, 1, MAX_READ_LINES)));
+  }
+
+  @Test
+  @DisplayName("read_file 的 offset/limit 是可选参数，只传 path 仍能读")
+  void readFile_offsetAndLimitAreOptionalInSchema(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("schema.txt");
+    writeLines(file, 3);
+    ToolRegistry registry = new ToolRegistry();
+    registry.registerAnnotated(new FileTools(new PermissiveSandbox()));
+    SableTool readFile = registry.find("read_file");
+
+    assertEquals("读取文本文件的指定行范围，返回带行号的内容", readFile.getDescription());
+    JsonNode schema = MAPPER.readTree(readFile.getInputSchema());
+    assertTrue(schema.get("properties").has("path"));
+    assertTrue(schema.get("properties").has("offset"));
+    assertTrue(schema.get("properties").has("limit"));
+    String required = schema.get("required").toString();
+    assertTrue(required.contains("path"));
+    assertFalse(required.contains("offset"));
+    assertFalse(required.contains("limit"));
+
+    String path = file.toString().replace("\\", "\\\\").replace("\"", "\\\"");
+    ToolResult defaults = readFile.execute(MAPPER.readTree("{\"path\":\"" + path + "\"}"));
+    assertTrue(defaults.success());
+    assertTrue(defaults.content().contains("line-1"));
+    assertTrue(defaults.content().contains("line-3"));
+
+    ToolResult window =
+        readFile.execute(MAPPER.readTree("{\"path\":\"" + path + "\",\"offset\":2,\"limit\":1}"));
+    assertTrue(window.success());
+    assertTrue(window.content().contains("line-2"));
+    assertFalse(window.content().contains("line-1"));
+    assertFalse(window.content().contains("line-3"));
   }
 
   @Test
@@ -194,5 +415,26 @@ class FileToolsTest {
 
     assertThrows(RuntimeException.class, () -> tools.writeFile(target.toString(), "x"));
     assertFalse(Files.exists(target));
+  }
+
+  private static void writeLines(Path file, int count) throws IOException {
+    StringBuilder body = new StringBuilder();
+    for (int i = 1; i <= count; i++) {
+      body.append("line-").append(i).append('\n');
+    }
+    Files.writeString(file, body.toString());
+  }
+
+  private static String numbered(int lineNumber, String text) {
+    return String.format("%6d\t%s", lineNumber, text);
+  }
+
+  private static String continuation(int total, int from, int to) {
+    return String.format(CONTINUATION, total, from, to, to + 1);
+  }
+
+  private static String firstLine(String text) {
+    int newline = text.indexOf('\n');
+    return newline < 0 ? text : text.substring(0, newline);
   }
 }
