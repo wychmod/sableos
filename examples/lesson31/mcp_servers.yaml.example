@@ -1,0 +1,4 @@
+servers:
+  - name: github-daily
+    transport: stdio
+    command: python agents/github-daily/scripts/github_trending.py --mcp

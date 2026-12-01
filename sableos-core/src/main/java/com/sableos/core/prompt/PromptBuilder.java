@@ -5,6 +5,7 @@ import com.sableos.core.memory.MemoryProvider;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ToolCallRequest;
+import com.sableos.core.session.MessageRole;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionMessage;
 import com.sableos.core.tool.SableTool;
@@ -111,12 +112,29 @@ public final class PromptBuilder {
       content.append(SECTION_SEPARATOR).append(memory.strip());
     }
 
-    for (SessionMessage message : tail(session.messages(), profile.settings().maxHistoryTurns())) {
-      content.append(SECTION_SEPARATOR).append(render(message));
+    List<SessionMessage> history = tail(session.messages(), profile.settings().maxHistoryTurns());
+    int currentTurn = currentTurnStart(history);
+    for (int index = 0; index < history.size(); index++) {
+      if (index == currentTurn) {
+        content
+            .append(SECTION_SEPARATOR)
+            .append("当前任务从下方用户消息开始。之前的对话仅供参考。")
+            .append("根据本次工具结果继续，已成功完成的步骤无需重复。需要工具时直接调用。");
+      }
+      content.append(SECTION_SEPARATOR).append(render(history.get(index)));
     }
 
     List<SableTool> availableTools = toolCatalog.toolsFor(profile);
     return new ProviderRequest(content.toString(), availableTools);
+  }
+
+  private static int currentTurnStart(List<SessionMessage> history) {
+    for (int index = history.size() - 1; index >= 0; index--) {
+      if (history.get(index).role() == MessageRole.USER) {
+        return index;
+      }
+    }
+    return 0;
   }
 
   /** 只保留最近 {@code limit} 条消息（总数不足则全取）；limit<=0 时按 0 处理。 */

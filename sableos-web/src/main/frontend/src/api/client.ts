@@ -6,7 +6,7 @@ export const API_BASE = (configuredBase || '/api/v1').replace(/\/+$/, '')
 
 // 第 28 节：定时任务管理走 /api/v2。若 API_BASE 被显式配置成完整 URL，v2 沿用同一主机前缀。
 export const API_BASE_V2 = API_BASE.endsWith('/v1')
-  ? `${API_BASE.slice(0, -3)}v2`
+  ? `${API_BASE.slice(0, -3)}/v2`
   : '/api/v2'
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'

@@ -26,6 +26,7 @@ class HttpToolsTest {
   private HttpServer server;
   private final AtomicInteger hits = new AtomicInteger();
   private final List<String> receivedBodies = new ArrayList<>();
+  private final List<String> receivedQueries = new ArrayList<>();
 
   private final HttpTools tools = new HttpTools(new PermissiveSandbox(), RestClient.create());
 
@@ -45,6 +46,7 @@ class HttpToolsTest {
           }
           receivedBodies.add(
               new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+          receivedQueries.add(exchange.getRequestURI().getRawQuery());
           byte[] response = "{\"weather\":\"晴\"}".getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
           exchange.sendResponseHeaders(200, response.length);
@@ -92,6 +94,16 @@ class HttpToolsTest {
 
     assertTrue(result.contains("晴"), result);
     assertEquals("{\"city\":\"beijing\"}", receivedBodies.get(0));
+  }
+
+  @Test
+  @DisplayName("已经编码的查询字符串原样传给服务器")
+  void requests_preserveEncodedQuery() {
+    String encoded = "timezone=Asia%2FShanghai";
+    tools.httpGet(url("/api?" + encoded));
+    tools.httpPost(url("/api?" + encoded), "{}");
+
+    assertEquals(List.of(encoded, encoded), receivedQueries);
   }
 
   @Test

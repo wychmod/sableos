@@ -34,6 +34,8 @@ import org.springframework.test.context.DynamicPropertySource;
 class ProviderSmokeIT {
 
   private static final String API_KEY = System.getenv("DEEPSEEK_API_KEY");
+  private static final String MODEL =
+      System.getenv().getOrDefault("SABLEOS_IT_PROVIDER_MODEL", "deepseek-chat");
   private static final String DB_URL = "jdbc:sqlite:" + tempDbPath();
 
   @DynamicPropertySource
@@ -41,7 +43,11 @@ class ProviderSmokeIT {
     registry.add("spring.datasource.url", () -> DB_URL);
     registry.add("sableos.providers[0].name", () -> "deepseek");
     registry.add("sableos.providers[0].type", () -> "openai");
-    registry.add("sableos.providers[0].base-url", () -> "https://api.deepseek.com");
+    registry.add(
+        "sableos.providers[0].base-url",
+        () ->
+            System.getenv()
+                .getOrDefault("SABLEOS_IT_PROVIDER_BASE_URL", "https://api.deepseek.com"));
     registry.add(
         "sableos.providers[0].api-key",
         () -> (API_KEY == null || API_KEY.isBlank()) ? "placeholder-key" : API_KEY);
@@ -70,7 +76,7 @@ class ProviderSmokeIT {
             "smoke-agent",
             null,
             null,
-            new Profile.ProviderRef("deepseek", "deepseek-chat", 0.0),
+            new Profile.ProviderRef("deepseek", MODEL, 0.0),
             List.of(),
             List.of(),
             List.of(),
@@ -91,7 +97,7 @@ class ProviderSmokeIT {
     LlmCall audit = rows.get(0);
     assertThat(audit.isSuccess()).isTrue();
     assertThat(audit.getProvider()).isEqualTo("deepseek");
-    assertThat(audit.getModel()).isEqualTo("deepseek-chat");
+    assertThat(audit.getModel()).isEqualTo(MODEL);
     assertThat(audit.getTotalTokens()).isNotNull();
     assertThat(audit.getDurationMs()).isGreaterThanOrEqualTo(0L);
   }

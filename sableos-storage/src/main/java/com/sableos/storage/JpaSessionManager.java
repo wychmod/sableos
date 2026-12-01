@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionMessage;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -28,6 +30,10 @@ public class JpaSessionManager implements SessionManager {
   private final SessionRepository repository;
   private final ObjectMapper mapper;
 
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "The repository is a shared Spring proxy, used for database access and never exposed.")
   public JpaSessionManager(SessionRepository repository) {
     this.repository = repository;
     // 对未知字段宽容：SessionMessage 未来增字段时，旧行回读不因多/少字段炸（forward-compat）。
@@ -42,19 +48,8 @@ public class JpaSessionManager implements SessionManager {
     if (existing.isPresent()) {
       return restore(existing.get());
     }
-    SessionEntity entity = new SessionEntity();
-    entity.setSessionId(id);
-    entity.setProfileName(profileName);
-    entity.setChannel(channel);
-    entity.setUserId(userId);
-    entity.setStatus("active");
-    entity.setMessagesJson("[]");
-    Instant now = Instant.now();
-    entity.setCreatedAt(now);
-    entity.setLastActiveAt(now);
-    repository.save(entity);
-    // 返回与刚落库行一致的重建态（同一 createdAt/lastActiveAt、空历史），避免"返回态"与"持久态"时间戳漂移。
-    return restore(entity);
+    repository.insertIfAbsent(id, channel, userId, profileName, Timestamp.from(Instant.now()));
+    return restore(repository.findById(id).orElseThrow());
   }
 
   @Override

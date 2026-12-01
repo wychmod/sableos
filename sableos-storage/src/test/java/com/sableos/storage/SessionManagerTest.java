@@ -9,7 +9,12 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -34,6 +39,8 @@ class SessionManagerTest {
     registry.add(
         "spring.jpa.database-platform", () -> "org.hibernate.community.dialect.SQLiteDialect");
     registry.add("spring.flyway.locations", () -> "classpath:db/migration/{vendor}");
+    registry.add("spring.datasource.hikari.data-source-properties.journal_mode", () -> "WAL");
+    registry.add("spring.datasource.hikari.data-source-properties.busy_timeout", () -> "5000");
     registry.add(
         "spring.jpa.properties.hibernate.type.preferred_instant_jdbc_type", () -> "TIMESTAMP");
   }
@@ -66,6 +73,42 @@ class SessionManagerTest {
     assertThat(first.id()).isEqualTo(second.id());
     assertThat(second.messages()).isEmpty();
     assertThat(sessionManager.get(first.id())).isPresent();
+  }
+
+  @Test
+  @DisplayName("并发首次建会话_同键收敛且不同键都能保存")
+  void getOrCreate_concurrentFirstWrites_convergeAndPersist() throws Exception {
+    int callers = 8;
+    CountDownLatch ready = new CountDownLatch(callers);
+    CountDownLatch start = new CountDownLatch(1);
+    List<Future<Session>> results = new ArrayList<>();
+    try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+      for (int index = 0; index < callers; index++) {
+        String userId = index < 4 ? "shared" : "user-" + index;
+        results.add(
+            workers.submit(
+                () -> {
+                  ready.countDown();
+                  if (!start.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Concurrent test did not start");
+                  }
+                  return sessionManager.getOrCreate("web", userId, "demo");
+                }));
+      }
+      assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+      start.countDown();
+      Session first = results.getFirst().get(10, TimeUnit.SECONDS);
+      for (Future<Session> shared : results.subList(0, 4)) {
+        Session same = shared.get(10, TimeUnit.SECONDS);
+        assertThat(same.id()).isEqualTo(first.id());
+        assertThat(same.createdAt()).isEqualTo(first.createdAt());
+      }
+      for (int index = 4; index < callers; index++) {
+        Session distinct = results.get(index).get(10, TimeUnit.SECONDS);
+        assertThat(distinct.userId()).isEqualTo("user-" + index);
+      }
+    }
+    assertThat(repository.count()).isEqualTo(5);
   }
 
   @Test

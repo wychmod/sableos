@@ -218,6 +218,32 @@ class GenerateTest {
   }
 
   @Test
+  @DisplayName("模板尚无有效模型时用成稿模型填充")
+  void scaffoldedAgent_usesConfiguredAuthorModel() {
+    registry.register(
+        new Profile(
+            "draft",
+            "脚手架",
+            null,
+            new Profile.ProviderRef("dashscope", "请在此填写模型名", null),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            new Profile.Settings(null, null)));
+    stubModel(agentMd("draft"));
+
+    service.generateFiles("draft", "需求");
+
+    ArgumentCaptor<ProviderRequest> captor = ArgumentCaptor.forClass(ProviderRequest.class);
+    verify(providerService).chat(anyString(), any(), captor.capture());
+    assertThat(captor.getValue().content())
+        .contains("name: " + PROVIDER, "model: author-model")
+        .doesNotContain("请在此填写模型名");
+  }
+
+  @Test
   @DisplayName("需求描述为空 → 400 语义异常，不发起调用")
   void blankDescription_rejected() {
     assertThatThrownBy(() -> service.generateFiles("draft", "  "))

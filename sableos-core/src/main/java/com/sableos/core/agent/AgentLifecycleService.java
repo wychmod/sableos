@@ -383,14 +383,12 @@ public class AgentLifecycleService {
           "未配置 sableos.providers 或 sableos.author.provider，无法用大模型生成 Agent");
     }
     // 已存在的 Agent 沿用其 provider，保证生成结果仍可跑（换 provider 可能是重命名/迁移，不在生成里做）
-    String outputProvider =
-        profileRegistry.get(name) == null
-            ? genProvider
-            : profileRegistry.get(name).provider().name();
-    String modelHint =
-        profileRegistry.get(name) == null
-            ? authorModel
-            : profileRegistry.get(name).provider().model();
+    Profile existing = profileRegistry.get(name);
+    Profile.ProviderRef currentProvider = existing == null ? null : existing.provider();
+    boolean useAuthorModel =
+        currentProvider == null || SCAFFOLD_MODEL_PLACEHOLDER.equals(currentProvider.model());
+    String outputProvider = useAuthorModel ? genProvider : currentProvider.name();
+    String modelHint = useAuthorModel ? authorModel : currentProvider.model();
     Profile authorProfile =
         new Profile(
             AUTHOR_PROFILE_NAME,

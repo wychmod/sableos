@@ -66,6 +66,8 @@ import org.springframework.test.context.DynamicPropertySource;
 class HumanTriggerFlowIT {
 
   private static final String API_KEY = System.getenv("DEEPSEEK_API_KEY");
+  private static final String MODEL =
+      System.getenv().getOrDefault("SABLEOS_IT_PROVIDER_MODEL", "deepseek-chat");
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final Path WORKSPACE = tempWorkspace();
   private static final HttpServer WEATHER_SERVER = startWeatherServer();
@@ -76,13 +78,13 @@ class HumanTriggerFlowIT {
         WORKSPACE.resolve("agents").resolve("weather-agent").resolve("AGENT.md"),
         "weather-agent",
         "deepseek",
-        "deepseek-chat",
+        MODEL,
         "http_get");
     writeAgent(
         WORKSPACE.resolve("agents").resolve("memory-agent").resolve("AGENT.md"),
         "memory-agent",
         "deepseek",
-        "deepseek-chat",
+        MODEL,
         "save_memory");
     writeAgent(
         WORKSPACE.resolve("agents").resolve("mock-agent").resolve("AGENT.md"),
@@ -97,7 +99,11 @@ class HumanTriggerFlowIT {
     registry.add("workspace.root", WORKSPACE::toString);
     registry.add("sableos.providers[0].name", () -> "deepseek");
     registry.add("sableos.providers[0].type", () -> "openai");
-    registry.add("sableos.providers[0].base-url", () -> "https://api.deepseek.com");
+    registry.add(
+        "sableos.providers[0].base-url",
+        () ->
+            System.getenv()
+                .getOrDefault("SABLEOS_IT_PROVIDER_BASE_URL", "https://api.deepseek.com"));
     registry.add(
         "sableos.providers[0].api-key",
         () -> (API_KEY == null || API_KEY.isBlank()) ? "placeholder-key" : API_KEY);
@@ -132,8 +138,7 @@ class HumanTriggerFlowIT {
     String sessionId = created.path("data").path("id").asText();
     assertThat(sessionId).isEqualTo("web:anonymous:weather-agent");
 
-    String prompt =
-        "请先调用 http_get 工具访问 http://127.0.0.1:" + WEATHER_PORT + "/weather 获取北京天气，再根据结果给出一句穿衣建议。";
+    String prompt = "查询北京当前天气并给出一句穿衣建议。回答中请引用天气服务返回的温度。";
     JsonNode reply = post("/api/v1/sessions/" + sessionId + "/messages", Map.of("content", prompt));
     assertThat(reply.path("data").path("reply").asText()).isNotBlank();
 
@@ -372,7 +377,13 @@ class HumanTriggerFlowIT {
             + "---\n\n"
             + "你是 "
             + name
-            + "，按用户指令使用工具并给出简洁答复。\n";
+            + "，按用户指令使用工具并给出简洁答复。\n"
+            + ("http_get".equals(tool)
+                ? "天气请求必须先调用 http_get，访问项目验收环境提供的天气服务 "
+                    + "http://127.0.0.1:"
+                    + WEATHER_PORT
+                    + "/weather，再根据返回的数据作答。\n"
+                : "");
     try {
       Files.createDirectories(agentFile.getParent());
       Files.writeString(agentFile, markdown, StandardCharsets.UTF_8);

@@ -1,0 +1,18 @@
+server:
+  address: 127.0.0.1
+workspace:
+  root: .
+file:
+  allowed_paths: [skills/digest-format]
+http:
+  allowed_domains: [api.open-meteo.com, hn.algolia.com, 127.0.0.1]
+sableos:
+  timezone: Asia/Shanghai
+  author:
+    provider: deepseek
+    model: deepseek-v4.1-flash
+  providers:
+    - name: deepseek
+      type: openai
+      base-url: ${SABLEOS_DEMO_BASE_URL}
+      api-key: ${DEEPSEEK_API_KEY}

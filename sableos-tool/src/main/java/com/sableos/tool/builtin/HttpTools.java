@@ -4,6 +4,7 @@ import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.SandboxAction;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.net.URI;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.http.MediaType;
@@ -34,7 +35,7 @@ public class HttpTools {
   @Tool(name = "http_get", description = "发起一个 HTTP GET 请求，返回响应体")
   public String httpGet(@ToolParam(description = "要请求的完整 URL") String url) {
     sandbox.enforce(new SandboxAction(ActionType.HTTP_REQUEST, url));
-    return restClient.get().uri(url).retrieve().body(String.class);
+    return restClient.get().uri(URI.create(url)).retrieve().body(String.class);
   }
 
   @Tool(name = "http_post", description = "发起一个 HTTP POST 请求（JSON body），返回响应体")
@@ -44,7 +45,7 @@ public class HttpTools {
     sandbox.enforce(new SandboxAction(ActionType.HTTP_REQUEST, url));
     return restClient
         .post()
-        .uri(url)
+        .uri(URI.create(url))
         .contentType(MediaType.APPLICATION_JSON)
         .body(body)
         .retrieve()
