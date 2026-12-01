@@ -57,7 +57,9 @@ class ToolSandboxWiringTest {
           "com.sableos.tool.builtin.InteractionTools.askUser(java.lang.String)",
           "只走本地 UserInteraction（控制台 / 不支持两态），不产生文件、进程或网络动作，没有涉外目标可供校验",
           "com.sableos.tool.builtin.WebSearchTools.webSearch(java.lang.String)",
-          "校验下沉在 SearchProvider 实现（DuckDuckGoSearchProvider 首个动作即 enforce）；工具侧入参只有查询词，拿不到 URL");
+          "校验下沉在 SearchProvider 实现（DuckDuckGoSearchProvider 首个动作即 enforce）；工具侧入参只有查询词，拿不到 URL",
+          "com.sableos.tool.builtin.TodoTools.todoWrite(java.util.List)",
+          "只读写当前会话的内存任务清单，不产生文件、进程或网络动作，没有涉外目标可供校验");
 
   /**
    * 扫描到的 {@code @Tool} 方法数下限。低于它说明包名或注解换过、规则正在空转（"零目标通过"），比断言失败更危险。 新增工具不必改此数；若某次重构让计数下降，须先确认不是漏注册。
