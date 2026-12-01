@@ -117,7 +117,7 @@ Maven 多模块项目，共 14 个模块（以[《技术方案》第 10 章](doc
 
 ## 快速开始
 
-> 以下命令均可直接用。技术细节以[《技术方案》](docs/TechnicalSolution.md)为准；只想验证环境是否就绪，可 `mvn clean package` 后运行 `java -jar sableos-cli/target/sableos-cli-0.1.0-SNAPSHOT-all.jar`，会打印 SableOS 版本信息。
+> 技术细节见[《技术方案》](docs/TechnicalSolution.md)。验证构建环境可执行 `mvn clean package`，再运行 `java -jar sableos-boot/target/sableos-boot-0.1.0-SNAPSHOT.jar --version`。
 
 环境要求：
 
@@ -292,6 +292,8 @@ curl -s -X POST $B/api/v1/notify-channels \
 `notify` 工具每次执行现查注册表，改渠道地址不需要改 Agent、不需要重启进程。`kill` 进程后重新 `serve`，会话、记忆、任务状态与执行历史、审计记录都应原样恢复。
 
 ## 文档
+
+第 31 节提供天气、科技日报和 GitHub 日报三个可部署的 Agent。配置、启动和验收见 [业务 Demo 快速开始](examples/lesson31/README.md)。
 
 | 文档 | 内容 |
 | --- | --- |

@@ -133,6 +133,22 @@ class PromptBuilderTest {
   }
 
   @Test
+  @DisplayName("标明当前任务边界_历史工具结果不计入本轮")
+  void build_marksCurrentTurnAfterEarlierToolResults() {
+    Session session = sessionWithUserMessage("上次任务");
+    session.appendToolResult("notify", ToolResult.success("上次已发送"));
+    session.appendUserMessage("本次任务");
+    session.appendToolResult("http_get", ToolResult.success("本次数据"));
+
+    String content = builder(null).build(session, profile(null, null)).content();
+    assertThat(content).contains("Tool[notify]: 上次已发送", "Tool[http_get]: 本次数据");
+    int boundary = content.indexOf("当前任务从下方用户消息开始");
+    assertThat(boundary).isGreaterThan(content.indexOf("Tool[notify]"));
+    assertThat(boundary).isLessThan(content.indexOf("User: 本次任务"));
+    assertThat(content.indexOf("Tool[http_get]")).isGreaterThan(boundary);
+  }
+
+  @Test
   @DisplayName("system prompt 末尾含当前日期时间")
   void build_systemPromptEndsWithCurrentDateTime() {
     Session session = new Session("s-1", "ops-agent", "cli", "u-1");

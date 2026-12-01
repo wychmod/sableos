@@ -54,6 +54,8 @@ import org.springframework.test.context.DynamicPropertySource;
 class SchedulerFlowIT {
 
   private static final String API_KEY = System.getenv("DEEPSEEK_API_KEY");
+  private static final String MODEL =
+      System.getenv().getOrDefault("SABLEOS_IT_PROVIDER_MODEL", "deepseek-chat");
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final Path WORKSPACE = tempWorkspace();
   private static final HttpServer WEATHER_SERVER = startWeatherServer();
@@ -75,7 +77,11 @@ class SchedulerFlowIT {
     registry.add("workspace.root", WORKSPACE::toString);
     registry.add("sableos.providers[0].name", () -> "deepseek");
     registry.add("sableos.providers[0].type", () -> "openai");
-    registry.add("sableos.providers[0].base-url", () -> "https://api.deepseek.com");
+    registry.add(
+        "sableos.providers[0].base-url",
+        () ->
+            System.getenv()
+                .getOrDefault("SABLEOS_IT_PROVIDER_BASE_URL", "https://api.deepseek.com"));
     registry.add(
         "sableos.providers[0].api-key",
         () -> (API_KEY == null || API_KEY.isBlank()) ? "placeholder-key" : API_KEY);
@@ -123,19 +129,20 @@ class SchedulerFlowIT {
 
     assertThat(schedulerSessionCount()).isEqualTo(1);
     List<LlmCall> llmCalls = llmCalls();
-    assertThat(llmCalls).hasSize(2);
+    // The forecast and the notification are two sequential rounds; the final reply is a third call.
+    assertThat(llmCalls).hasSize(3);
     assertThat(llmCalls).allMatch(LlmCall::isSuccess);
     List<ToolInvocation> toolCalls = toolCalls();
     assertThat(toolCalls).hasSize(2);
     assertThat(toolCalls)
         .extracting(ToolInvocation::getToolName)
-        .containsExactlyInAnyOrder("http_get", "notify");
+        .containsExactly("http_get", "notify");
     assertThat(toolCalls).allMatch(ToolInvocation::isSuccess);
 
     run(scheduleId);
     assertThat(WEBHOOK_BODIES.poll(20, TimeUnit.SECONDS)).as("第二次推送也应到达").isNotNull();
     assertThat(schedulerSessionCount()).isEqualTo(1);
-    assertThat(llmCalls()).hasSize(4);
+    assertThat(llmCalls()).hasSize(6);
     assertThat(toolCalls()).hasSize(4);
 
     updateChannel("http://evil.example.com/hook");
@@ -262,12 +269,6 @@ class SchedulerFlowIT {
   }
 
   private static void writeAgent(Path agentFile) {
-    String message =
-        "请先调用 http_get 访问 http://127.0.0.1:"
-            + WEATHER_PORT
-            + "/weather 获取北京天气，再调用 notify 向渠道 "
-            + CHANNEL
-            + " 推送一条穿衣建议。";
     String markdown =
         "---\n"
             + "name: "
@@ -276,7 +277,10 @@ class SchedulerFlowIT {
             + "description: 28 节定时真链路验收 Agent\n"
             + "provider:\n"
             + "  name: deepseek\n"
-            + "  model: deepseek-chat\n"
+            + "  model: "
+            + MODEL
+            + "\n"
+            + "  temperature: 0.0\n"
             + "tools:\n"
             + "  - http_get\n"
             + "  - notify\n"
@@ -286,14 +290,15 @@ class SchedulerFlowIT {
             + "\n"
             + "    cron: \"0 0 8 * * *\"\n"
             + "    zone: Asia/Shanghai\n"
-            + "    message: \""
-            + message
-            + "\"\n"
+            + "    message: 查询北京当前天气并推送一句穿衣建议。\n"
             + "settings:\n"
             + "  max_iterations: 6\n"
             + "  max_history_turns: 20\n"
             + "---\n\n"
-            + "你是天气助手。推送时 channel 使用 "
+            + "每次触发先调用一次 http_get 访问项目验收环境的天气服务 http://127.0.0.1:"
+            + WEATHER_PORT
+            + "/weather。看到本次 Tool[http_get] 后用结果调用一次 notify。"
+            + "看到本次 Tool[notify] 成功后直接确认，不能再调用工具。channel 使用 "
             + CHANNEL
             + "。\n";
     try {
