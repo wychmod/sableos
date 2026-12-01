@@ -12,7 +12,7 @@
 
 | 编号     | 标题                          | 类型      | 严重性 | 状态    | 必须处理的时间点              |
 | ------ | --------------------------- | ------- | --- | ----- | --------------------- |
-| TD-001 | 单会话并发：同一 `session_id` 的并发读写 | 缺陷      | 高   | 进行中 | 第 26 节 Web Service 落地前 |
+| TD-001 | 单会话并发：同一 `session_id` 的并发读写 | 缺陷      | 高   | 已解决 | —（单实例已收口；多副本见 TD-003） |
 | TD-002 | 会话身份无「实例」维度，缺「新建会话」能力     | 设计缺口    | 中   | 使用面已落地 | 规格 017；子会话派发仍见第 6.5 节 |
 | TD-003 | 单实例假设：条纹锁 / 调度器 / 内存态 Registry / SQLite 单写者 | 设计缺口 | 中 | 暂缓 | 多副本部署前 |
 | TD-004 | HTTP 工具曾跟随 30x 重定向绕过域名白名单（已修） | 缺陷 | 高 | 已解决 | —（2026-11-03 已修，附回归测试） |
@@ -21,7 +21,7 @@
 
 ## TD-001 · 单会话并发：同一 `session_id` 的并发读写
 
-**记录日期**：2026-10-26 ｜ **发现于**：第 18 节代码走读（`JpaSessionManager`）｜ **决定**：先不改（风险当前休眠）｜ **最近复核**：2026-11-03（应用层已缓解，见下）
+**记录日期**：2026-10-26 ｜ **发现于**：第 18 节代码走读（`JpaSessionManager`）｜ **决定**：单实例 A/B/C 已收口；多副本的 DB 层兜底归 TD-003 ｜ **最近复核**：2026-12-01
 
 ### 一句话
 
@@ -68,11 +68,21 @@ session_id = channel : user : profile
 **结论：TD-001 从「三重缺陷全开」降级为「应用层已缓解，DB 层兜底与并发验收测试仍缺」。**
 若将来多实例部署，应用层条纹锁失效（锁在进程内），B 会立即复现——这是必须先补 DB 层兜底或状态外置的地方。
 
+> **2026-12-01 更新**：单实例 A/B/C 已勾选，见下文「2026-12-01 收口」。`@Version` / append-only 改归 TD-003，不在本条。
+
+### 2026-12-01 收口：单实例 A/B/C
+
+| 项 | 状态 | 证据 |
+| --- | --- | --- |
+| **A 创建路径 TOCTOU** | ✅ 已解决 | `JpaSessionManager.getOrCreate`：已有行直接返回；没有则 `saveAndFlush`。赋值型主键先 `insertAsNew()`，否则 `save` 走 `merge`，冲突不抛还会覆盖历史。PostgreSQL 的主键冲突是 `DataIntegrityViolationException`；默认 SQLite 不带 SQLState，实际是 `JpaSystemException`，两种都 `findById` 回查。`SessionConcurrencyTest` 8 个线程对同一三元组并发 `getOrCreate`：全部成功、同一 id、库中 1 行 |
+| **B 写入路径 lost update** | ✅ 已解决（仅单实例） | `SessionConcurrencyTest` 让两个写者各拿一份快照，经生产的 `AgentService.process` 追加后保存，库里两条消息都在。靠 `AgentService` 64 条条纹锁和锁内 `refreshFromStore`。多副本下这把锁失效；`@Version` / append-only 归 TD-003，本变更不做 |
+| **C SQLite busy_timeout** | ✅ 已解决 | `application.yaml` 的 `busy_timeout: 5000`，与 `LightDbConfig` 的 `busy_timeout=5000` 一致 |
+
 ### 三层缺陷与验收判据
 
 #### TD-001-A · 创建路径 TOCTOU（并发首次获取同三元组）
 
-- [ ] **已解决**：`getOrCreate` 的插入失败能被兜住并回查到既有行，不再向调用方抛主键冲突
+- [x] **已解决**：`getOrCreate` 的插入失败能被兜住并回查到既有行，不再向调用方抛主键冲突（解决于 `JpaSessionManager.getOrCreate` + `SessionConcurrencyTest`）
 
 **现象**：`findById` 判空 → `save` 插入，两步非原子。两线程同时「看不到」该行 → 都插入 → 后者撞 `sessions.session_id` 主键（SQLite 下也可能是 `SQLITE_BUSY`）。
 
@@ -82,7 +92,7 @@ session_id = channel : user : profile
 
 #### TD-001-B · 写入路径 lost update（并发写同一会话）
 
-- [ ] **已解决**：同一会话的并发轮次不再丢失彼此的消息（有测试证明）
+- [x] **已解决**：同一会话的并发轮次不再丢失彼此的消息（有测试证明）（解决于 `SessionConcurrencyTest`；仍依赖单实例 `AgentService` 条纹锁，DB 层兜底归 TD-003，本变更不做）
 
 **现象**（最严重）：`save()` 是「整段读 → 整段改 → 整段写」，`messages_json` 整体覆盖。两个写者各自持有旧历史 → 后写者覆盖先写者，新增消息静默蒸发，**无任何报错**。
 
@@ -92,9 +102,9 @@ session_id = channel : user : profile
 
 #### TD-001-C · SQLite 层未给并发留余地
 
-- [ ] **已解决**：重命令数据源已配置 `busy_timeout`（与原计划一致），且与轻命令口径一致
+- [x] **已解决**：重命令数据源已配置 `busy_timeout`（与原计划一致），且与轻命令口径一致（解决于 `application.yaml` 的 `busy_timeout: 5000`，与 `LightDbConfig` 一致）
 
-**现象**：`application.yaml` 的 `url: jdbc:sqlite:${workspace.root:.sableos}/sableos.db` **未带 `busy_timeout`**，SQLite 默认 busy timeout 为 0 → 并发写立即 `SQLITE_BUSY: database is locked`。而轻命令 `LightDbConfig` 反而带了 `?busy_timeout=5000`，两处不一致。
+**原现象（2026-10-26）**：`application.yaml` 的 `url: jdbc:sqlite:${workspace.root:.sableos}/sableos.db` **未带 `busy_timeout`**，SQLite 默认 busy timeout 为 0 → 并发写立即 `SQLITE_BUSY: database is locked`。而轻命令 `LightDbConfig` 反而带了 `?busy_timeout=5000`，两处不一致。2026-11-03 起写在 Hikari `data-source-properties.busy_timeout: 5000`，取值与轻命令一致。
 
 **验收判据**：`application.yaml` 的 datasource url 含 `busy_timeout`，且与 `LightDbConfig` 取值一致（可考虑抽常量/配置项）。
 
@@ -118,7 +128,9 @@ ls sableos-storage/src/test/java/com/sableos/storage/ | grep -i "concurren"
 >
 > **2026-11-03 复核结果**：C 项已命中（`busy_timeout: 5000` 已配）→ **C 已解决**；B 项仍无 `@Version`/`@Lock`，
 > 但 lost update 已由 `AgentService` 的应用层条纹锁缓解（grep 看不到，需读 `AgentService`）；
-> A 项仍无 `saveAndFlush` 兜底；并发验收测试仍缺。**故当前状态为：B 应用层缓解、C 已解决、A 与 DB 层兜底仍开放**。
+> A 项仍无 `saveAndFlush` 兜底；并发验收测试仍缺。**故当时状态为：B 应用层缓解、C 已解决、A 与 DB 层兜底仍开放**。
+>
+> **2026-12-01 复核结果**：A 的 grep 命中 `saveAndFlush` 与 `DataIntegrityViolationException`（SQLite 上还要认 `JpaSystemException`，见收口表）。C 的 grep 命中 `busy_timeout: 5000`。`ls … | grep -i concurren` 命中 `SessionConcurrencyTest.java`，创建与写入两条都在里面。B 的 `@Version`/`@Lock` grep **仍然无输出，这是有意的**：单实例不丢消息由条纹锁和该测试证明，乐观锁 / append-only 归 TD-003。
 >
 > **注意**：上面的 grep 只是**启发式**——命中通常意味着「很可能已修」，但**没命中不等于没修**（例如 B 若改用 append-only SQL 或 turn coordinator，就不会出现 `@Version`）。**权威判据永远是验收测试**：测试能在并发下证明不丢消息、不撞主键，才算真正解决。
 
@@ -137,8 +149,13 @@ try {
 ```
 
 > **关键陷阱**：**不要**给 `getOrCreate` 加 `@Transactional`。插入失败后事务已被标记 rollback-only，捕获异常再 `findById` 也无效（提交时照样炸）。要么不加事务（每次 repo 调用各自独立事务），要么把插入放 `REQUIRES_NEW` 再在外层重试。
+>
+> **2026-12-01 落地**：按这段做了，并多了三处。命中既有行先返回，避免每次访问都撞主键并打错误日志。赋值型主键要先把实体标成新行（`Persistable.isNew()`），否则 `saveAndFlush` 走 `merge`，冲突不抛还会覆盖 `messages_json`。SQLite 的主键冲突实际是 `JpaSystemException`，和 `DataIntegrityViolationException` 一起回查。
 
 **B（写入路径，治本，三选一）**
+
+> 单实例已由 `AgentService` 条纹锁收口，`SessionConcurrencyTest` 证明不丢消息。下面三选一是多副本兜底，归 TD-003，本条不实现。
+
 1. 轻量：加 `@Version` 乐观锁列（需 V5 迁移）+ 冲突后「重读 → 重放本轮增量 → 重写」；
 2. 或改 append-only（JSON 数组原子追加的 SQL / 按条插表），不再整段覆盖；
 3. 或「每会话单写者」的 turn coordinator（oryxos 有该组件），把并发请求排队到同一写者。
@@ -150,7 +167,7 @@ try {
 
 ### 与 spec 的关系
 
-第 18 节 spec 的 Edge Case 已明确要求「同一三元组在并发下同时首次获取须保证收敛到同一会话，不产生两条并行新建的历史」。当前实现**未满足**该项——所以这是**真实债务**，不是超出范围的新需求。
+第 18 节 spec 的 Edge Case 已明确要求「同一三元组在并发下同时首次获取须保证收敛到同一会话，不产生两条并行新建的历史」。`SessionConcurrencyTest.concurrentGetOrCreate_sameTriple_convergesToOneRow` 覆盖该项。
 
 ---
 
@@ -269,3 +286,4 @@ try {
 | 2026-11-03 | TD-004 | 新建档：HTTP 工具曾跟随 30x 重定向绕过域名白名单（已修，附回归测试） |
 | 2026-12-02 | TD-002 | 使用面待办指向阶段一核查报告第 6.1 节，子会话派发见第 6.5 节；本条仍未开工 |
 | 2026-12-02 | TD-002 | 使用面显式新建按规格 017 落地。定时任务和管理台固定会话仍是一条。列表分页和第 6.5 节未做 |
+| 2026-12-01 | TD-001 | 单实例收口：A 先插后回查并补 `SessionConcurrencyTest`；B 由同测试证明不丢消息，仍依赖条纹锁，DB 层归 TD-003；C 的 `busy_timeout: 5000` 勾选 |

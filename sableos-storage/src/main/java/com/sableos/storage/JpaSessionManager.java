@@ -14,9 +14,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.orm.jpa.JpaSystemException;
 
 /**
  * {@link SessionManager} 的 JPA 实现（18 节）：会话身份与跨重启持久化的落地。
@@ -30,6 +32,11 @@ import org.springframework.data.domain.Sort;
 public class JpaSessionManager implements SessionManager {
 
   private static final String STATUS_ARCHIVED = "archived";
+
+  /** SQLite 主键冲突文案里的两段。驱动不带 SQLState，只能靠消息分辨，不能把 NOT NULL 当成「行已存在」。 */
+  private static final String PRIMARY_KEY_CONFLICT = "PRIMARY KEY";
+
+  private static final String UNIQUE_CONSTRAINT_CONFLICT = "UNIQUE constraint";
 
   private final SessionRepository repository;
   private final ObjectMapper mapper;
@@ -45,6 +52,16 @@ public class JpaSessionManager implements SessionManager {
         new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
   }
 
+  /**
+   * 已有行直接返回；没有则先插，主键冲突再回查。
+   *
+   * <p>不加 {@code @Transactional}：{@code saveAndFlush} 自己的事务在主键冲突时回滚。若本方法再包一层事务，插入失败会把外层标成
+   * rollback-only，捕获后再 {@code findById} 也会在提交时失败。也不用 {@code synchronized}：里面有 JDBC，JDK 21
+   * 会把虚拟线程钉在载体线程上。
+   *
+   * <p>先读再插仍有窗口，靠冲突回查收口。PostgreSQL 把主键冲突翻成 {@link DataIntegrityViolationException}；本仓库默认的 SQLite 不带
+   * SQLState，Hibernate 把它翻成 {@link JpaSystemException}。两种都回查，其它 {@code JpaSystemException} 原样抛出。
+   */
   @Override
   public Session getOrCreate(String channel, String userId, String profileName) {
     String id = SessionManager.sessionId(channel, userId, profileName);
@@ -52,8 +69,63 @@ public class JpaSessionManager implements SessionManager {
     if (existing.isPresent()) {
       return restore(existing.get());
     }
-    repository.insertIfAbsent(id, channel, userId, profileName, Timestamp.from(Instant.now()));
-    return restore(repository.findById(id).orElseThrow());
+    SessionEntity entity = newActiveRow(id, channel, userId, profileName);
+    entity.insertAsNew();
+    try {
+      // 必须 flush，否则约束异常要拖到事务提交才抛，这里捕获不到。
+      repository.saveAndFlush(entity);
+      return restore(repository.findById(id).orElseThrow());
+    } catch (DataIntegrityViolationException e) {
+      return reloadAfterConflict(id, e);
+    } catch (JpaSystemException e) {
+      if (!isDuplicateSession(e)) {
+        throw e;
+      }
+      return reloadAfterConflict(id, e);
+    }
+  }
+
+  private Session reloadAfterConflict(String id, RuntimeException error) {
+    return repository
+        .findById(id)
+        .map(this::restore)
+        .orElseThrow(() -> new IllegalStateException("会话创建冲突但回查不到: " + id, error));
+  }
+
+  /** SQLite 主键冲突的文案。只认主键 / 唯一约束，避免把 NOT NULL 之类的失败当成「行已存在」。 */
+  private static boolean isDuplicateSession(Throwable error) {
+    for (Throwable current = error; current != null; current = current.getCause()) {
+      if (mentionsDuplicateKey(current.getMessage())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean mentionsDuplicateKey(String message) {
+    if (message == null) {
+      return false;
+    }
+    if (message.contains(PRIMARY_KEY_CONFLICT)) {
+      return true;
+    }
+    return message.contains(UNIQUE_CONSTRAINT_CONFLICT);
+  }
+
+  /** 一条尚未落库的活动会话行。时间戳在插入前写好，避免只靠 {@code @PrePersist} 填出调用方看不见的值。 */
+  private static SessionEntity newActiveRow(
+      String id, String channel, String userId, String profileName) {
+    SessionEntity entity = new SessionEntity();
+    entity.setSessionId(id);
+    entity.setChannel(channel);
+    entity.setUserId(userId);
+    entity.setProfileName(profileName);
+    entity.setMessagesJson("[]");
+    entity.setStatus("active");
+    Instant now = Instant.now();
+    entity.setCreatedAt(now);
+    entity.setLastActiveAt(now);
+    return entity;
   }
 
   @Override

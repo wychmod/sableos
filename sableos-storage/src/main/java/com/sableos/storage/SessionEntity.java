@@ -3,9 +3,13 @@ package com.sableos.storage;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
+import jakarta.persistence.PostLoad;
+import jakarta.persistence.PostPersist;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import java.time.Instant;
+import org.springframework.data.domain.Persistable;
 
 /**
  * sessions 表的 JPA 映射（列语义见 specs/003-lesson18-cli/data-model.md §2、contracts/sessions-schema.md）。
@@ -19,7 +23,19 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "sessions")
-public class SessionEntity {
+public class SessionEntity implements Persistable<String> {
+
+  private static final long serialVersionUID = 1L;
+
+  /**
+   * 仅当调用方明确要求「这次按新行插入」时为 true。
+   *
+   * <p>赋值型 {@code @Id} 没有 {@code @GeneratedValue}，Spring Data 的 {@code isNew()} 会退化成 {@code id ==
+   * null}。主键已赋值时 {@code save}/{@code saveAndFlush} 走 {@code merge}：行已存在就更新，主键冲突根本不抛，还会把已有 {@code
+   * messages_json} 覆盖掉。本标志让插入路径走 {@code persist}，冲突才变成可捕获的约束异常。默认 false，加载后的更新与 {@code
+   * archive}/{@code save} 仍走 merge，行为不变。
+   */
+  @Transient private boolean insertPending;
 
   @Id
   @Column(name = "session_id", nullable = false)
@@ -51,6 +67,27 @@ public class SessionEntity {
 
   /** JPA 要求的无参构造。 */
   protected SessionEntity() {}
+
+  /** 下一次 {@code save}/{@code saveAndFlush} 按新行插入。插入成功或从库加载后自动清除。 */
+  public void insertAsNew() {
+    this.insertPending = true;
+  }
+
+  @Override
+  public String getId() {
+    return sessionId;
+  }
+
+  @Override
+  public boolean isNew() {
+    return insertPending;
+  }
+
+  @PostPersist
+  @PostLoad
+  void clearInsertPending() {
+    this.insertPending = false;
+  }
 
   @PrePersist
   void fillDefaults() {
