@@ -16,6 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -52,6 +53,19 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(NoResourceFoundException.class)
   public ResponseEntity<ApiResponse<Void>> handleNotFound(NoResourceFoundException ex) {
     LOG.warn("Not found: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.NOT_FOUND, "Resource not found");
+  }
+
+  /**
+   * 404 — 路径命中了其他 HTTP 方法，但没有当前方法的 handler。
+   *
+   * <p>核心阶段状态码不含 405。不单独处理时，这条异常会掉进兜底 {@code Exception} handler，对外变成 500。例如 {@code GET
+   * /api/v2/schedules/{id}} 只有 PUT，GET 应与「无此路由」一样返回 404。
+   */
+  @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+  public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(
+      HttpRequestMethodNotSupportedException ex) {
+    LOG.warn("Method not supported: {}", sanitize(ex.getMessage()));
     return error(HttpStatus.NOT_FOUND, "Resource not found");
   }
 
