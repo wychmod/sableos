@@ -50,11 +50,16 @@ public class WebFetchTools {
 
   static final int DEFAULT_MAX_CHARS = 20_000;
 
+  /** maxChars 的硬上限：防止模型传入一个巨大值，把近 2MB 正文整段塞进上下文。 */
+  static final int MAX_CHARS = 100_000;
+
   static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
 
   static final int MAX_REDIRECTS = 3;
 
   static final String CHAR_TRUNCATION_HINT = "已截断，可增大 maxChars";
+
+  static final String MAX_CHARS_TRUNCATION_HINT = "已截断，已达 maxChars 上限 " + MAX_CHARS;
 
   static final String BYTE_TRUNCATION_HINT = "已截断，响应超过 2MB";
 
@@ -116,20 +121,22 @@ public class WebFetchTools {
   @Tool(name = "web_fetch", description = "抓取网页并返回正文（HTML 转 Markdown），用于阅读搜索结果")
   public String webFetch(
       @ToolParam(description = "http/https URL") String url,
-      @ToolParam(required = false, description = "最大返回字符数，默认 20000") Integer maxChars) {
+      @ToolParam(required = false, description = "最大返回字符数，默认 20000，上限 100000") Integer maxChars) {
     // 协议校验在 enforce 之前：file/ftp 即使沙箱放行也不能发请求。ArchUnit 因此豁免本方法。
     String target = vettedHttpUrl(url, maxChars);
     sandbox.enforce(new SandboxAction(ActionType.HTTP_REQUEST, target));
-    int limit = maxChars == null ? DEFAULT_MAX_CHARS : maxChars;
-    return fetch(target, limit);
+    int requested = maxChars == null ? DEFAULT_MAX_CHARS : maxChars;
+    boolean capped = requested > MAX_CHARS;
+    int limit = capped ? MAX_CHARS : requested;
+    return fetch(target, limit, capped);
   }
 
-  private String fetch(String target, int maxChars) {
+  private String fetch(String target, int maxChars, boolean maxCharsCapped) {
     URI current = parse(target);
     for (int followed = 0; ; followed++) {
       Snapshot hop = get(current);
       if (!hop.redirect()) {
-        return truncate(render(hop, current.toString()), hop.truncated(), maxChars);
+        return truncate(render(hop, current.toString()), hop.truncated(), maxChars, maxCharsCapped);
       }
       if (followed >= MAX_REDIRECTS) {
         throw new ToolFailureException("重定向超过 " + MAX_REDIRECTS + " 次", false);
@@ -368,7 +375,8 @@ public class WebFetchTools {
     }
   }
 
-  private static String truncate(String text, boolean bodyTruncated, int maxChars) {
+  private static String truncate(
+      String text, boolean bodyTruncated, int maxChars, boolean maxCharsCapped) {
     String content = text == null ? "" : text;
     boolean charTruncated = content.length() > maxChars;
     if (charTruncated) {
@@ -379,7 +387,8 @@ public class WebFetchTools {
       out.append("\n\n…（").append(BYTE_TRUNCATION_HINT).append('）');
     }
     if (charTruncated) {
-      out.append("\n\n…（").append(CHAR_TRUNCATION_HINT).append('）');
+      String hint = maxCharsCapped ? MAX_CHARS_TRUNCATION_HINT : CHAR_TRUNCATION_HINT;
+      out.append("\n\n…（").append(hint).append('）');
     }
     return out.toString();
   }

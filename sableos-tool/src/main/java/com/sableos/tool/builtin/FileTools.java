@@ -3,6 +3,7 @@ package com.sableos.tool.builtin;
 import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.SandboxAction;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.FileSystems;
@@ -65,29 +66,26 @@ public class FileTools {
     if (!Files.isRegularFile(file)) {
       throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
     }
-    List<String> lines = readLines(file, path);
-    if (lines.isEmpty()) {
+    ReadWindow window = readWindow(file, path, start, maxLines);
+    if (window.lines().isEmpty()) {
       // 空文件优先于「起始行超出范围」：默认从第 1 行读一个 0 行文件，应告诉模型它是空的。
       if (start == DEFAULT_READ_OFFSET) {
         return "（空文件）";
       }
-      return outOfRange(lines.size(), start);
+      return outOfRange(window.total(), start);
     }
-    if (start > lines.size()) {
-      return outOfRange(lines.size(), start);
-    }
-    int end = Math.min(lines.size(), start + maxLines - 1);
+    int end = start + window.lines().size() - 1;
     StringBuilder out = new StringBuilder();
-    for (int lineNo = start; lineNo <= end; lineNo++) {
+    for (int i = 0; i < window.lines().size(); i++) {
       if (out.length() > 0) {
         out.append('\n');
       }
-      out.append(formatLine(lineNo, lines.get(lineNo - 1)));
+      out.append(formatLine(start + i, window.lines().get(i)));
     }
     // 读到末页不追加截断提示；limit 超过上限时，把「上限 2000」写进截断提示。
-    if (end < lines.size()) {
+    if (window.truncated()) {
       out.append('\n');
-      out.append(truncationNote(lines.size(), start, end, limitClamped));
+      out.append(truncationNote(window.total(), start, end, limitClamped));
     }
     return out.toString();
   }
@@ -108,12 +106,26 @@ public class FileTools {
     }
   }
 
-  private static List<String> readLines(Path file, String path) {
-    try {
-      return Files.readAllLines(file);
+  /**
+   * 流式读取窗口：只把 {@code [start, start+maxLines)} 的内容留在内存里，其余行只计数、不保留， 避免对大文件调用 {@code readAllLines} 直接
+   * OOM。
+   */
+  private static ReadWindow readWindow(Path file, String path, int start, int maxLines) {
+    List<String> window = new ArrayList<>(Math.min(maxLines, 256));
+    int total = 0;
+    try (BufferedReader reader = Files.newBufferedReader(file)) {
+      String line;
+      while ((line = reader.readLine()) != null) {
+        total++;
+        if (total >= start && window.size() < maxLines) {
+          window.add(line);
+        }
+      }
     } catch (IOException e) {
       throw new UncheckedIOException("读取文件失败: " + path, e);
     }
+    boolean truncated = window.size() == maxLines && total > start + maxLines - 1;
+    return new ReadWindow(List.copyOf(window), total, truncated);
   }
 
   /** 行号右对齐 6 位 + TAB + 原文。分隔用 TAB，避免正文里的冒号和 grep 的 {@code 文件:行号:内容} 撞车。 */
@@ -379,6 +391,9 @@ public class FileTools {
   }
 
   private record Applied(String content, int replacements) {}
+
+  /** 一次分页读取的结果：窗口内容、文件总行数、窗口后是否还有内容。 */
+  private record ReadWindow(List<String> lines, int total, boolean truncated) {}
 
   /** 逐行匹配追加；返回 true 表示已达上限且仍有新命中（真截断）。单文件读取失败（二进制/非 UTF-8）跳过继续。 */
   private static boolean appendMatches(Path file, Pattern regex, List<String> matches) {

@@ -210,6 +210,18 @@ class TodoToolsTest {
         .containsExactly("读规格", "写实现", "开分支");
   }
 
+  @Test
+  @DisplayName("内存存储有上限：写入超过上限后淘汰最早写入的会话")
+  void inMemoryStore_evictsOldestBeyondCap() {
+    InMemoryTodoStore bounded = new InMemoryTodoStore();
+    for (int i = 0; i <= InMemoryTodoStore.MAX_BUCKETS; i++) {
+      bounded.replace("s-" + i, List.of(item("任务" + i, TodoItem.PENDING)));
+    }
+
+    assertThat(bounded.get("s-0")).isEmpty();
+    assertThat(bounded.get("s-" + InMemoryTodoStore.MAX_BUCKETS)).hasSize(1);
+  }
+
   private String write(String sessionId, List<TodoItem> todos) {
     try (TraceContext.Scope ignored =
         TraceContext.attachBusiness(sessionId, profile.name(), TraceContext.CHANNEL_CLI)) {

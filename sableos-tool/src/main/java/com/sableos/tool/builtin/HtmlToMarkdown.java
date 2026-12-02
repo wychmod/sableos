@@ -34,6 +34,51 @@ final class HtmlToMarkdown {
 
   private static final Set<String> SKIPPED = Set.of("script", "style", "nav", "footer", "iframe");
 
+  /**
+   * 块级标签：在 {@link #appendMixed} 里按块处理；其余（a/code/br/span/strong…）按行内渲染， 否则 div/td 里直接出现的链接会只剩文字、丢掉
+   * href。
+   */
+  private static final Set<String> BLOCK_TAGS =
+      Set.of(
+          "address",
+          "article",
+          "aside",
+          "blockquote",
+          "body",
+          "dd",
+          "details",
+          "div",
+          "dl",
+          "dt",
+          "fieldset",
+          "figcaption",
+          "figure",
+          "form",
+          "h1",
+          "h2",
+          "h3",
+          "h4",
+          "h5",
+          "h6",
+          "header",
+          "hr",
+          "html",
+          "li",
+          "main",
+          "nav",
+          "ol",
+          "p",
+          "pre",
+          "section",
+          "table",
+          "tbody",
+          "td",
+          "tfoot",
+          "th",
+          "thead",
+          "tr",
+          "ul");
+
   private HtmlToMarkdown() {}
 
   static String convert(byte[] html, String charsetName, String baseUri) {
@@ -77,10 +122,10 @@ final class HtmlToMarkdown {
         appendParagraph(element, out);
         return;
       case "ul":
-        appendList(element, out, false, depth);
+        appendList(element, out, false, 0);
         return;
       case "ol":
-        appendList(element, out, true, depth);
+        appendList(element, out, true, 0);
         return;
       case "pre":
         appendCode(element, out);
@@ -125,25 +170,27 @@ final class HtmlToMarkdown {
     out.append("```\n").append(code).append("\n```\n\n");
   }
 
-  private static void appendList(Element list, StringBuilder out, boolean ordered, int depth) {
+  private static void appendList(Element list, StringBuilder out, boolean ordered, int nesting) {
     int index = 1;
     boolean any = false;
+    String indent = "  ".repeat(Math.max(0, nesting));
     for (Element child : list.children()) {
       if (!TAG_LI.equals(child.normalName())) {
         continue;
       }
       any = true;
-      out.append(ordered ? index + ". " : "- ");
+      out.append(indent).append(ordered ? index + ". " : "- ");
       out.append(itemText(child)).append('\n');
       for (Element nested : child.children()) {
         String name = nested.normalName();
         if (isListTag(name)) {
-          appendList(nested, out, TAG_OL.equals(name), depth + 1);
+          appendList(nested, out, TAG_OL.equals(name), nesting + 1);
         }
       }
       index++;
     }
-    if (any) {
+    // 只有顶层列表末尾补空行；嵌套列表补空行会把父列表从中间截断。
+    if (any && nesting == 0) {
       out.append('\n');
     }
   }
@@ -152,13 +199,21 @@ final class HtmlToMarkdown {
     StringBuilder loose = new StringBuilder();
     for (Node child : element.childNodes()) {
       if (child instanceof Element nested) {
-        flushLoose(loose, out);
-        appendElement(nested, out, depth + 1);
+        if (isBlockTag(nested.normalName())) {
+          flushLoose(loose, out);
+          appendElement(nested, out, depth + 1);
+        } else {
+          appendInlineNode(nested, loose, true);
+        }
       } else if (child instanceof TextNode textNode) {
         loose.append(textNode.getWholeText());
       }
     }
     flushLoose(loose, out);
+  }
+
+  private static boolean isBlockTag(String tag) {
+    return BLOCK_TAGS.contains(tag);
   }
 
   private static void flushLoose(StringBuilder loose, StringBuilder out) {
