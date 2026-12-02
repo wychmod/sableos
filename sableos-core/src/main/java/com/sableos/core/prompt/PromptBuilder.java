@@ -14,6 +14,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -112,7 +113,8 @@ public final class PromptBuilder {
       content.append(SECTION_SEPARATOR).append(memory.strip());
     }
 
-    List<SessionMessage> history = tail(session.messages(), profile.settings().maxHistoryTurns());
+    List<SessionMessage> history =
+        historyFor(session.messages(), profile.settings().maxHistoryTurns());
     int currentTurn = currentTurnStart(history);
     for (int index = 0; index < history.size(); index++) {
       if (index == currentTurn) {
@@ -128,13 +130,44 @@ public final class PromptBuilder {
     return new ProviderRequest(content.toString(), availableTools);
   }
 
+  /**
+   * 取最近 {@code limit} 条消息，并保证当前轮的用户消息不被工具结果挤出窗口。
+   *
+   * <p>只有当前轮的工具调用多到把 USER 消息挤出窗口时才会额外补回一条：此时窗口内不会再包含更早的 USER（整轮只有开头一条）， 因此补回的就是当前任务，边界标记不会指错。
+   */
+  private static List<SessionMessage> historyFor(List<SessionMessage> messages, int limit) {
+    List<SessionMessage> window = tail(messages, limit);
+    if (window.isEmpty()) {
+      return window;
+    }
+    int currentUser = lastUserIndex(messages);
+    int windowStart = messages.size() - window.size();
+    if (currentUser < 0 || currentUser >= windowStart) {
+      return window;
+    }
+    List<SessionMessage> withCurrentUser = new ArrayList<>(window.size() + 1);
+    withCurrentUser.add(messages.get(currentUser));
+    withCurrentUser.addAll(window);
+    return List.copyOf(withCurrentUser);
+  }
+
+  private static int lastUserIndex(List<SessionMessage> messages) {
+    for (int index = messages.size() - 1; index >= 0; index--) {
+      if (messages.get(index).role() == MessageRole.USER) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
+  /** 没有用户消息时不标边界（返回 -1），避免把 assistant/tool 消息误标成任务起点。 */
   private static int currentTurnStart(List<SessionMessage> history) {
     for (int index = history.size() - 1; index >= 0; index--) {
       if (history.get(index).role() == MessageRole.USER) {
         return index;
       }
     }
-    return 0;
+    return -1;
   }
 
   /** 只保留最近 {@code limit} 条消息（总数不足则全取）；limit<=0 时按 0 处理。 */

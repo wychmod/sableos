@@ -12,6 +12,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -33,10 +34,16 @@ public class JpaSessionManager implements SessionManager {
 
   private static final String STATUS_ARCHIVED = "archived";
 
-  /** SQLite 主键冲突文案里的两段。驱动不带 SQLState，只能靠消息分辨，不能把 NOT NULL 当成「行已存在」。 */
-  private static final String PRIMARY_KEY_CONFLICT = "PRIMARY KEY";
+  /** 主键/唯一约束冲突的文案片段（统一转小写比较）。驱动不带 SQLState 时只能靠消息分辨， 不能把 NOT NULL / CHECK 之类的失败当成「行已存在」。 */
+  private static final String PRIMARY_KEY_CONFLICT = "primary key";
 
-  private static final String UNIQUE_CONSTRAINT_CONFLICT = "UNIQUE constraint";
+  private static final String PRIMARY_KEY_COMPACT = "primarykey";
+
+  private static final String UNIQUE_CONSTRAINT_CONFLICT = "unique constraint";
+
+  private static final String DUPLICATE_KEY = "duplicate key";
+
+  private static final String DUPLICATE_ENTRY = "duplicate entry";
 
   private final SessionRepository repository;
   private final ObjectMapper mapper;
@@ -60,7 +67,7 @@ public class JpaSessionManager implements SessionManager {
    * 会把虚拟线程钉在载体线程上。
    *
    * <p>先读再插仍有窗口，靠冲突回查收口。PostgreSQL 把主键冲突翻成 {@link DataIntegrityViolationException}；本仓库默认的 SQLite 不带
-   * SQLState，Hibernate 把它翻成 {@link JpaSystemException}。两种都回查，其它 {@code JpaSystemException} 原样抛出。
+   * SQLState，Hibernate 把它翻成 {@link JpaSystemException}。两种都先确认是主键/唯一约束冲突再回查，NOT NULL 等其它完整性失败原样抛出。
    */
   @Override
   public Session getOrCreate(String channel, String userId, String profileName) {
@@ -76,6 +83,9 @@ public class JpaSessionManager implements SessionManager {
       repository.saveAndFlush(entity);
       return restore(repository.findById(id).orElseThrow());
     } catch (DataIntegrityViolationException e) {
+      if (!isDuplicateSession(e)) {
+        throw e;
+      }
       return reloadAfterConflict(id, e);
     } catch (JpaSystemException e) {
       if (!isDuplicateSession(e)) {
@@ -92,7 +102,7 @@ public class JpaSessionManager implements SessionManager {
         .orElseThrow(() -> new IllegalStateException("会话创建冲突但回查不到: " + id, error));
   }
 
-  /** SQLite 主键冲突的文案。只认主键 / 唯一约束，避免把 NOT NULL 之类的失败当成「行已存在」。 */
+  /** 只认主键 / 唯一约束冲突，避免把 NOT NULL 之类的失败当成「行已存在」。 */
   private static boolean isDuplicateSession(Throwable error) {
     for (Throwable current = error; current != null; current = current.getCause()) {
       if (mentionsDuplicateKey(current.getMessage())) {
@@ -106,10 +116,12 @@ public class JpaSessionManager implements SessionManager {
     if (message == null) {
       return false;
     }
-    if (message.contains(PRIMARY_KEY_CONFLICT)) {
-      return true;
-    }
-    return message.contains(UNIQUE_CONSTRAINT_CONFLICT);
+    String lower = message.toLowerCase(Locale.ROOT);
+    return lower.contains(PRIMARY_KEY_CONFLICT)
+        || lower.contains(PRIMARY_KEY_COMPACT)
+        || lower.contains(UNIQUE_CONSTRAINT_CONFLICT)
+        || lower.contains(DUPLICATE_KEY)
+        || lower.contains(DUPLICATE_ENTRY);
   }
 
   /** 一条尚未落库的活动会话行。时间戳在插入前写好，避免只靠 {@code @PrePersist} 填出调用方看不见的值。 */

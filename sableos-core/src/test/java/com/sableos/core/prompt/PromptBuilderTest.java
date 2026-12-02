@@ -149,6 +149,24 @@ class PromptBuilderTest {
   }
 
   @Test
+  @DisplayName("工具结果挤满历史窗口时仍保留当前用户消息，边界标在它前面")
+  void build_currentUserMessageOutsideWindow_isPulledBackIn() {
+    Session session = sessionWithUserMessage("本次任务");
+    for (int i = 0; i < 5; i++) {
+      session.appendToolResult("tool" + i, ToolResult.success("结果" + i));
+    }
+
+    String content = builder(null).build(session, profile(null, 3)).content();
+
+    assertThat(content).contains("User: 本次任务");
+    assertThat(content).contains("Tool[tool4]: 结果4");
+    assertThat(content).doesNotContain("Tool[tool0]");
+    int boundary = content.indexOf("当前任务从下方用户消息开始");
+    assertThat(boundary).isGreaterThan(-1);
+    assertThat(boundary).isLessThan(content.indexOf("User: 本次任务"));
+  }
+
+  @Test
   @DisplayName("system prompt 末尾含当前日期时间")
   void build_systemPromptEndsWithCurrentDateTime() {
     Session session = new Session("s-1", "ops-agent", "cli", "u-1");

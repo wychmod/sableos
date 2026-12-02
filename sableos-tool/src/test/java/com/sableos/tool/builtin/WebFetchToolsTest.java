@@ -263,14 +263,24 @@ class WebFetchToolsTest {
   }
 
   @Test
-  @DisplayName("超过 2MB 截断并提示，尾部标记不出现")
+  @DisplayName("超过 2MB 截断并提示；maxChars 超过上限时夹到 100000")
   void webFetch_bodyOverTwoMegabytes_isTruncated() {
     String result = tools().webFetch(url("/big"), WebFetchTools.MAX_BODY_BYTES + TAIL.length);
 
     assertThat(result).contains(WebFetchTools.BYTE_TRUNCATION_HINT);
+    assertThat(result).contains(WebFetchTools.MAX_CHARS_TRUNCATION_HINT);
     assertThat(result).doesNotContain("TAIL_MARKER");
     assertThat(result).doesNotContain(WebFetchTools.CHAR_TRUNCATION_HINT);
-    assertThat(result.length()).isLessThan(WebFetchTools.MAX_BODY_BYTES + 80);
+    assertThat(result.length()).isLessThan(WebFetchTools.MAX_CHARS + 200);
+  }
+
+  @Test
+  @DisplayName("div 里直接出现的链接保留 href，嵌套列表按层级缩进")
+  void webFetch_blockLevelLinksAndNestedListsStayReadable() {
+    String markdown = tools().webFetch(url("/blocks"), null);
+
+    assertThat(markdown).contains("[直接链接](https://example.com/div)");
+    assertThat(markdown).contains("  - 子项");
   }
 
   @Test
@@ -371,6 +381,13 @@ class WebFetchToolsTest {
     paths.add(path);
     if ("/html".equals(path)) {
       send(exchange, 200, "text/html; charset=utf-8", HTML.getBytes(StandardCharsets.UTF_8));
+      return;
+    }
+    if ("/blocks".equals(path)) {
+      String html =
+          "<html><body><div>见 <a href=\"https://example.com/div\">直接链接</a></div>"
+              + "<ul><li>父项<ul><li>子项</li></ul></li></ul></body></html>";
+      send(exchange, 200, "text/html; charset=utf-8", html.getBytes(StandardCharsets.UTF_8));
       return;
     }
     if ("/plain".equals(path)) {
