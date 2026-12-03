@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -44,11 +47,40 @@ public final class MockChatModel implements ChatModel {
 
   @Override
   public ChatResponse call(Prompt prompt) {
-    String contents = (prompt == null) ? "" : prompt.getContents();
+    if (hasStructuredToolResult(prompt.getInstructions())) {
+      return textResponse(FINAL_REPLY);
+    }
+    String contents = prompt.getContents();
     if (contents != null && contents.contains(TOOL_RESULT_MARKER)) {
       return textResponse(FINAL_REPLY);
     }
-    return toolCallResponse(extractFact(contents));
+    return toolCallResponse(structuredFact(prompt, contents));
+  }
+
+  /** 结构化输入：出现 {@link ToolResponseMessage} 即说明本轮工具已执行完；旧拍平输入仍看文本标记。 */
+  private static boolean hasStructuredToolResult(List<Message> messages) {
+    if (messages == null) {
+      return false;
+    }
+    for (Message message : messages) {
+      if (message instanceof ToolResponseMessage response && !response.getResponses().isEmpty()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 结构化输入优先取最后一条 UserMessage 正文；没有结构化消息时回退旧文本解析。 */
+  private static String structuredFact(Prompt prompt, String fallbackContents) {
+    List<Message> messages = prompt.getInstructions();
+    for (int index = messages.size() - 1; index >= 0; index--) {
+      if (messages.get(index) instanceof UserMessage user && !user.getText().isBlank()) {
+        String text = user.getText().strip();
+        // 旧拍平 Prompt 只有一条 UserMessage，其正文本身带 "User: " 角色前缀，仍需走旧解析。
+        return text.startsWith(USER_MARKER) ? extractFact(text) : stripRememberPrefix(text);
+      }
+    }
+    return extractFact(fallbackContents);
   }
 
   /** 取最后一条 {@code User:} 行的正文，并剥掉口语化的"记住："前缀；找不到时返回兜底事实。 */

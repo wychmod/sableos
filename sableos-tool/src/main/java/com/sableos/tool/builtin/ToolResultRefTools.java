@@ -3,6 +3,8 @@ package com.sableos.tool.builtin;
 import com.sableos.core.prompt.ToolResultRefContent;
 import com.sableos.core.prompt.ToolResultRefStatus;
 import com.sableos.core.prompt.ToolResultRefStore;
+import com.sableos.core.tool.SideEffectClass;
+import com.sableos.core.tool.ToolAttributes;
 import com.sableos.core.trace.TraceContext;
 import com.sableos.tool.ToolFailureException;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -43,6 +45,10 @@ public class ToolResultRefTools {
   }
 
   @Tool(name = "read_tool_result", description = "按引用标识分页读取当前会话中被预算压缩的大工具结果原文；仅限当前会话，禁止跨会话读取")
+  @ToolAttributes(
+      readOnly = true,
+      parallelizable = true,
+      sideEffectClass = SideEffectClass.READ_ONLY)
   public String readToolResult(
       @ToolParam(description = "上下文中给出的工具结果引用 ID，如 tref_xxx") String refId,
       @ToolParam(required = false, description = "起始字符偏移量，默认 0") Integer offsetChars,

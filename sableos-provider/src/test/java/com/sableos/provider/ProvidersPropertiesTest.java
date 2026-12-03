@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -81,6 +82,38 @@ class ProvidersPropertiesTest {
                     .validate())
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("deepseek");
+  }
+
+  @Test
+  @DisplayName("部分覆写与合并基线冲突_报错点名provider与模型")
+  void validate_partialOverrideConflictWithBaseline_reportsProviderAndModel() {
+    ProvidersProperties.Provider qwen =
+        new ProvidersProperties.Provider(
+            "qwen",
+            "dashscope",
+            "test-key",
+            null,
+            Map.of(
+                "qwen-plus", new ProvidersProperties.ModelConfig(null, 200_000, null, null, null)));
+
+    assertThatThrownBy(() -> new ProvidersProperties(List.of(qwen)).validate())
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("qwen", "qwen-plus");
+  }
+
+  @Test
+  @DisplayName("部分覆写合并后合法_通过校验")
+  void validate_partialOverrideWithinBaseline_passes() {
+    ProvidersProperties.Provider qwen =
+        new ProvidersProperties.Provider(
+            "qwen",
+            "dashscope",
+            "test-key",
+            null,
+            Map.of("qwen-plus", new ProvidersProperties.ModelConfig(null, 4096, null, null, null)));
+
+    assertThatCode(() -> new ProvidersProperties(List.of(qwen)).validate())
+        .doesNotThrowAnyException();
   }
 
   @Test

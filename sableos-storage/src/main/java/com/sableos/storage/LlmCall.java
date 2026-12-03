@@ -46,6 +46,15 @@ public class LlmCall {
   @Column(name = "total_tokens")
   private Integer totalTokens;
 
+  @Column(name = "cache_read_tokens")
+  private Integer cacheReadTokens;
+
+  @Column(name = "cache_write_tokens")
+  private Integer cacheWriteTokens;
+
+  @Column(name = "finish_reason")
+  private String finishReason;
+
   @Column(name = "trace_id")
   private String traceId;
 
@@ -137,6 +146,30 @@ public class LlmCall {
 
   public void setTotalTokens(Integer totalTokens) {
     this.totalTokens = totalTokens;
+  }
+
+  public Integer getCacheReadTokens() {
+    return cacheReadTokens;
+  }
+
+  public void setCacheReadTokens(Integer cacheReadTokens) {
+    this.cacheReadTokens = cacheReadTokens;
+  }
+
+  public Integer getCacheWriteTokens() {
+    return cacheWriteTokens;
+  }
+
+  public void setCacheWriteTokens(Integer cacheWriteTokens) {
+    this.cacheWriteTokens = cacheWriteTokens;
+  }
+
+  public String getFinishReason() {
+    return finishReason;
+  }
+
+  public void setFinishReason(String finishReason) {
+    this.finishReason = finishReason;
   }
 
   public String getTraceId() {

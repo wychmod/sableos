@@ -1,5 +1,7 @@
 package com.sableos.tool.builtin;
 
+import com.sableos.core.tool.SideEffectClass;
+import com.sableos.core.tool.ToolAttributes;
 import com.sableos.tool.interaction.UserInteraction;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -19,6 +21,7 @@ public class InteractionTools {
   }
 
   @Tool(name = "ask_user", description = "向当前用户提出一个问题并等待其回答（用于澄清需求或确认危险操作）")
+  @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String askUser(@ToolParam(description = "要问用户的问题") String question) {
     return interaction.ask(question);
   }

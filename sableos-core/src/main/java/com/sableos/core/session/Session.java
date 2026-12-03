@@ -221,9 +221,15 @@ public final class Session {
     touch();
   }
 
-  /** 追加一条工具结果。 */
+  /** 追加一条工具结果（旧路径：不带工具调用标识）。 */
   public void appendToolResult(String toolName, ToolResult result) {
     messages.add(SessionMessage.tool(toolName, result));
+    touch();
+  }
+
+  /** 追加一条工具结果并记录上游 {@code toolCallId}（020 起 ReActLoop 使用）。 */
+  public void appendToolResult(String toolCallId, String toolName, ToolResult result) {
+    messages.add(SessionMessage.tool(toolCallId, toolName, result));
     touch();
   }
 

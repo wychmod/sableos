@@ -83,6 +83,12 @@ public class NotifyTools implements SableTool {
     return INPUT_SCHEMA;
   }
 
+  /** 021：对外推送是串行屏障（EXTERNAL_NOTIFY），绝不参与只读并行批。 */
+  @Override
+  public com.sableos.core.tool.ToolExecutionAttributes executionAttributes() {
+    return com.sableos.core.tool.ToolExecutionAttributes.EXTERNAL_NOTIFY_SERIAL;
+  }
+
   @Override
   public ToolResult execute(JsonNode input) {
     String content = input == null ? null : textual(input, "content");

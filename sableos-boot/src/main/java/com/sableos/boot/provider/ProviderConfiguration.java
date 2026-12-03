@@ -1,8 +1,10 @@
 package com.sableos.boot.provider;
 
 import com.sableos.core.provider.LlmCallAuditor;
+import com.sableos.core.provider.ModelCapabilityRegistry;
 import com.sableos.core.provider.ProviderHealthProbe;
 import com.sableos.core.provider.ProviderService;
+import com.sableos.provider.ConfiguredModelCapabilityRegistry;
 import com.sableos.provider.HttpProviderHealthProbe;
 import com.sableos.provider.ProviderChatModelFactory;
 import com.sableos.provider.ProvidersProperties;
@@ -45,10 +47,17 @@ public class ProviderConfiguration {
   public ProviderService providerService(
       ProvidersProperties providersProperties,
       ToolSchemaAdapter toolSchemaAdapter,
-      LlmCallAuditor llmCallAuditor) {
+      LlmCallAuditor llmCallAuditor,
+      ModelCapabilityRegistry modelCapabilityRegistry) {
     providersProperties.validate();
     Map<String, ChatModel> models = new ProviderChatModelFactory().build(providersProperties);
     return new SpringAiProviderServiceImpl(
-        models, providersProperties, toolSchemaAdapter, llmCallAuditor);
+        models, providersProperties, toolSchemaAdapter, llmCallAuditor, modelCapabilityRegistry);
+  }
+
+  /** 020：显式配置 > 内置基线 > 保守兜底的能力注册表，供预算 / 流式 / 前置校验共享。 */
+  @Bean
+  public ModelCapabilityRegistry modelCapabilityRegistry(ProvidersProperties providersProperties) {
+    return new ConfiguredModelCapabilityRegistry(providersProperties);
   }
 }

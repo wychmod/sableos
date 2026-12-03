@@ -1,10 +1,6 @@
 package com.sableos.core.tool;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.contains;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -101,15 +97,16 @@ class ToolExecutorTest {
 
     assertThat(result.success()).isTrue();
     assertThat(result.content()).isEqualTo("{\"temp\":20}");
-    verify(auditor)
-        .record(
-            eq(SESSION_ID),
-            eq("http_get"),
-            eq("{\"city\":\"bj\"}"),
-            eq("{\"temp\":20}"),
-            eq(true),
-            isNull(),
-            anyLong());
+    ToolInvocationAuditEntry entry = captureEntry();
+    assertThat(entry.sessionId()).isEqualTo(SESSION_ID);
+    assertThat(entry.runId()).isNull();
+    assertThat(entry.toolCallId()).isEqualTo("c-1");
+    assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.REAL);
+    assertThat(entry.toolName()).isEqualTo("http_get");
+    assertThat(entry.inputJson()).isEqualTo("{\"city\":\"bj\"}");
+    assertThat(entry.resultJson()).isEqualTo("{\"temp\":20}");
+    assertThat(entry.success()).isTrue();
+    assertThat(entry.errorMessage()).isNull();
   }
 
   @Test
@@ -123,15 +120,13 @@ class ToolExecutorTest {
 
     assertThat(result.success()).isFalse();
     assertThat(result.errorMessage()).contains("boom");
-    verify(auditor)
-        .record(
-            eq(SESSION_ID),
-            eq("http_get"),
-            eq("{}"),
-            isNull(),
-            eq(false),
-            contains("boom"),
-            anyLong());
+    ToolInvocationAuditEntry entry = captureEntry();
+    assertThat(entry.toolName()).isEqualTo("http_get");
+    assertThat(entry.inputJson()).isEqualTo("{}");
+    assertThat(entry.resultJson()).isNull();
+    assertThat(entry.success()).isFalse();
+    assertThat(entry.errorMessage()).contains("boom");
+    assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.REAL);
   }
 
   @Test
@@ -143,9 +138,11 @@ class ToolExecutorTest {
 
     assertThat(result.success()).isFalse();
     assertThat(result.errorMessage()).contains("nope");
-    verify(auditor)
-        .record(
-            eq(SESSION_ID), eq("nope"), eq("{}"), isNull(), eq(false), contains("nope"), anyLong());
+    ToolInvocationAuditEntry entry = captureEntry();
+    assertThat(entry.toolName()).isEqualTo("nope");
+    assertThat(entry.success()).isFalse();
+    assertThat(entry.errorMessage()).contains("nope");
+    assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.REAL);
   }
 
   @Test
@@ -159,15 +156,10 @@ class ToolExecutorTest {
 
     assertThat(result.success()).isFalse();
     assertThat(result.retryable()).isTrue();
-    verify(auditor)
-        .record(
-            eq(SESSION_ID),
-            eq("http_get"),
-            eq("{not-json"),
-            isNull(),
-            eq(false),
-            contains("解析失败"),
-            anyLong());
+    ToolInvocationAuditEntry entry = captureEntry();
+    assertThat(entry.inputJson()).isEqualTo("{not-json");
+    assertThat(entry.success()).isFalse();
+    assertThat(entry.errorMessage()).contains("解析失败");
   }
 
   @Test
@@ -196,6 +188,14 @@ class ToolExecutorTest {
 
     assertThat(result.success()).isTrue();
     assertThat(tool.lastInput().get("city").asText()).isEqualTo("bj");
+  }
+
+  /** 捕获本用例写入的审计条目（021 起执行器统一走十参 record）。 */
+  private ToolInvocationAuditEntry captureEntry() {
+    org.mockito.ArgumentCaptor<ToolInvocationAuditEntry> captor =
+        org.mockito.ArgumentCaptor.forClass(ToolInvocationAuditEntry.class);
+    verify(auditor).record(captor.capture());
+    return captor.getValue();
   }
 
   /** 可编程测试替身：记录最后一次入参，按需返回结果或抛异常。 */

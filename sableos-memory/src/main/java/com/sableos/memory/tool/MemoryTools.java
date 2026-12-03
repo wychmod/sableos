@@ -2,6 +2,8 @@ package com.sableos.memory.tool;
 
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
+import com.sableos.core.tool.SideEffectClass;
+import com.sableos.core.tool.ToolAttributes;
 import com.sableos.memory.MemoryScope;
 import com.sableos.memory.MemoryService;
 import java.util.List;
@@ -23,6 +25,7 @@ public class MemoryTools {
   }
 
   @Tool(name = "save_memory", description = "记住一件值得长期记住的事")
+  @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String saveMemory(
       @ToolParam(required = true, description = "要记住的内容") String content,
       @ToolParam(description = "core 或 archival，不确定就填 archival") String scope) {
@@ -33,6 +36,10 @@ public class MemoryTools {
   }
 
   @Tool(name = "recall_memory", description = "按关键词检索长期记忆")
+  @ToolAttributes(
+      readOnly = true,
+      parallelizable = true,
+      sideEffectClass = SideEffectClass.READ_ONLY)
   public String recallMemory(@ToolParam(required = true, description = "检索关键词") String keyword) {
     Profile profile = currentProfile();
     List<String> hits = memoryService.recall(keyword, profile);

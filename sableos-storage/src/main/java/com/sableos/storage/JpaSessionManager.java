@@ -353,6 +353,22 @@ public class JpaSessionManager
     }
   }
 
+  /** 测试专用：按与运行期一致的 mapper 反序列化一段旧 JSON，用于 020 旧会话兼容验收。 */
+  static Session parseMessagesForTest(
+      String messagesJson, String sessionId, String profileName, String channel) {
+    List<SessionMessage> messages;
+    try {
+      messages =
+          new ObjectMapper()
+              .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+              .readValue(messagesJson, new TypeReference<List<SessionMessage>>() {});
+    } catch (JsonProcessingException e) {
+      throw new IllegalStateException("对话历史反序列化失败: " + e.getOriginalMessage(), e);
+    }
+    return Session.rehydrate(
+        sessionId, profileName, channel, "alice", "active", Instant.now(), Instant.now(), messages);
+  }
+
   private List<SessionMessage> readMessages(String messagesJson) {
     if (messagesJson == null || messagesJson.isBlank()) {
       return List.of();

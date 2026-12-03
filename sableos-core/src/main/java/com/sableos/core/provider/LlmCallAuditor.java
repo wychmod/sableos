@@ -29,6 +29,23 @@ public interface LlmCallAuditor {
       long durationMs);
 
   /**
+   * 020 扩展签名：在七参基础上携带归一化 {@link FinishReason}；默认委派七参方法（旧实现零改动）。
+   *
+   * @param finishReason 归一化终止原因；失败或无响应时为 null
+   */
+  default void record(
+      String sessionId,
+      String provider,
+      String model,
+      Usage usage,
+      FinishReason finishReason,
+      boolean success,
+      String errorMessage,
+      long durationMs) {
+    record(sessionId, provider, model, usage, success, errorMessage, durationMs);
+  }
+
+  /**
    * 带运行关联的审计。默认仍走七参方法，旧实现不用改。
    *
    * @param entry 审计条目

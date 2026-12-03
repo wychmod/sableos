@@ -222,7 +222,7 @@ class ReactAssemblyTest {
             null,
             null,
             new Profile.ProviderRef("deepseek", "deepseek-chat", null),
-            List.of(),
+            List.of("read_file"),
             List.of(),
             List.of(),
             List.of(),

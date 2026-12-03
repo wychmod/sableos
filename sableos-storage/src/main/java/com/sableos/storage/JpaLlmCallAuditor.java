@@ -1,5 +1,6 @@
 package com.sableos.storage;
 
+import com.sableos.core.provider.FinishReason;
 import com.sableos.core.provider.LlmCallAuditEntry;
 import com.sableos.core.provider.LlmCallAuditor;
 import com.sableos.core.provider.Usage;
@@ -36,7 +37,33 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
       long durationMs) {
     String runId = RunContext.currentRunId();
     Integer attempt = runId == null ? null : 1;
-    save(sessionId, runId, attempt, provider, model, usage, success, errorMessage, durationMs);
+    save(
+        sessionId, runId, attempt, provider, model, usage, null, success, errorMessage, durationMs);
+  }
+
+  @Override
+  public void record(
+      String sessionId,
+      String provider,
+      String model,
+      Usage usage,
+      FinishReason finishReason,
+      boolean success,
+      String errorMessage,
+      long durationMs) {
+    String runId = RunContext.currentRunId();
+    Integer attempt = runId == null ? null : 1;
+    save(
+        sessionId,
+        runId,
+        attempt,
+        provider,
+        model,
+        usage,
+        finishReason,
+        success,
+        errorMessage,
+        durationMs);
   }
 
   @Override
@@ -49,6 +76,7 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
         entry.provider(),
         entry.model(),
         entry.usage(),
+        entry.finishReason(),
         entry.success(),
         entry.errorMessage(),
         entry.durationMs());
@@ -61,6 +89,7 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
       String provider,
       String model,
       Usage usage,
+      FinishReason finishReason,
       boolean success,
       String errorMessage,
       long durationMs) {
@@ -74,7 +103,11 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
       call.setPromptTokens(usage.promptTokens());
       call.setCompletionTokens(usage.completionTokens());
       call.setTotalTokens(usage.totalTokens());
+      // 三态：null 落 NULL，0 落 0，正数落实测值，绝不归一化。
+      call.setCacheReadTokens(usage.cacheReadTokens());
+      call.setCacheWriteTokens(usage.cacheWriteTokens());
     }
+    call.setFinishReason(finishReason == null ? null : finishReason.name());
     call.setTraceId(TraceContext.traceId());
     call.setSuccess(success);
     call.setErrorMessage(errorMessage);
