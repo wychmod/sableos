@@ -608,7 +608,7 @@ public final class PromptBuilder {
     }
     String text = unit.text();
     List<ToolResultRef> savedRefs = new ArrayList<>(unit.pendingRefs().size());
-    Map<String, String> refIdMapping = new HashMap<>();
+    Map<String, String> refIdMapping = new HashMap<>(unit.pendingRefs().size());
     for (PendingRef pending : unit.pendingRefs()) {
       ToolResultRef saved = persistRef(context, pending);
       savedRefs.add(saved);
