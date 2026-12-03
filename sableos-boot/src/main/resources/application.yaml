@@ -45,6 +45,7 @@ server:
 workspace:
   root: ${sableos.root:.sableos}
 
+
 # --- Sandbox 白名单（契约 §3）---
 # 三个核心键各自独立；**空列表 = 该类全部拒绝（deny-all）**，不是"不校验"。
 # 示例工作区不预置白名单；跑 Demo 前按需填入，勿预先放宽。
@@ -112,6 +113,23 @@ sableos:
   # 会导致模型看到的「今天/明天」整体偏移（差 8 小时），部署到非本地时区机器时应显式填。
   # 非法 IANA 名直接启动失败（不静默回落 GMT）。
   timezone: ${SABLEOS_TIMEZONE:}
+
+  # --- 022 人机交互（Web 交互运行）---
+  interaction:
+    default-wait-timeout: 15m
+    max-wait-timeout: 24h
+    reprompt-on-target-drift: true
+    approval-required-tools:
+      - notify
+      - shell
+      - shell_exec
+      - write_file
+      - edit_file
+      - multi_edit
+      - http_post
+    approver-roles:
+      - APPROVER
+      - ADMIN
 
   observability:
     trace:

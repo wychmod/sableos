@@ -195,6 +195,11 @@ public final class Session {
     return historyVersion;
   }
 
+  /** 022：存储层保存成功后回写新的历史版本，供挂起快照记录并校验恢复边界。 */
+  public void updateHistoryVersion(long version) {
+    this.historyVersion = version;
+  }
+
   /** 绑定属主。只在属主仍为空时由存储层调用。 */
   public void bindOwnership(String owner, SessionVisibility nextVisibility) {
     if (owner == null || owner.isBlank()) {

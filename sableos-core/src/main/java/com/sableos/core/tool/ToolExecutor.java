@@ -4,14 +4,31 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.agent.ToolExecutionContext;
+import com.sableos.core.interaction.ExecutionOutcome;
+import com.sableos.core.interaction.ExecutionPhase;
+import com.sableos.core.interaction.InteractionPolicy;
+import com.sableos.core.interaction.InteractionQuestionPayload;
+import com.sableos.core.interaction.InteractionSandboxChecker;
+import com.sableos.core.interaction.InteractionStatus;
+import com.sableos.core.interaction.InteractionStore;
+import com.sableos.core.interaction.InteractionType;
+import com.sableos.core.interaction.ResolvedTarget;
+import com.sableos.core.interaction.RunInteraction;
+import com.sableos.core.interaction.RunSuspendSignal;
+import com.sableos.core.interaction.TargetVersionResolver;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.provider.ToolCallRequest;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunEventType;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,6 +62,11 @@ public final class ToolExecutor {
   private final ToolInvocationAuditor auditor;
   private final SensitiveDataSanitizer sanitizer;
   private final ToolAuthorizationService authorizationService;
+  private final InteractionPolicy interactionPolicy;
+  private final TargetVersionResolver targetVersionResolver;
+  private final InteractionSandboxChecker sandboxChecker;
+  private final InteractionStore interactionStore;
+  private final Clock clock;
 
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
@@ -68,11 +90,39 @@ public final class ToolExecutor {
       ToolInvocationAuditor auditor,
       SensitiveDataSanitizer sanitizer,
       ToolAuthorizationService authorizationService) {
+    this(toolCatalog, auditor, sanitizer, authorizationService, null, null, null, null, null);
+  }
+
+  /**
+   * 022 生产装配：在 021 授权之上增加交互挂起、审批目标复核与沙箱预检。
+   *
+   * @param interactionPolicy 需审批工具与角色策略
+   * @param targetVersionResolver 审批目标版本解析器
+   * @param sandboxChecker 批准后执行前沙箱预检
+   * @param interactionStore 审批执行阶段 CAS
+   * @param clock 可控时钟
+   */
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService,
+      InteractionPolicy interactionPolicy,
+      TargetVersionResolver targetVersionResolver,
+      InteractionSandboxChecker sandboxChecker,
+      InteractionStore interactionStore,
+      Clock clock) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
         sanitizer == null ? new SensitiveDataSanitizer(java.util.List.of()) : sanitizer;
     this.authorizationService = authorizationService;
+    this.interactionPolicy =
+        interactionPolicy == null ? InteractionPolicy.defaults() : interactionPolicy;
+    this.targetVersionResolver = targetVersionResolver;
+    this.sandboxChecker = sandboxChecker;
+    this.interactionStore = interactionStore;
+    this.clock = clock == null ? Clock.systemUTC() : clock;
   }
 
   /**
@@ -154,6 +204,244 @@ public final class ToolExecutor {
       emitFinished(toolCallId, call.name(), result, start);
       logOutcome(call.name(), result, start);
       return result;
+    }
+  }
+
+  /**
+   * 022：交互运行中的工具执行。ask_user 与需审批动作在此挂起，其余保持既有执行语义。
+   *
+   * @param sessionId 会话标识
+   * @param call 模型工具调用
+   * @return 非挂起路径的工具结果
+   * @throws RunSuspendSignal 需要人工答复或审批
+   */
+  public ToolResult executeInteractive(String sessionId, ToolCallRequest call) {
+    RunContext context = RunContext.current();
+    if (context == null || !context.interactiveEnabled()) {
+      return execute(sessionId, call);
+    }
+    ToolAuthorizationDecision decision = authorize(call.name(), null);
+    if (!decision.allowed()) {
+      return execute(sessionId, call);
+    }
+    if ("ask_user".equals(call.name())) {
+      InteractionQuestionPayload payload = questionPayload(call.argumentsJson());
+      if (payload != null) {
+        throw new RunSuspendSignal(InteractionType.QUESTION, call, payload, null, toJson(payload));
+      }
+      return execute(sessionId, call);
+    }
+    InteractionPolicy policy = policy(context);
+    if (policy.requiresApproval(call.name())) {
+      ResolvedTarget target = resolve(call).orElse(null);
+      if (target != null) {
+        throw new RunSuspendSignal(InteractionType.APPROVAL, call, null, target, toJson(target));
+      }
+    }
+    return execute(sessionId, call);
+  }
+
+  /** 022：把已决定的人机交互回填为工具结果；批准动作走执行前复核。 */
+  public ToolResult applyInteraction(
+      String sessionId, ToolCallRequest call, RunInteraction interaction) {
+    if (interaction == null) {
+      return execute(sessionId, call);
+    }
+    if (interaction.status() == InteractionStatus.APPROVED) {
+      return executeApproved(sessionId, call, interaction);
+    }
+    long start = System.currentTimeMillis();
+    String toolCallId = toolCallId(call);
+    SensitiveDataSanitizer.ToolArgumentSummary arguments =
+        sanitizer.summarizeArguments(call.name(), call.argumentsJson());
+    emitStarted(toolCallId, call.name(), arguments);
+    ToolResult result;
+    ToolExecutionMode mode;
+    if (interaction.status() == InteractionStatus.ANSWERED) {
+      result = ToolResult.success(answerText(interaction));
+      mode = ToolExecutionMode.REAL;
+    } else if (interaction.status() == InteractionStatus.DENIED) {
+      result = ToolResult.failure(denialMessage(interaction), false);
+      mode = ToolExecutionMode.DENIED;
+    } else {
+      result = ToolResult.failure("交互请求未获有效决定：" + interaction.status(), false);
+      mode = ToolExecutionMode.DENIED;
+    }
+    audit(sessionId, call, toolCallId, result, call.argumentsJson(), start, mode);
+    emitFinished(toolCallId, call.name(), result, start);
+    return result;
+  }
+
+  /** 022：批准后执行前复核取消、目标版本、021 授权与沙箱；通过后先落 DISPATCHING/UNKNOWN 再执行。 */
+  private ToolResult executeApproved(
+      String sessionId, ToolCallRequest call, RunInteraction interaction) {
+    RunContext context = RunContext.current();
+    if (context != null && context.cancellationToken() != null) {
+      context.cancellationToken().throwIfCancelled();
+    }
+    ToolAuthorizationDecision decision = authorize(call.name(), null);
+    if (!decision.allowed()) {
+      closeInteraction(
+          interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "AUTHORIZATION_REVOKED");
+      return auditedFailure(sessionId, call, decision.message(), false);
+    }
+    ResolvedTarget current = resolve(call).orElse(null);
+    if (current == null || drifted(interaction, current)) {
+      closeInteraction(interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "TARGET_DRIFT");
+      InteractionPolicy policy = policy(context);
+      if (current != null && policy.repromptOnTargetDrift()) {
+        throw new RunSuspendSignal(InteractionType.APPROVAL, call, null, current, toJson(current));
+      }
+      return auditedFailure(sessionId, call, "审批目标已变化，拒绝执行", false);
+    }
+    if (sandboxChecker != null) {
+      try {
+        sandboxChecker.verifyBeforeDispatch(call.name(), call.argumentsJson(), current);
+      } catch (RuntimeException denied) {
+        closeInteraction(
+            interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "SANDBOX_DENIED");
+        return auditedFailure(sessionId, call, "审批后沙箱校验未通过，已拒绝执行", false);
+      }
+    }
+    Instant now = clock.instant();
+    if (interactionStore != null
+        && !interactionStore.casMarkDispatching(
+            interaction.requestId(), interaction.version(), now)) {
+      return auditedFailure(sessionId, call, "审批执行状态冲突，未执行", false);
+    }
+    ToolResult result = execute(sessionId, call);
+    if (interactionStore != null) {
+      if (result.success()) {
+        interactionStore.markExecutionConfirmed(
+            interaction.requestId(), null, ExecutionPhase.COMPLETED, clock.instant());
+      } else {
+        interactionStore.markExecutionClosed(
+            interaction.requestId(),
+            ExecutionPhase.COMPLETED,
+            ExecutionOutcome.UNKNOWN,
+            "EXECUTION_FAILED",
+            clock.instant());
+      }
+    }
+    return result;
+  }
+
+  private void closeInteraction(
+      RunInteraction interaction, ExecutionPhase phase, ExecutionOutcome outcome, String reason) {
+    if (interactionStore != null && interaction != null) {
+      interactionStore.markExecutionClosed(
+          interaction.requestId(), phase, outcome, reason, clock.instant());
+    }
+  }
+
+  private ToolResult auditedFailure(
+      String sessionId, ToolCallRequest call, String message, boolean retryable) {
+    long start = System.currentTimeMillis();
+    String toolCallId = toolCallId(call);
+    SensitiveDataSanitizer.ToolArgumentSummary arguments =
+        sanitizer.summarizeArguments(call.name(), call.argumentsJson());
+    emitStarted(toolCallId, call.name(), arguments);
+    ToolResult result = ToolResult.failure(message, retryable);
+    audit(
+        sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.DENIED);
+    emitFinished(toolCallId, call.name(), result, start);
+    return result;
+  }
+
+  private static String toolCallId(ToolCallRequest call) {
+    return call.id() == null || call.id().isBlank() ? fallbackId(call) : call.id();
+  }
+
+  private InteractionPolicy policy(RunContext context) {
+    InteractionPolicy fromRun = context == null ? null : context.interactionPolicy();
+    return fromRun == null ? interactionPolicy : fromRun;
+  }
+
+  private Optional<ResolvedTarget> resolve(ToolCallRequest call) {
+    if (targetVersionResolver == null) {
+      return Optional.empty();
+    }
+    return targetVersionResolver.resolve(call.name(), call.argumentsJson());
+  }
+
+  private static boolean drifted(RunInteraction interaction, ResolvedTarget current) {
+    if (interaction == null || current == null) {
+      return true;
+    }
+    if (interaction.targetVersion() != null
+        && !interaction.targetVersion().equals(current.targetVersion())) {
+      return true;
+    }
+    if (interaction.paramsHash() != null
+        && !interaction.paramsHash().equals(current.paramsHash())) {
+      return true;
+    }
+    return interaction.resolvedTarget() != null
+        && !interaction.resolvedTarget().equals(current.resolvedTarget());
+  }
+
+  private static InteractionQuestionPayload questionPayload(String argumentsJson) {
+    try {
+      JsonNode node =
+          argumentsJson == null || argumentsJson.isBlank()
+              ? MAPPER.createObjectNode()
+              : MAPPER.readTree(argumentsJson);
+      String prompt = text(node, "question");
+      if (prompt == null || prompt.isBlank()) {
+        prompt = text(node, "prompt");
+      }
+      if (prompt == null || prompt.isBlank()) {
+        return null;
+      }
+      List<String> options = new ArrayList<>();
+      JsonNode optionsNode = node.path("options");
+      if (optionsNode.isArray()) {
+        optionsNode.forEach(item -> options.add(item.asText()));
+      }
+      boolean allowNote = !node.has("allowNote") || node.path("allowNote").asBoolean(true);
+      return new InteractionQuestionPayload(prompt, options, allowNote, text(node, "noteLabel"));
+    } catch (JsonProcessingException e) {
+      return null;
+    }
+  }
+
+  private static String text(JsonNode node, String field) {
+    JsonNode value = node.path(field);
+    return value.isTextual() ? value.asText() : null;
+  }
+
+  private static String answerText(RunInteraction interaction) {
+    List<String> parts = new ArrayList<>();
+    try {
+      if (interaction.decisionPayloadJson() != null
+          && !interaction.decisionPayloadJson().isBlank()) {
+        JsonNode node = MAPPER.readTree(interaction.decisionPayloadJson());
+        for (String field : List.of("selectedOption", "answerText", "note")) {
+          String value = text(node, field);
+          if (value != null && !value.isBlank()) {
+            parts.add(value);
+          }
+        }
+      }
+    } catch (JsonProcessingException ignored) {
+      parts.clear();
+    }
+    if (parts.isEmpty() && interaction.decisionNote() != null) {
+      parts.add(interaction.decisionNote());
+    }
+    return parts.isEmpty() ? "已收到答复" : String.join("\n", parts);
+  }
+
+  private static String denialMessage(RunInteraction interaction) {
+    String note = interaction.decisionNote();
+    return (note == null || note.isBlank()) ? "审批已拒绝" : "审批已拒绝：" + note;
+  }
+
+  private static String toJson(Object value) {
+    try {
+      return MAPPER.writeValueAsString(value);
+    } catch (JsonProcessingException e) {
+      return "{}";
     }
   }
 

@@ -32,6 +32,7 @@ const statusLabel = computed(() => {
   if (props.status === 'FAILED') return t('失败')
   if (props.status === 'TIMED_OUT') return t('超时')
   if (props.status === 'CANCELLED') return t('已取消')
+  if (props.status === 'WAITING_INPUT') return t('等待输入')
   if (props.status === 'RUNNING' || props.status === 'ACCEPTED') return t('运行中')
   return t('等待事件')
 })

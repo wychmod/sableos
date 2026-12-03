@@ -26,7 +26,7 @@
 - [ ] **05 · 026 CLI 与会话体验** — 前置 017、018、021 · 无新增迁移
 
   跑通按可见范围搜索、分页、选择和继续会话，以及 CLI 运行进度、终端问答与快捷命令权限。此项可独立于 Web 审批交付。[实施计划](026-cli-interactive-experience/plan.md) · [验收指南](026-cli-interactive-experience/quickstart.md)
-- [ ] **06 · 022 Web 提问与审批** — 前置 017、018、021 · **V11**
+- [x] **06 · 022 Web 提问与审批** — 前置 017、018、021 · **V11**
 
   在 018 接入的两个管理台入口交付 Agent 提问、用户答复和审批。演示提问挂起、答复后继续原运行、批准后执行前复检，以及拒绝、超时、重复决策和重启后的处理。[实施计划](022-web-interaction-approval/plan.md) · [验收指南](022-web-interaction-approval/quickstart.md)
 - [ ] **07 · 023 受控子 Agent 委派** — 前置 017、018、021、022 · **V12**

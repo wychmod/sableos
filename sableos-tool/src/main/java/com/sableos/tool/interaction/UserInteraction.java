@@ -10,4 +10,14 @@ public interface UserInteraction {
 
   /** 向用户提问并拿回答；渠道无法交互时抛 {@link UnsupportedOperationException}（见无人值守实现）。 */
   String ask(String question);
+
+  /**
+   * 022：结构化提问（问题 + 候选 + 是否允许备注）。默认退化为纯文本提问，保持既有实现零改动。
+   *
+   * @param payload 结构化问题
+   * @return 用户答复
+   */
+  default String askStructured(com.sableos.core.interaction.InteractionQuestionPayload payload) {
+    return ask(payload.prompt());
+  }
 }

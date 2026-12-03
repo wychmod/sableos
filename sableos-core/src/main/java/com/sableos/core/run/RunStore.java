@@ -1,6 +1,7 @@
 package com.sableos.core.run;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /** 运行持久化契约。终态更新必须是条件写入。 */
@@ -28,4 +29,33 @@ public interface RunStore {
 
   /** 把上次进程留下的 ACCEPTED / RUNNING 收敛成失败。不含 WAITING_INPUT。 */
   int reconcileOrphanedRuns(Instant now, String terminalReason, String errorMessage);
+
+  /** 022：条件更新 RUNNING -> WAITING_INPUT，并保存等待请求与挂起快照。 */
+  default boolean markWaiting(
+      String runId,
+      String waitingRequestId,
+      String suspendedStateJson,
+      long lastSeq,
+      Instant updatedAt) {
+    return false;
+  }
+
+  /** 022：条件更新 WAITING_INPUT -> RUNNING，清等待列并刷新本段活动截止时间。 */
+  default boolean resumeFromWaiting(
+      String runId,
+      String expectedWaitingRequestId,
+      Instant newSegmentDeadlineAt,
+      Instant updatedAt) {
+    return false;
+  }
+
+  /** 022：查指定会话当前是否处于 WAITING_INPUT。 */
+  default Optional<RunRecord> findWaitingBySessionId(String sessionId) {
+    return Optional.empty();
+  }
+
+  /** 022：启动期查所有 WAITING_INPUT 运行。 */
+  default List<RunRecord> findAllWaiting() {
+    return List.of();
+  }
 }

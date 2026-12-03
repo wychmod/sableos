@@ -40,6 +40,8 @@ public class JpaRunStore implements RunStore {
     entity.setDeadlineAt(record.deadlineAt());
     entity.setFinishedAt(record.finishedAt());
     entity.setUpdatedAt(record.updatedAt());
+    entity.setWaitingRequestId(record.waitingRequestId());
+    entity.setSuspendedStateJson(record.suspendedStateJson());
     entity.insertAsNew();
     repository.save(entity);
   }
@@ -97,6 +99,42 @@ public class JpaRunStore implements RunStore {
     return rows.size();
   }
 
+  @Override
+  public boolean markWaiting(
+      String runId,
+      String waitingRequestId,
+      String suspendedStateJson,
+      long lastSeq,
+      Instant updatedAt) {
+    return repository.markWaiting(runId, waitingRequestId, suspendedStateJson, lastSeq, updatedAt)
+        == 1;
+  }
+
+  @Override
+  public boolean resumeFromWaiting(
+      String runId,
+      String expectedWaitingRequestId,
+      Instant newSegmentDeadlineAt,
+      Instant updatedAt) {
+    return repository.resumeFromWaiting(
+            runId, expectedWaitingRequestId, newSegmentDeadlineAt, updatedAt)
+        == 1;
+  }
+
+  @Override
+  public Optional<RunRecord> findWaitingBySessionId(String sessionId) {
+    return repository.findBySessionIdAndStatus(sessionId, RunStatus.WAITING_INPUT.name()).stream()
+        .findFirst()
+        .map(JpaRunStore::toRecord);
+  }
+
+  @Override
+  public List<RunRecord> findAllWaiting() {
+    return repository.findByStatus(RunStatus.WAITING_INPUT.name()).stream()
+        .map(JpaRunStore::toRecord)
+        .toList();
+  }
+
   static RunRecord toRecord(RunEntity entity) {
     return new RunRecord(
         entity.getRunId(),
@@ -116,7 +154,9 @@ public class JpaRunStore implements RunStore {
         entity.getStartedAt(),
         entity.getDeadlineAt(),
         entity.getFinishedAt(),
-        entity.getUpdatedAt());
+        entity.getUpdatedAt(),
+        entity.getWaitingRequestId(),
+        entity.getSuspendedStateJson());
   }
 
   private static RunMode mode(String value) {

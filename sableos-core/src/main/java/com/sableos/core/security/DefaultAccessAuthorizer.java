@@ -84,6 +84,33 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
     throw new ForbiddenException("Access denied");
   }
 
+  @Override
+  public void requireInteractionRespondAccess(
+      Principal principal, RunRecord run, com.sableos.core.interaction.RunInteraction interaction) {
+    Principal current = requireAuthenticated(principal);
+    requireRunAccess(current, run, RunAction.READ);
+    if (current.isAdmin()) {
+      return;
+    }
+    if (interaction == null) {
+      throw new ForbiddenException("Access denied");
+    }
+    if (interaction.eligiblePrincipals().contains(current.id())) {
+      return;
+    }
+    for (String role : interaction.eligibleRoles()) {
+      if (current.roles().contains(role)) {
+        return;
+      }
+    }
+    if (interaction.type() == com.sableos.core.interaction.InteractionType.QUESTION
+        && interaction.initiatorPrincipalId() != null
+        && interaction.initiatorPrincipalId().equals(current.id())) {
+      return;
+    }
+    throw new ForbiddenException("Access denied");
+  }
+
   private static boolean allowed(Principal principal, String ownerId, String profileName) {
     if (principal == null || !principal.isAuthenticated()) {
       return false;

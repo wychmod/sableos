@@ -1,5 +1,8 @@
 package com.sableos.core.react;
 
+import com.sableos.core.interaction.RunInteraction;
+import com.sableos.core.interaction.RunSuspendSignal;
+import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.prompt.BudgetExceededException;
 import com.sableos.core.prompt.PromptBuildResult;
@@ -15,6 +18,7 @@ import com.sableos.core.tool.ParallelToolDispatcher;
 import com.sableos.core.tool.ToolExecutor;
 import com.sableos.core.tool.ToolGrant;
 import com.sableos.core.tool.ToolResult;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +46,14 @@ public final class ReActLoop {
 
   /** 转满最大轮数后的固定终止文案（FR-004；不拼接最后一条模型输出，research D-14）。 */
   static final String MAX_ITERATIONS_REPLY = "达到最大轮数，已停止";
+
+  /** 022：可挂起的执行结果。 */
+  public sealed interface ReActOutcome permits ReActOutcome.Finished, ReActOutcome.Suspended {
+
+    record Finished(String reply) implements ReActOutcome {}
+
+    record Suspended(SuspendedRunState state, RunSuspendSignal signal) implements ReActOutcome {}
+  }
 
   private static final Logger LOG = LoggerFactory.getLogger(ReActLoop.class);
 
@@ -123,6 +135,153 @@ public final class ReActLoop {
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
     return MAX_ITERATIONS_REPLY;
+  }
+
+  /**
+   * 022：交互运行的可挂起执行。遇到 ask_user 或需审批动作时返回 {@link ReActOutcome.Suspended}，由上层持久化后释放线程与锁。
+   *
+   * @param session 会话（用户消息先入历史）
+   * @param userMessage 本条用户消息
+   * @param profile 运行配置
+   * @return 正常收尾或挂起
+   */
+  public ReActOutcome runInterruptible(Session session, String userMessage, Profile profile) {
+    session.appendUserMessage(userMessage);
+    return runIterations(session, profile, 1, List.of(), 0, List.of(), false);
+  }
+
+  /**
+   * 022：从挂起快照恢复。先应用人类决定，再继续本轮剩余工具与后续迭代；目标漂移可再次挂起。
+   *
+   * @param session 重新加载后的会话（历史版本须与快照一致）
+   * @param profile 运行配置
+   * @param state 挂起快照
+   * @param interaction 已决定的人机交互
+   * @return 正常收尾或再次挂起
+   */
+  public ReActOutcome resume(
+      Session session, Profile profile, SuspendedRunState state, RunInteraction interaction) {
+    List<ToolCallRequest> calls = state.pendingToolCalls();
+    int index = state.currentToolCallIndex();
+    List<SuspendedRunState.CompletedToolCallResult> completed =
+        new ArrayList<>(state.completedToolResults());
+    if (index < calls.size()) {
+      ToolCallRequest call = calls.get(index);
+      ToolResult result;
+      try {
+        result = toolExecutor.applyInteraction(session.id(), call, interaction);
+      } catch (RunSuspendSignal signal) {
+        return new ReActLoop.ReActOutcome.Suspended(
+            snapshotState(
+                session,
+                calls,
+                index,
+                completed,
+                signal,
+                state.iterationIndex(),
+                state.maxIterations(),
+                state.activeBudgetMs()),
+            signal);
+      }
+      session.appendToolResult(call.id(), call.name(), result);
+      completed.add(new SuspendedRunState.CompletedToolCallResult(call.id(), call.name(), result));
+      index++;
+    }
+    return runIterations(session, profile, state.iterationIndex(), calls, index, completed, true);
+  }
+
+  private ReActOutcome runIterations(
+      Session session,
+      Profile profile,
+      int startIteration,
+      List<ToolCallRequest> pendingCalls,
+      int pendingIndex,
+      List<SuspendedRunState.CompletedToolCallResult> completed,
+      boolean hasPendingTurn) {
+    int maxIterations = profile.settings().maxIterations();
+    int iteration = Math.max(1, startIteration);
+    List<ToolCallRequest> calls = pendingCalls;
+    int index = pendingIndex;
+    List<SuspendedRunState.CompletedToolCallResult> done = new ArrayList<>(completed);
+    boolean pending = hasPendingTurn;
+    while (iteration <= maxIterations) {
+      checkpoint();
+      if (!pending) {
+        int turn = iteration;
+        PromptBuildResult built = promptBuilder.buildWithBudget(session, profile);
+        ProviderResponse response =
+            providerService.chatStream(
+                session.id(),
+                profile,
+                built.request(),
+                (text, streaming) -> emitText(turn, text, streaming),
+                token());
+        recordUsage(profile, built, response);
+        session.appendAssistantMessage(response);
+        if (response.toolCalls().isEmpty()) {
+          LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), iteration);
+          return new ReActLoop.ReActOutcome.Finished(
+              response.content() == null ? "" : response.content());
+        }
+        RunContext turnContext = RunContext.current();
+        if (turnContext != null) {
+          turnContext.turn(iteration);
+        }
+        calls = identifyAll(response.toolCalls(), iteration);
+        index = 0;
+        done = new ArrayList<>();
+        pending = true;
+      }
+      while (index < calls.size()) {
+        checkpoint();
+        ToolCallRequest call = calls.get(index);
+        try {
+          ToolResult result = toolExecutor.executeInteractive(session.id(), call);
+          session.appendToolResult(call.id(), call.name(), result);
+          done.add(new SuspendedRunState.CompletedToolCallResult(call.id(), call.name(), result));
+          index++;
+        } catch (RunSuspendSignal signal) {
+          SuspendedRunState state =
+              snapshotState(session, calls, index, done, signal, iteration, maxIterations, 60_000L);
+          return new ReActLoop.ReActOutcome.Suspended(state, signal);
+        }
+      }
+      pending = false;
+      calls = List.of();
+      index = 0;
+      done = new ArrayList<>();
+      iteration++;
+    }
+    LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
+    return new ReActLoop.ReActOutcome.Finished(MAX_ITERATIONS_REPLY);
+  }
+
+  private static SuspendedRunState snapshotState(
+      Session session,
+      List<ToolCallRequest> calls,
+      int index,
+      List<SuspendedRunState.CompletedToolCallResult> completed,
+      RunSuspendSignal signal,
+      int iteration,
+      int maxIterations,
+      long budget) {
+    RunContext context = RunContext.current();
+    long activeElapsed = context == null ? 0L : context.activeElapsedMs();
+    ToolGrant grant = context == null ? null : context.toolGrant();
+    return new SuspendedRunState(
+        SuspendedRunState.CURRENT_SCHEMA_VERSION,
+        iteration,
+        maxIterations,
+        true,
+        calls,
+        index,
+        completed,
+        null,
+        session == null ? 0L : session.historyVersion(),
+        budget,
+        activeElapsed,
+        System.currentTimeMillis(),
+        SuspendedRunState.snapshot(grant));
   }
 
   /**

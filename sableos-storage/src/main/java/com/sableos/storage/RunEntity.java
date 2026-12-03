@@ -72,6 +72,12 @@ public class RunEntity implements Persistable<String> {
   @Column(name = "updated_at", nullable = false)
   private Instant updatedAt;
 
+  @Column(name = "waiting_request_id", length = 128)
+  private String waitingRequestId;
+
+  @Column(name = "suspended_state_json")
+  private String suspendedStateJson;
+
   protected RunEntity() {}
 
   public void insertAsNew() {
@@ -236,5 +242,21 @@ public class RunEntity implements Persistable<String> {
 
   public void setUpdatedAt(Instant updatedAt) {
     this.updatedAt = updatedAt;
+  }
+
+  public String getWaitingRequestId() {
+    return waitingRequestId;
+  }
+
+  public void setWaitingRequestId(String waitingRequestId) {
+    this.waitingRequestId = waitingRequestId;
+  }
+
+  public String getSuspendedStateJson() {
+    return suspendedStateJson;
+  }
+
+  public void setSuspendedStateJson(String suspendedStateJson) {
+    this.suspendedStateJson = suspendedStateJson;
   }
 }

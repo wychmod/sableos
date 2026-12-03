@@ -17,6 +17,8 @@ export interface RunStatusView {
   terminalReason: string | null
   errorMessage: string | null
   partialOutputIncomplete: boolean
+  waitingRequestId?: string | null
+  activeElapsedMs?: number
 }
 
 export interface ApiEnvelope<T> {
@@ -167,4 +169,73 @@ export interface AgentDetailView {
 
 export interface GeneratedFilesView {
   files: Record<string, string>
+}
+
+// ---------------------------------------------------------------- 022：运行交互请求
+
+export type InteractionType = 'QUESTION' | 'APPROVAL'
+
+export type InteractionStatus =
+  | 'PENDING'
+  | 'ANSWERED'
+  | 'APPROVED'
+  | 'DENIED'
+  | 'EXPIRED'
+  | 'CANCELLED'
+
+/** 022：等待人工答复 / 审批的请求。 */
+export interface RunInteractionView {
+  requestId: string
+  runId: string
+  sessionId: string
+  traceId: string | null
+  type: InteractionType
+  status: InteractionStatus
+  toolCallId: string | null
+  toolName: string | null
+  logicalTarget: string | null
+  resolvedTarget: string | null
+  targetVersion: string | null
+  paramsHash: string | null
+  paramsSummary: string | null
+  /** QUESTION 时为 {prompt, options, allowNote, noteLabel} 的 JSON 字符串。 */
+  promptPayloadJson: string | null
+  decidedByPrincipalId: string | null
+  decisionPayloadJson: string | null
+  decisionNote: string | null
+  decidedAt: string | null
+  executionPhase: string | null
+  executionOutcome: string | null
+  invalidationReason: string | null
+  expiresAt: string | null
+  createdAt: string
+}
+
+/** QUESTION 的题目结构（promptPayloadJson 解析结果）。 */
+export interface InteractionQuestionPayload {
+  prompt?: string
+  options?: string[]
+  allowNote?: boolean
+  noteLabel?: string
+}
+
+export interface InteractionRespondPayload {
+  decision: 'ANSWER' | 'APPROVE' | 'DENY'
+  selectedOption?: string
+  answerText?: string
+  note?: string
+}
+
+export interface InteractionRespondView {
+  requestId: string
+  status: InteractionStatus
+  runStatus: string | null
+  idempotentReplay: boolean
+  resumeScheduled: boolean
+}
+
+/** GET /sessions/{id}/waiting：刷新后重建等待卡片的线索。 */
+export interface WaitingRunView {
+  runId: string
+  requestId: string
 }

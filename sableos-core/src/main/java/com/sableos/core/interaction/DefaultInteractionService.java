@@ -1,0 +1,378 @@
+package com.sableos.core.interaction;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunRecord;
+import com.sableos.core.run.RunStatus;
+import com.sableos.core.run.RunStore;
+import com.sableos.core.security.AccessAuthorizer;
+import com.sableos.core.security.Principal;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** 交互请求的默认实现：鉴权、惰性到期、乐观锁决定、恢复调度与启动期对账。 */
+public final class DefaultInteractionService implements InteractionService {
+
+  private static final Logger LOG = LoggerFactory.getLogger(DefaultInteractionService.class);
+  private static final int MAX_ANSWER_TEXT = 8192;
+  private static final int MAX_NOTE = 2000;
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+
+  private final InteractionStore interactionStore;
+  private final RunStore runStore;
+  private final RunCoordinator runCoordinator;
+  private final AccessAuthorizer authorizer;
+  private final InteractionPolicy policy;
+  private final InteractionResumeScheduler resumeScheduler;
+  private final ActionReconciliationProbe reconciliationProbe;
+  private final Clock clock;
+
+  public DefaultInteractionService(
+      InteractionStore interactionStore,
+      RunStore runStore,
+      RunCoordinator runCoordinator,
+      AccessAuthorizer authorizer,
+      InteractionPolicy policy,
+      InteractionResumeScheduler resumeScheduler,
+      ActionReconciliationProbe reconciliationProbe,
+      Clock clock) {
+    this.interactionStore = interactionStore;
+    this.runStore = runStore;
+    this.runCoordinator = runCoordinator;
+    this.authorizer = authorizer;
+    this.policy = policy == null ? InteractionPolicy.defaults() : policy;
+    this.resumeScheduler = resumeScheduler;
+    this.reconciliationProbe = reconciliationProbe;
+    this.clock = clock == null ? Clock.systemUTC() : clock;
+  }
+
+  @Override
+  public List<RunInteraction> listByRunId(String runId, Principal principal) {
+    RunRecord run = runStore.findById(runId).orElseThrow(() -> new MissingRunException(runId));
+    authorizer.requireRunAccess(principal, run, com.sableos.core.security.RunAction.READ);
+    List<RunInteraction> interactions = interactionStore.findByRunIdOrderByCreatedAtAsc(runId);
+    Instant now = clock.instant();
+    for (RunInteraction interaction : interactions) {
+      if (interaction.status() == InteractionStatus.PENDING
+          && !now.isBefore(interaction.expiresAt())) {
+        expire(interaction);
+      }
+    }
+    return interactionStore.findByRunIdOrderByCreatedAtAsc(runId);
+  }
+
+  @Override
+  public InteractionRespondResult respond(
+      String requestId, InteractionDecision decision, Principal principal) {
+    RunInteraction interaction =
+        interactionStore
+            .findById(requestId)
+            .orElseThrow(() -> new InteractionNotFoundException(requestId));
+    RunRecord run =
+        runStore
+            .findById(interaction.runId())
+            .orElseThrow(() -> new MissingRunException(interaction.runId()));
+    Principal current = authorizer.requireAuthenticated(principal);
+    authorizer.requireInteractionRespondAccess(current, run, interaction);
+    validate(interaction, decision);
+    Instant now = clock.instant();
+    if (interaction.status() == InteractionStatus.PENDING
+        && !now.isBefore(interaction.expiresAt())) {
+      expire(interaction);
+      throw new InteractionConflictException(
+          requestId, InteractionStatus.EXPIRED, "ALREADY_EXPIRED", "交互请求已到期");
+    }
+    String payloadJson = decisionJson(decision);
+    if (interaction.status() != InteractionStatus.PENDING) {
+      return replayOrConflict(interaction, current, decision, payloadJson, run);
+    }
+    InteractionStatus target = targetStatus(decision.decision());
+    ExecutionPhase phase =
+        target == InteractionStatus.APPROVED ? ExecutionPhase.PRE_EXEC : ExecutionPhase.NONE;
+    boolean won =
+        interactionStore.casTransitionFromPending(
+            requestId,
+            interaction.version(),
+            target,
+            current.id(),
+            payloadJson,
+            decision.note(),
+            phase,
+            null,
+            now);
+    if (!won) {
+      RunInteraction latest =
+          interactionStore
+              .findById(requestId)
+              .orElseThrow(() -> new InteractionNotFoundException(requestId));
+      return replayOrConflict(latest, current, decision, payloadJson, run);
+    }
+    RunInteraction decided =
+        interactionStore
+            .findById(requestId)
+            .orElseThrow(() -> new InteractionNotFoundException(requestId));
+    boolean resumed = resumeRun(decided, current);
+    return new InteractionRespondResult(decided, false, runStatus(decided.runId()), resumed);
+  }
+
+  @Override
+  public void onRunCancelled(String runId, String cancelledByPrincipalId) {
+    interactionStore
+        .findPendingByRunId(runId)
+        .ifPresent(
+            pending -> {
+              boolean closed =
+                  interactionStore.casTransitionFromPending(
+                      pending.requestId(),
+                      pending.version(),
+                      InteractionStatus.CANCELLED,
+                      cancelledByPrincipalId,
+                      null,
+                      "运行已取消",
+                      ExecutionPhase.NONE,
+                      "RUN_CANCELLED",
+                      clock.instant());
+              if (!closed) {
+                LOG.debug("取消联动未赢得 CAS：requestId={}", pending.requestId());
+              }
+            });
+  }
+
+  @Override
+  public int sweepExpired(int batchSize) {
+    int limit = batchSize <= 0 ? 100 : batchSize;
+    List<RunInteraction> expired = interactionStore.findExpiredPending(clock.instant(), limit);
+    int count = 0;
+    for (RunInteraction interaction : expired) {
+      if (expire(interaction)) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @Override
+  public void reconcileOnStartup() {
+    for (RunRecord run : runStore.findAllWaiting()) {
+      if (run.suspendedStateJson() == null || run.suspendedStateJson().isBlank()) {
+        runStore.transitionToTerminal(
+            run.runId(),
+            RunStatus.FAILED,
+            "RESUME_STATE_INVALID",
+            "挂起快照缺失",
+            false,
+            Math.max(1L, run.lastSeq()),
+            clock.instant());
+        continue;
+      }
+      interactionStore
+          .findPendingByRunId(run.runId())
+          .ifPresent(
+              pending -> {
+                if (!clock.instant().isBefore(pending.expiresAt())) {
+                  expire(pending);
+                }
+              });
+    }
+    if (reconciliationProbe != null) {
+      for (RunInteraction interaction : interactionStore.findDispatchingUnknown()) {
+        RunRecord run = runStore.findById(interaction.runId()).orElse(null);
+        if (run == null) {
+          interactionStore.markExecutionClosed(
+              interaction.requestId(),
+              ExecutionPhase.RECONCILED_UNKNOWN,
+              ExecutionOutcome.UNKNOWN,
+              "RUN_MISSING",
+              clock.instant());
+          continue;
+        }
+        ActionReconciliationProbe.ReconciliationResult result =
+            reconciliationProbe.reconcile(run, interaction);
+        interactionStore.markExecutionClosed(
+            interaction.requestId(),
+            result.outcome() == ExecutionOutcome.CONFIRMED
+                ? ExecutionPhase.RECONCILED
+                : ExecutionPhase.RECONCILED_UNKNOWN,
+            result.outcome(),
+            result.evidenceSummary(),
+            clock.instant());
+      }
+    }
+  }
+
+  @Override
+  public RunInteraction pendingForRun(String runId) {
+    return interactionStore.findPendingByRunId(runId).orElse(null);
+  }
+
+  @Override
+  public RunStatus runStatus(String runId) {
+    return runStore.findById(runId).map(RunRecord::status).orElse(null);
+  }
+
+  @Override
+  public RunInteraction find(String requestId) {
+    return interactionStore.findById(requestId).orElse(null);
+  }
+
+  private boolean resumeRun(RunInteraction interaction, Principal principal) {
+    Map<String, Object> payload = resumedPayload(interaction, principal);
+    String suspendedStateJson =
+        runStore.findById(interaction.runId()).map(RunRecord::suspendedStateJson).orElse(null);
+    boolean resumed =
+        runCoordinator.resumeFromWaiting(interaction.runId(), interaction.requestId(), payload);
+    if (resumed && resumeScheduler != null) {
+      resumeScheduler.schedule(interaction.runId(), interaction.requestId(), suspendedStateJson);
+    }
+    return resumed;
+  }
+
+  private InteractionRespondResult replayOrConflict(
+      RunInteraction interaction,
+      Principal principal,
+      InteractionDecision decision,
+      String payloadJson,
+      RunRecord run) {
+    String existing = interaction.decisionPayloadJson();
+    boolean sameDecision =
+        existing != null
+            && normalization(existing).equals(normalization(payloadJson))
+            && interaction.decidedByPrincipalId() != null
+            && interaction.decidedByPrincipalId().equals(principal.id());
+    if (sameDecision) {
+      return new InteractionRespondResult(interaction, true, run.status(), false);
+    }
+    String code =
+        interaction.status() == InteractionStatus.EXPIRED
+            ? "ALREADY_EXPIRED"
+            : interaction.status() == InteractionStatus.CANCELLED
+                ? "ALREADY_CANCELLED"
+                : "CONFLICTING_DECISION";
+    throw new InteractionConflictException(
+        interaction.requestId(), interaction.status(), code, "交互请求已作出不同决定");
+  }
+
+  private boolean expire(RunInteraction interaction) {
+    boolean won =
+        interactionStore.casTransitionFromPending(
+            interaction.requestId(),
+            interaction.version(),
+            InteractionStatus.EXPIRED,
+            null,
+            null,
+            null,
+            ExecutionPhase.NONE,
+            "EXPIRED",
+            clock.instant());
+    if (won) {
+      runStore.findById(interaction.runId()).ifPresent(runCoordinator::ensureActive);
+      runCoordinator.timeout(interaction.runId());
+    }
+    return won;
+  }
+
+  private static void validate(RunInteraction interaction, InteractionDecision decision) {
+    if (decision == null) {
+      throw new IllegalArgumentException("决定不能为空");
+    }
+    if (decision.answerText() != null && decision.answerText().length() > MAX_ANSWER_TEXT) {
+      throw new IllegalArgumentException("答复内容不能超过 8192 字符");
+    }
+    if (decision.note() != null && decision.note().length() > MAX_NOTE) {
+      throw new IllegalArgumentException("备注不能超过 2000 字符");
+    }
+    if (interaction.type() == InteractionType.QUESTION) {
+      if (decision.decision() != InteractionDecisionType.ANSWER) {
+        throw new IllegalArgumentException("问题请求只接受 ANSWER 决定");
+      }
+      if (blank(decision.selectedOption()) && blank(decision.answerText())) {
+        throw new IllegalArgumentException("选项与答复不能同时为空");
+      }
+      if (!blank(decision.selectedOption())
+          && !interactionOptions(interaction).isEmpty()
+          && !interactionOptions(interaction).contains(decision.selectedOption())) {
+        throw new IllegalArgumentException("所选选项不在候选项内");
+      }
+    } else {
+      if (decision.decision() != InteractionDecisionType.APPROVE
+          && decision.decision() != InteractionDecisionType.DENY) {
+        throw new IllegalArgumentException("审批请求只接受 APPROVE 或 DENY");
+      }
+    }
+  }
+
+  private static List<String> interactionOptions(RunInteraction interaction) {
+    if (interaction.promptPayloadJson() == null) {
+      return List.of();
+    }
+    try {
+      com.fasterxml.jackson.databind.JsonNode node =
+          MAPPER.readTree(interaction.promptPayloadJson());
+      com.fasterxml.jackson.databind.JsonNode options = node.path("options");
+      if (!options.isArray()) {
+        return List.of();
+      }
+      List<String> result = new java.util.ArrayList<>();
+      options.forEach(item -> result.add(item.asText()));
+      return result;
+    } catch (Exception ignored) {
+      return List.of();
+    }
+  }
+
+  private static InteractionStatus targetStatus(InteractionDecisionType decision) {
+    return switch (decision) {
+      case ANSWER -> InteractionStatus.ANSWERED;
+      case APPROVE -> InteractionStatus.APPROVED;
+      case DENY -> InteractionStatus.DENIED;
+    };
+  }
+
+  private static String decisionJson(InteractionDecision decision) {
+    Map<String, Object> value = new LinkedHashMap<>();
+    value.put("decision", decision.decision().name());
+    value.put("selectedOption", decision.selectedOption());
+    value.put("answerText", decision.answerText());
+    value.put("note", decision.note());
+    try {
+      return MAPPER.writeValueAsString(value);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+      throw new IllegalArgumentException("决定序列化失败", e);
+    }
+  }
+
+  private static String normalization(String json) {
+    try {
+      return MAPPER.writeValueAsString(MAPPER.readTree(json));
+    } catch (Exception ignored) {
+      return json;
+    }
+  }
+
+  private static Map<String, Object> resumedPayload(
+      RunInteraction interaction, Principal principal) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("requestId", interaction.requestId());
+    payload.put("interactionType", interaction.type().name());
+    payload.put("decisionStatus", interaction.status().name());
+    payload.put("decidedByPrincipalId", principal.id());
+    payload.put("resumedAt", Clock.systemUTC().instant().toString());
+    return payload;
+  }
+
+  private static boolean blank(String value) {
+    return value == null || value.isBlank();
+  }
+
+  /** 运行不存在。 */
+  public static final class MissingRunException extends RuntimeException {
+    public MissingRunException(String runId) {
+      super("运行不存在: " + runId);
+    }
+  }
+}

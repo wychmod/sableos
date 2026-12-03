@@ -152,6 +152,39 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
+  /** 409 — 022：会话已有等待人工输入的运行，禁止并发新消息。 */
+  @ExceptionHandler(com.sableos.core.interaction.SessionBusyException.class)
+  public ResponseEntity<ApiResponse<Void>> handleSessionBusy(
+      com.sableos.core.interaction.SessionBusyException ex) {
+    LOG.warn("Session busy: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /** 409 — 022：交互请求已被不同决定、已过期或已取消。 */
+  @ExceptionHandler(com.sableos.core.interaction.InteractionConflictException.class)
+  public ResponseEntity<ApiResponse<Void>> handleInteractionConflict(
+      com.sableos.core.interaction.InteractionConflictException ex) {
+    LOG.warn("Interaction conflict: {} ({})", sanitize(ex.getMessage()), ex.conflictCode());
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /** 404 — 022：交互请求不存在。 */
+  @ExceptionHandler(com.sableos.core.interaction.InteractionNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleInteractionNotFound(
+      com.sableos.core.interaction.InteractionNotFoundException ex) {
+    LOG.warn("Interaction not found: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.NOT_FOUND, "交互请求不存在");
+  }
+
+  /** 404 — 022：交互请求关联的运行不存在。 */
+  @ExceptionHandler(
+      com.sableos.core.interaction.DefaultInteractionService.MissingRunException.class)
+  public ResponseEntity<ApiResponse<Void>> handleInteractionRunMissing(
+      com.sableos.core.interaction.DefaultInteractionService.MissingRunException ex) {
+    LOG.warn("Interaction run not found: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.NOT_FOUND, "运行不存在");
+  }
+
   /** 409 — 定位冲突：同一名称匹配多个实体等。 */
   @ExceptionHandler(ConflictException.class)
   public ResponseEntity<ApiResponse<Void>> handleConflict(ConflictException ex) {

@@ -95,15 +95,28 @@ public class ReactConfiguration {
         sessionToolDiscoveryState);
   }
 
-  /** 021：执行期授权交集。有 Profile 的正式路径每次执行前实时求值；纯工具单测直接 new 两参构造器不受影响。 */
+  /** 021：执行期授权交集。022 起再接入审批目标解析、沙箱预检与执行阶段 CAS。 */
   @Bean
   public ToolExecutor toolExecutor(
       ToolCatalog toolCatalog,
       ToolInvocationAuditor toolInvocationAuditor,
       SensitiveDataSanitizer sensitiveDataSanitizer,
-      com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService) {
+      com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
+      com.sableos.core.interaction.InteractionPolicy interactionPolicy,
+      com.sableos.core.interaction.TargetVersionResolver targetVersionResolver,
+      com.sableos.core.interaction.InteractionSandboxChecker interactionSandboxChecker,
+      com.sableos.core.interaction.InteractionStore interactionStore,
+      java.time.Clock clock) {
     return new ToolExecutor(
-        toolCatalog, toolInvocationAuditor, sensitiveDataSanitizer, toolAuthorizationService);
+        toolCatalog,
+        toolInvocationAuditor,
+        sensitiveDataSanitizer,
+        toolAuthorizationService,
+        interactionPolicy,
+        targetVersionResolver,
+        interactionSandboxChecker,
+        interactionStore,
+        clock);
   }
 
   /** 021：单轮工具并行调度器（连续只读有界并发 + 写屏障 + 原序回填 + 取消门禁）。 */
@@ -131,7 +144,10 @@ public class ReactConfiguration {
       ProfileRegistry profileRegistry,
       ReActLoop reActLoop,
       SessionStore sessionStore,
-      RunCoordinator runCoordinator) {
-    return new AgentService(profileRegistry, reActLoop, sessionStore, runCoordinator);
+      RunCoordinator runCoordinator,
+      com.sableos.core.interaction.InteractionStore interactionStore,
+      java.time.Clock clock) {
+    return new AgentService(
+        profileRegistry, reActLoop, sessionStore, runCoordinator, interactionStore, clock);
   }
 }
