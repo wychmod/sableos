@@ -67,6 +67,81 @@ class SessionListCommandTest {
                     .contains("1700000000099"));
   }
 
+  @Test
+  @DisplayName("会话列表筛选_按Agent只返回匹配行")
+  void listFiltered_byAgent() throws Exception {
+    Path root = Files.createTempDirectory("sableos-session-filter-");
+    root.toFile().deleteOnExit();
+    seed(root.resolve("sableos.db"));
+
+    String printed =
+        captureWithRoot(
+            root,
+            command -> {
+              command.agent = "same-agent";
+              command.limit = 20;
+            });
+
+    assertThat(printed.lines().filter(line -> line.startsWith("row-")).count()).isEqualTo(2);
+    assertThat(printed).contains("same-agent").doesNotContain("other-agent");
+  }
+
+  @Test
+  @DisplayName("会话列表筛选_游标可翻到下一页且无重复")
+  void listFiltered_cursorPagesWithoutOverlap() throws Exception {
+    Path root = Files.createTempDirectory("sableos-session-cursor-");
+    root.toFile().deleteOnExit();
+    seed(root.resolve("sableos.db"));
+
+    String first =
+        captureWithRoot(
+            root,
+            command -> {
+              command.agent = "same-agent";
+              command.limit = 1;
+            });
+    String token =
+        first
+            .lines()
+            .filter(line -> line.startsWith("下一页游标: "))
+            .findFirst()
+            .orElseThrow()
+            .substring("下一页游标: ".length());
+    String second =
+        captureWithRoot(
+            root,
+            command -> {
+              command.agent = "same-agent";
+              command.limit = 1;
+              command.cursor = token;
+            });
+
+    assertThat(first).contains("row-100").doesNotContain("row-099");
+    assertThat(second).contains("row-099").doesNotContain("row-100");
+  }
+
+  private static String captureWithRoot(
+      Path root, java.util.function.Consumer<SessionListCommand.ListCommand> configure) {
+    String previous = System.getProperty(Workspace.ROOT_PROPERTY);
+    PrintStream originalOut = System.out;
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    try {
+      System.setProperty(Workspace.ROOT_PROPERTY, root.toAbsolutePath().toString());
+      SessionListCommand.ListCommand command = new SessionListCommand.ListCommand();
+      configure.accept(command);
+      System.setOut(new PrintStream(buffer, true, StandardCharsets.UTF_8));
+      command.run();
+    } finally {
+      System.setOut(originalOut);
+      if (previous == null) {
+        System.clearProperty(Workspace.ROOT_PROPERTY);
+      } else {
+        System.setProperty(Workspace.ROOT_PROPERTY, previous);
+      }
+    }
+    return buffer.toString(StandardCharsets.UTF_8);
+  }
+
   private static void seed(Path dbFile) throws Exception {
     Files.createDirectories(dbFile.getParent());
     try (Connection conn =

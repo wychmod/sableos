@@ -1,13 +1,24 @@
 package com.sableos.cli;
 
 import com.sableos.channel.cli.CliChannel;
+import com.sableos.channel.cli.CliChannelDependencies;
 import com.sableos.cli.runtime.SandboxWhitelistBootstrap;
 import com.sableos.core.agent.AgentService;
 import com.sableos.core.notify.NotifyChannelStore;
+import com.sableos.core.profile.ProfileRegistry;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunEventBus;
 import com.sableos.core.sandbox.SandboxWhitelistAdmin;
 import com.sableos.core.sandbox.SandboxWhitelistStore;
 import com.sableos.core.scheduler.ScheduledTaskStore;
+import com.sableos.core.security.Principal;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.terminal.SequentialTerminalInputArbiter;
+import com.sableos.core.terminal.ShortcutCommandRegistry;
+import com.sableos.core.terminal.TerminalInputArbiter;
+import com.sableos.core.terminal.WorkspacePathCompleter;
+import com.sableos.core.tool.ToolAuthorizationService;
+import com.sableos.core.tool.ToolInvocationAuditor;
 import com.sableos.storage.notify.JpaNotifyChannelStore;
 import com.sableos.storage.notify.NotifyChannelRepository;
 import com.sableos.storage.sandbox.JpaSandboxWhitelistStore;
@@ -20,7 +31,10 @@ import com.sableos.tool.sandbox.FileSandboxProperties;
 import com.sableos.tool.sandbox.HttpSandboxProperties;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.ShellSandboxProperties;
+import com.sableos.tool.sandbox.WhitelistFileReadAllowance;
 import com.sableos.tool.sandbox.WhitelistSandbox;
+import java.nio.file.Path;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.domain.EntityScan;
 import org.springframework.context.annotation.Bean;
@@ -45,8 +59,52 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 public class SableOsRuntime {
 
   @Bean
-  public CliChannel cliChannel(AgentService agentService, SessionManager sessionManager) {
-    return new CliChannel(agentService, sessionManager);
+  public CliChannel cliChannel(
+      AgentService agentService,
+      SessionManager sessionManager,
+      RunCoordinator runCoordinator,
+      RunEventBus runEventBus,
+      WorkspacePathCompleter workspacePathCompleter,
+      ShortcutCommandRegistry shortcutCommandRegistry,
+      ProfileRegistry profileRegistry,
+      ToolInvocationAuditor toolInvocationAuditor) {
+    return new CliChannel(
+        agentService,
+        sessionManager,
+        new CliChannelDependencies(
+            runCoordinator,
+            runEventBus,
+            workspacePathCompleter,
+            shortcutCommandRegistry,
+            profileRegistry,
+            toolInvocationAuditor,
+            Principal.ANONYMOUS));
+  }
+
+  /** 026：CLI 对话循环与 ask_user 共享的唯一终端读端。 */
+  @Bean
+  public TerminalInputArbiter terminalInputArbiter() {
+    return new SequentialTerminalInputArbiter(CliChannel.stdinReader(), System.out);
+  }
+
+  /** 026：工作区文件补全，白名单取当前生效策略快照。 */
+  @Bean
+  public WorkspacePathCompleter workspacePathCompleter(
+      @Value("${workspace.root:.sableos}") String workspaceRoot, WhitelistSandbox sandbox) {
+    return new WorkspacePathCompleter(
+        Path.of(workspaceRoot),
+        new WhitelistFileReadAllowance(sandbox),
+        WorkspacePathCompleter.DEFAULT_MAX_DEPTH,
+        WorkspacePathCompleter.DEFAULT_MAX_CANDIDATES);
+  }
+
+  /** 026：内置 + {@code cli_commands.yaml} 自定义快捷命令。配置异常时降级为仅内置命令。 */
+  @Bean
+  public ShortcutCommandRegistry shortcutCommandRegistry(
+      ToolAuthorizationService toolAuthorizationService,
+      @Value("${workspace.root:.sableos}") String workspaceRoot) {
+    return ShortcutCommandRegistry.load(
+        Path.of(workspaceRoot, ShortcutCommandRegistry.COMMANDS_FILE), toolAuthorizationService);
   }
 
   /** 白名单存储（008）：JPA 实现，用显式 @Bean 而不是标注式注册，与 storage 模块其他适配器（会话/审计）保持一致—— storage 提供实现类，装配由装配根决定。 */

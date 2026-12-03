@@ -93,6 +93,11 @@ public class WhitelistSandbox implements Sandbox {
     policy.set(newPolicy);
   }
 
+  /** 当前生效策略快照（包内可见：只给同包的文件只读判定复用，不对外暴露可变引用）。 */
+  WhitelistPolicy currentPolicy() {
+    return policy.get();
+  }
+
   @Override
   public void enforce(SandboxAction action) {
     if (action == null || action.type() == null) {

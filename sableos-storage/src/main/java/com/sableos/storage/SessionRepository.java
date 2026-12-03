@@ -1,11 +1,14 @@
 package com.sableos.storage;
 
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -40,4 +43,43 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
         and (s.visibility = 'unprotected' or :admin = true or s.ownerPrincipalId = :owner)
       """)
   List<SessionEntity> findVisible(String status, String owner, boolean admin, Pageable pageable);
+
+  /**
+   * 026：多维筛选 + 018 可见性 + Keyset 分页。
+   *
+   * <p>所有用户输入都以参数绑定；关键词用 {@code !} 作转义符，避免 {@code %} / {@code _} 被当作通配符。排序固定为 {@code lastActiveAt
+   * DESC, sessionId DESC}，与游标条件严格一致。
+   */
+  @Query(
+      """
+      select s from SessionEntity s
+      where (s.visibility = 'unprotected' or :admin = true
+             or s.ownerPrincipalId = :owner or s.profileName in :allowedAgents)
+        and (:profileName is null or s.profileName = :profileName)
+        and (:status is null or s.status = :status)
+        and (:activeAfter is null or s.lastActiveAt >= :activeAfter)
+        and (:activeBefore is null or s.lastActiveAt <= :activeBefore)
+        and (:keyword is null
+             or lower(s.sessionId) like :keyword escape '!'
+             or lower(s.profileName) like :keyword escape '!'
+             or lower(s.status) like :keyword escape '!'
+             or lower(s.channel) like :keyword escape '!')
+        and (:hasCursor = false
+             or s.lastActiveAt < :cursorLastActive
+             or (s.lastActiveAt = :cursorLastActive and s.sessionId < :cursorSessionId))
+      order by s.lastActiveAt desc, s.sessionId desc
+      """)
+  List<SessionEntity> search(
+      @Param("owner") String owner,
+      @Param("admin") boolean admin,
+      @Param("allowedAgents") Set<String> allowedAgents,
+      @Param("profileName") String profileName,
+      @Param("status") String status,
+      @Param("activeAfter") Instant activeAfter,
+      @Param("activeBefore") Instant activeBefore,
+      @Param("keyword") String keyword,
+      @Param("hasCursor") boolean hasCursor,
+      @Param("cursorLastActive") Instant cursorLastActive,
+      @Param("cursorSessionId") String cursorSessionId,
+      Pageable pageable);
 }

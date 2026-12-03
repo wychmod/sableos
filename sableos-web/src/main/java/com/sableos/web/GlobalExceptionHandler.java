@@ -49,6 +49,18 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.FORBIDDEN, "Access denied");
   }
 
+  /**
+   * 400 — 会话搜索游标失效（026）。
+   *
+   * <p>内部原因只进日志并净化换行；响应固定使用 {@link InvalidSessionCursorException#SAFE_CLIENT_MESSAGE}，绝不回显原始游标。
+   */
+  @ExceptionHandler(com.sableos.core.session.InvalidSessionCursorException.class)
+  public ResponseEntity<ApiResponse<Void>> handleInvalidSessionCursor(
+      com.sableos.core.session.InvalidSessionCursorException ex) {
+    LOG.warn("Invalid session cursor: {}", sanitize(ex.getMessage()));
+    return badRequest(com.sableos.core.session.InvalidSessionCursorException.SAFE_CLIENT_MESSAGE);
+  }
+
   /** 400 — 上下文预算不足（019）：必需输入 + 预留输出超过模型窗口，message 点名超限来源。 */
   @ExceptionHandler(com.sableos.core.prompt.BudgetExceededException.class)
   public ResponseEntity<ApiResponse<Void>> handleBudgetExceeded(

@@ -1,0 +1,279 @@
+package com.sableos.channel.cli;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.sableos.core.agent.AgentService;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunEvent;
+import com.sableos.core.run.RunEventBus;
+import com.sableos.core.run.RunEventType;
+import com.sableos.core.run.RunRecord;
+import com.sableos.core.run.RunStatus;
+import com.sableos.core.run.RunStore;
+import com.sableos.core.security.Principal;
+import com.sableos.core.session.Session;
+import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionManager.OpenIntent;
+import com.sableos.core.terminal.InputRole;
+import com.sableos.core.terminal.SequentialTerminalInputArbiter;
+import com.sableos.core.terminal.TerminalInputArbiter;
+import com.sableos.core.terminal.TerminalRenderMode;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/** 026：事件渲染无 ANSI 泄漏，且 ask_user 与对话循环共享单读端、答案只消费一次。 */
+class CliRunEventRenderingAndInputTest {
+
+  @Test
+  @DisplayName("纯文本模式渲染事件、共享 arbiter 回答 ask_user，答案不会被当作下一轮输入")
+  void rendersEventsAndSharesInput() throws Exception {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    PrintStream out = new PrintStream(buf, true, StandardCharsets.UTF_8);
+    SequentialTerminalInputArbiter arbiter =
+        new SequentialTerminalInputArbiter(
+            new BufferedReader(new StringReader("第一句\nstaging\n/quit\n")), out);
+
+    RunEventBus bus = new RunEventBus(256);
+    InMemoryRunStore store = new InMemoryRunStore();
+    RunCoordinator coordinator =
+        new RunCoordinator(store, bus, Clock.systemUTC(), Duration.ofMinutes(5), null, false);
+    AgentService agentService = mock(AgentService.class);
+    SessionManager sessionManager = mock(SessionManager.class);
+    Session session = new Session("cli:user-a:agent-alpha:current", "agent-alpha", "cli", "user-a");
+    when(sessionManager.open("cli", "user-a", "agent-alpha", OpenIntent.USAGE)).thenReturn(session);
+    when(agentService.process(eq(session), anyString()))
+        .thenAnswer(
+            invocation -> {
+              RunContext context = RunContext.current();
+              context
+                  .eventSink()
+                  .emit(RunEventType.TEXT_DELTA, Map.of("text", "## 进度\n第一段 **高亮**\n"));
+              context.eventSink().emit(RunEventType.TOOL_STARTED, Map.of("toolName", "ask_user"));
+              String answer = ask(arbiter, "请确认部署环境?");
+              context
+                  .eventSink()
+                  .emit(
+                      RunEventType.TOOL_FINISHED,
+                      Map.of("toolName", "ask_user", "success", true, "durationMs", 5));
+              context
+                  .eventSink()
+                  .emit(RunEventType.TEXT_DELTA, Map.of("text", "回答已收到：" + answer + "\n"));
+              coordinator.complete(context.runId());
+              return "最终回复";
+            });
+
+    CliChannel channel =
+        new CliChannel(
+            agentService,
+            sessionManager,
+            new CliChannelDependencies(
+                coordinator, bus, null, null, null, null, Principal.ANONYMOUS));
+    CliChatOptions options =
+        new CliChatOptions(
+            "agent-alpha",
+            "user-a",
+            false,
+            null,
+            false,
+            null,
+            null,
+            null,
+            TerminalRenderMode.PLAIN,
+            20);
+
+    channel.run(options, arbiter, out);
+
+    String printed = buf.toString(StandardCharsets.UTF_8);
+    assertThat(printed).contains("进度").contains("第一段 高亮").contains("回答已收到：staging");
+    assertThat(printed).contains("[工具] ask_user 执行中...").contains("[工具] ask_user 成功");
+    assertThat(printed).doesNotContain("\u001B");
+    verify(agentService, times(1)).process(session, "第一句");
+    verify(agentService, never()).process(eq(session), eq("staging"));
+    assertThat(store.findById(store.lastRunId()))
+        .get()
+        .extracting(RunRecord::status)
+        .isEqualTo(RunStatus.COMPLETED);
+  }
+
+  @Test
+  @DisplayName("TTY 模式输出 ANSI 样式，DETAIL 视图展示工具参数摘要")
+  void ttyRenderingAndViewMode() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.TTY_RICH);
+
+    renderer.onEvent(textEvent(2, "## 标题\n**加粗**\n"));
+    renderer.switchView(com.sableos.core.terminal.TerminalViewMode.DETAIL);
+    renderer.onEvent(
+        new RunEvent(
+            "e3",
+            "run-1",
+            "session-1",
+            "trace-1",
+            3,
+            RunEventType.TOOL_STARTED,
+            Instant.now(),
+            Map.of("toolName", "read_file", "argumentPreview", "path=a.md")));
+
+    String printed = buf.toString(StandardCharsets.UTF_8);
+    assertThat(printed).contains("\u001B[1;36m").contains("\u001B[1m").contains("path=a.md");
+  }
+
+  /** 模拟 ConsoleUserInteraction 的读行能力：与对话循环共享同一个仲裁器。 */
+  private static String ask(TerminalInputArbiter arbiter, String question) {
+    return arbiter.readLine(InputRole.ASK_USER, "[Agent 提问] " + question + "\n> ");
+  }
+
+  private static RunEvent textEvent(long seq, String text) {
+    return new RunEvent(
+        "e" + seq,
+        "run-1",
+        "session-1",
+        "trace-1",
+        seq,
+        RunEventType.TEXT_DELTA,
+        Instant.now(),
+        Map.of("text", text));
+  }
+
+  /** 测试用内存运行存储：只满足协调器的最小子集。 */
+  private static final class InMemoryRunStore implements RunStore {
+
+    private final Map<String, RunRecord> records = new ConcurrentHashMap<>();
+
+    @Override
+    public void insert(RunRecord record) {
+      records.put(record.runId(), record);
+    }
+
+    @Override
+    public Optional<RunRecord> findById(String runId) {
+      return Optional.ofNullable(records.get(runId));
+    }
+
+    @Override
+    public boolean markRunning(String runId, Instant startedAt) {
+      RunRecord record = records.get(runId);
+      if (record == null || record.status() != RunStatus.ACCEPTED) {
+        return false;
+      }
+      records.put(
+          runId,
+          copy(
+              record,
+              RunStatus.RUNNING,
+              record.terminalReason(),
+              record.errorMessage(),
+              record.partialOutputIncomplete(),
+              record.lastSeq(),
+              record.finishedAt(),
+              startedAt));
+      return true;
+    }
+
+    @Override
+    public boolean transitionToTerminal(
+        String runId,
+        RunStatus terminalStatus,
+        String terminalReason,
+        String errorMessage,
+        boolean partialOutputIncomplete,
+        long lastSeq,
+        Instant finishedAt) {
+      RunRecord record = records.get(runId);
+      if (record == null || record.status().isTerminal()) {
+        return false;
+      }
+      records.put(
+          runId,
+          copy(
+              record,
+              terminalStatus,
+              terminalReason,
+              errorMessage,
+              partialOutputIncomplete,
+              Math.max(lastSeq, record.lastSeq()),
+              finishedAt,
+              finishedAt));
+      return true;
+    }
+
+    @Override
+    public void noteProgress(String runId, long lastSeq, boolean partialOutputIncomplete) {
+      RunRecord record = records.get(runId);
+      if (record == null || record.status().isTerminal()) {
+        return;
+      }
+      records.put(
+          runId,
+          copy(
+              record,
+              record.status(),
+              record.terminalReason(),
+              record.errorMessage(),
+              partialOutputIncomplete,
+              Math.max(lastSeq, record.lastSeq()),
+              record.finishedAt(),
+              record.updatedAt()));
+    }
+
+    @Override
+    public int reconcileOrphanedRuns(Instant now, String terminalReason, String errorMessage) {
+      return 0;
+    }
+
+    String lastRunId() {
+      return records.keySet().stream().reduce((first, second) -> second).orElseThrow();
+    }
+
+    private static RunRecord copy(
+        RunRecord source,
+        RunStatus status,
+        String terminalReason,
+        String errorMessage,
+        boolean partial,
+        long lastSeq,
+        Instant finishedAt,
+        Instant updatedAt) {
+      return new RunRecord(
+          source.runId(),
+          source.sessionId(),
+          source.parentRunId(),
+          source.profileName(),
+          source.entryPoint(),
+          source.mode(),
+          source.ownerPrincipalId(),
+          source.traceId(),
+          status,
+          terminalReason,
+          errorMessage,
+          partial,
+          lastSeq,
+          source.acceptedAt(),
+          source.startedAt(),
+          source.deadlineAt(),
+          finishedAt,
+          updatedAt);
+    }
+  }
+}
