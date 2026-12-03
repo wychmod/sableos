@@ -1,0 +1,301 @@
+package com.sableos.storage.prompt;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.prompt.ToolResultRef;
+import com.sableos.core.prompt.ToolResultRefContent;
+import com.sableos.core.prompt.ToolResultRefIds;
+import com.sableos.core.prompt.ToolResultRefStatus;
+import com.sableos.core.prompt.ToolResultRefStore;
+import com.sableos.core.session.SessionMessage;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * {@link ToolResultRefStore} 的 JPA 实现（019 Phase 1）。
+ *
+ * <p><b>原文不篡改</b>：本类只登记引用行与派生缓存，绝不写 {@code sessions.messages_json} 或 {@code
+ * tool_invocations.result_json}。回查顺序为派生缓存 → 原始会话历史（{@code message_index} 定位）→ 工具审计记录；派生缓存失效但原文可查时返回
+ * {@link ToolResultRefStatus#FALLBACK_RAW_RECORD}，两者都不可查时返回 {@link ToolResultRefStatus#EXPIRED} /
+ * {@link ToolResultRefStatus#UNAVAILABLE} 与可读原因。
+ *
+ * <p><b>跨会话隔离</b>：所有查询都带 {@code session_id} 条件；{@link #getOrCreate} 的幂等键是唯一约束 {@code (session_id,
+ * message_index)}，同一条工具结果在多轮 ReAct 中复用同一 {@code refId}。
+ */
+public class JpaToolResultRefStore implements ToolResultRefStore {
+
+  /** 未指定单次读取上限时的默认值（与端点 / 工具默认一致）。 */
+  public static final int DEFAULT_MAX_CHARS = 20_000;
+
+  private static final String STATUS_AVAILABLE = "AVAILABLE";
+  private static final String STATUS_CACHE_EXPIRED = "CACHE_EXPIRED";
+  private static final String STATUS_EXPIRED = "EXPIRED";
+  private static final String STATUS_UNAVAILABLE = "UNAVAILABLE";
+
+  private static final String REASON_CACHE_EXPIRED = "工具结果引用缓存已过期且原始记录已按保留策略清理";
+  private static final String REASON_UNAVAILABLE = "原始工具返回记录不可访问或已不存在";
+
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+
+  private final ToolResultRefRepository repository;
+  private final SessionHistoryReader historyReader;
+
+  /**
+   * @param repository 引用表仓储
+   * @param historyReader 原始会话历史读取（由 {@code JpaSessionManager} 或轻量实现提供）
+   */
+  public JpaToolResultRefStore(
+      ToolResultRefRepository repository, SessionHistoryReader historyReader) {
+    this.repository = repository;
+    this.historyReader = historyReader;
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public ToolResultRef getOrCreate(CreateToolResultRefCommand command) {
+    requireSession(command.sessionId());
+    Optional<ToolResultRefEntity> existing =
+        repository.findBySessionIdAndMessageIndex(command.sessionId(), command.messageIndex());
+    if (existing.isPresent()) {
+      return toRef(existing.get());
+    }
+    ToolResultRefEntity entity = new ToolResultRefEntity();
+    // 必须复用调用方写进 snippetText 的同一个 refId，否则片段里的引用 ID 与行内引用不一致。
+    entity.setRefId(
+        command.refId() == null || command.refId().isBlank()
+            ? ToolResultRefIds.newRefId()
+            : command.refId());
+    entity.setSessionId(command.sessionId());
+    entity.setRunId(command.runId());
+    entity.setToolInvocationId(command.toolInvocationId());
+    entity.setToolCallId(command.toolCallId());
+    entity.setMessageIndex(command.messageIndex());
+    entity.setToolName(command.toolName() == null ? "" : command.toolName());
+    String original = command.originalContent() == null ? "" : command.originalContent();
+    entity.setOriginalChars(original.length());
+    entity.setOriginalTokensEst(Math.max(0, command.originalTokensEst()));
+    entity.setSnippetText(command.snippetText() == null ? "" : command.snippetText());
+    entity.setContentSha256(sha256(original));
+    entity.setStorageKind("INLINE_CACHE");
+    entity.setCachedContent(original);
+    entity.setStatus(STATUS_AVAILABLE);
+    entity.setCreatedAt(Instant.now());
+    entity.setExpiresAt(command.expiresAt());
+    entity.insertAsNew();
+    try {
+      repository.saveAndFlush(entity);
+      return toRef(entity);
+    } catch (RuntimeException conflict) {
+      // 并发登记同一条结果：唯一约束挡住第二次插入，回查已存在的行复用同一 refId。
+      return repository
+          .findBySessionIdAndMessageIndex(command.sessionId(), command.messageIndex())
+          .map(JpaToolResultRefStore::toRef)
+          .orElseThrow(() -> conflict);
+    }
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<ToolResultRef> listBySession(String sessionId) {
+    requireSession(sessionId);
+    return repository.findBySessionIdOrderByCreatedAtDesc(sessionId).stream()
+        .map(JpaToolResultRefStore::toRef)
+        .toList();
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<ToolResultRef> find(String sessionId, String refId) {
+    if (sessionId == null || sessionId.isBlank() || refId == null || refId.isBlank()) {
+      return Optional.empty();
+    }
+    return repository.findBySessionIdAndRefId(sessionId, refId).map(JpaToolResultRefStore::toRef);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<ToolResultRefContent> readContent(
+      String sessionId, String refId, int offsetChars, int maxChars) {
+    if (sessionId == null || sessionId.isBlank() || refId == null || refId.isBlank()) {
+      return Optional.empty();
+    }
+    Optional<ToolResultRefEntity> found = repository.findBySessionIdAndRefId(sessionId, refId);
+    if (found.isEmpty()) {
+      // 引用不存在或属于其他会话：两者同样返回空，绝不泄露跨会话存在性。
+      return Optional.empty();
+    }
+    ToolResultRefEntity entity = found.get();
+    ToolResultRef metadata = toRef(entity);
+    String original = resolveOriginal(entity);
+    if (original != null) {
+      ToolResultRefStatus status =
+          STATUS_CACHE_EXPIRED.equals(entity.getStatus())
+              ? ToolResultRefStatus.FALLBACK_RAW_RECORD
+              : ToolResultRefStatus.AVAILABLE;
+      return Optional.of(page(metadata, status, original, offsetChars, maxChars, null));
+    }
+    ToolResultRefStatus status =
+        expired(entity) ? ToolResultRefStatus.EXPIRED : ToolResultRefStatus.UNAVAILABLE;
+    String reason =
+        status == ToolResultRefStatus.EXPIRED ? REASON_CACHE_EXPIRED : REASON_UNAVAILABLE;
+    return Optional.of(
+        new ToolResultRefContent(
+            metadata,
+            status,
+            null,
+            Math.max(0, offsetChars),
+            0,
+            entity.getOriginalChars(),
+            false,
+            reason));
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public int markCacheExpiredByArtifactId(String artifactId) {
+    if (artifactId == null || artifactId.isBlank()) {
+      return 0;
+    }
+    return repository.markCacheExpiredByArtifactId(artifactId);
+  }
+
+  /** 派生缓存（且未过期）优先；否则回退原始会话历史；都不可得返回 null。 */
+  private String resolveOriginal(ToolResultRefEntity entity) {
+    if (STATUS_AVAILABLE.equals(entity.getStatus())
+        && entity.getCachedContent() != null
+        && !expired(entity)) {
+      return entity.getCachedContent();
+    }
+    return historyReader
+        .readMessageContent(entity.getSessionId(), entity.getMessageIndex())
+        .filter(content -> !content.isEmpty())
+        .orElse(null);
+  }
+
+  /**
+   * 派生缓存是否已过保留期。
+   *
+   * <p>到期 + 缓存副本已被清理（{@code cached_content} 为空）才构成「过期」——只到期但副本仍在的引用按可用处理
+   * （FR-003：派生缓存失效不应连累已经拿到手的副本）；从未设置 {@code expires_at} 表示不设缓存过期。
+   */
+  private static boolean expired(ToolResultRefEntity entity) {
+    return entity.getExpiresAt() != null
+        && entity.getExpiresAt().isBefore(Instant.now())
+        && entity.getCachedContent() == null;
+  }
+
+  private static ToolResultRefContent page(
+      ToolResultRef metadata,
+      ToolResultRefStatus status,
+      String original,
+      int offsetChars,
+      int maxChars,
+      String reason) {
+    int total = original.length();
+    int offset = Math.max(0, Math.min(offsetChars, total));
+    int limit = maxChars <= 0 ? DEFAULT_MAX_CHARS : maxChars;
+    int end = Math.min(total, offset + limit);
+    String piece = original.substring(offset, end);
+    return new ToolResultRefContent(
+        metadata, status, piece, offset, piece.length(), total, end < total, reason);
+  }
+
+  private static void requireSession(String sessionId) {
+    if (sessionId == null || sessionId.isBlank()) {
+      throw new IllegalArgumentException("sessionId 不能为空");
+    }
+  }
+
+  private static ToolResultRef toRef(ToolResultRefEntity entity) {
+    return new ToolResultRef(
+        entity.getRefId(),
+        entity.getSessionId(),
+        entity.getRunId(),
+        entity.getToolInvocationId(),
+        entity.getToolCallId(),
+        entity.getMessageIndex(),
+        entity.getToolName(),
+        entity.getOriginalChars(),
+        entity.getOriginalTokensEst(),
+        entity.getSnippetText(),
+        entity.getContentSha256(),
+        entity.getStorageKind(),
+        entity.getArtifactId(),
+        parseStatus(entity.getStatus()),
+        entity.getCreatedAt(),
+        entity.getExpiresAt());
+  }
+
+  private static ToolResultRefStatus parseStatus(String value) {
+    if (STATUS_CACHE_EXPIRED.equals(value)) {
+      return ToolResultRefStatus.FALLBACK_RAW_RECORD;
+    }
+    if (STATUS_EXPIRED.equals(value)) {
+      return ToolResultRefStatus.EXPIRED;
+    }
+    if (STATUS_UNAVAILABLE.equals(value)) {
+      return ToolResultRefStatus.UNAVAILABLE;
+    }
+    return ToolResultRefStatus.AVAILABLE;
+  }
+
+  private static String sha256(String content) {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      byte[] hash = digest.digest(content.getBytes(StandardCharsets.UTF_8));
+      StringBuilder hex = new StringBuilder(hash.length * 2);
+      for (byte value : hash) {
+        hex.append(Character.forDigit((value >> 4) & 0xF, 16));
+        hex.append(Character.forDigit(value & 0xF, 16));
+      }
+      return hex.toString();
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 不可用", e);
+    }
+  }
+
+  /**
+   * 原始会话历史的读取口（依赖倒置）：回查原文时按 {@code (sessionId, messageIndex)} 定位该条工具结果。
+   *
+   * <p>默认实现由 {@code JpaSessionManager} 提供；轻量装配（单测、无会话存储）可传空实现，此时引用只能读派生缓存。
+   */
+  @FunctionalInterface
+  public interface SessionHistoryReader {
+
+    /**
+     * 读取指定会话历史下标处的消息正文。
+     *
+     * @param sessionId 会话标识
+     * @param messageIndex 0-based 历史下标
+     * @return 消息正文；会话不存在、下标越界或该条不是 TOOL 消息时返回空
+     */
+    Optional<String> readMessageContent(String sessionId, int messageIndex);
+  }
+
+  /** 回退读取会话历史里的原始工具结果文本（供 {@code JpaSessionManager} 装配时复用）。 */
+  public static Optional<String> readToolMessageFromJson(String messagesJson, int messageIndex) {
+    if (messagesJson == null || messagesJson.isBlank() || messageIndex < 0) {
+      return Optional.empty();
+    }
+    try {
+      List<SessionMessage> messages =
+          MAPPER.readValue(messagesJson, new TypeReference<List<SessionMessage>>() {});
+      if (messageIndex >= messages.size()) {
+        return Optional.empty();
+      }
+      SessionMessage message = messages.get(messageIndex);
+      if (message.role() != com.sableos.core.session.MessageRole.TOOL) {
+        return Optional.empty();
+      }
+      return Optional.ofNullable(message.content());
+    } catch (JsonProcessingException e) {
+      return Optional.empty();
+    }
+  }
+}

@@ -389,6 +389,10 @@ public final class RunCoordinator implements AutoCloseable {
   private static String reasonOf(Throwable error) {
     Throwable current = error;
     while (current != null) {
+      if (current instanceof com.sableos.core.prompt.BudgetExceededException) {
+        // 019：必需输入超限属于可读失败，零次模型调用；终态原因固定为 CONTEXT_BUDGET_EXCEEDED。
+        return com.sableos.core.prompt.BudgetExceededException.ERROR_CODE;
+      }
       if (current instanceof ProviderFailureException) {
         return "PROVIDER_ERROR";
       }

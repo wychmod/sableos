@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sableos.core.prompt.BudgetBreakdown;
 import com.sableos.core.provider.ProviderFailureException;
 import com.sableos.core.sandbox.WhitelistDuplicateException;
 import com.sableos.core.sandbox.WhitelistEntryNotFoundException;
@@ -122,6 +123,17 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  @DisplayName("上下文预算不足_映射400且点名可调整来源")
+  void budgetExceededMaps400WithSources() throws Exception {
+    mvc.perform(get("/throw/budget"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value(400))
+        .andExpect(jsonPath("$.message", containsString("上下文预算不足")))
+        .andExpect(jsonPath("$.message", containsString("可调整来源")))
+        .andExpect(jsonPath("$.message", containsString("currentTask")));
+  }
+
+  @Test
   @DisplayName("未捕获异常_映射500且不泄露内部细节")
   void unhandledMaps500WithoutLeakingDetails() throws Exception {
     mvc.perform(get("/throw/boom"))
@@ -219,6 +231,35 @@ class GlobalExceptionHandlerTest {
     @GetMapping("/throw/whitelist-duplicate")
     void whitelistDuplicate() {
       throw new WhitelistDuplicateException(WhitelistType.HTTP_DOMAIN, "api.example.com");
+    }
+
+    @GetMapping("/throw/budget")
+    void budget() {
+      BudgetBreakdown breakdown =
+          new BudgetBreakdown(
+              "mock",
+              "small",
+              false,
+              false,
+              1024,
+              256,
+              768,
+              340,
+              150,
+              70,
+              620,
+              24,
+              0,
+              0,
+              1204,
+              0,
+              0,
+              true,
+              436,
+              java.util.List.of(
+                  "currentTask", "systemPrompt", "coreMemory", "toolSchemas", "reservedOutput"));
+      throw new com.sableos.core.prompt.BudgetExceededException(
+          breakdown, breakdown.adjustableSources(), breakdown.describeOverflow());
     }
 
     @GetMapping("/throw/no-route")

@@ -49,6 +49,14 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.FORBIDDEN, "Access denied");
   }
 
+  /** 400 — 上下文预算不足（019）：必需输入 + 预留输出超过模型窗口，message 点名超限来源。 */
+  @ExceptionHandler(com.sableos.core.prompt.BudgetExceededException.class)
+  public ResponseEntity<ApiResponse<Void>> handleBudgetExceeded(
+      com.sableos.core.prompt.BudgetExceededException ex) {
+    LOG.warn("Context budget exceeded: {}", sanitize(ex.getMessage()));
+    return badRequest(ex.getMessage());
+  }
+
   /** 400 — 业务层可归因于请求的参数错误（缺参、格式非法、超长、provider 未注册等）。 */
   @ExceptionHandler(IllegalArgumentException.class)
   public ResponseEntity<ApiResponse<Void>> handleBadRequest(IllegalArgumentException ex) {

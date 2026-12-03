@@ -1,11 +1,13 @@
 package com.sableos.core.react;
 
 import com.sableos.core.profile.Profile;
+import com.sableos.core.prompt.BudgetExceededException;
+import com.sableos.core.prompt.PromptBuildResult;
 import com.sableos.core.prompt.PromptBuilder;
-import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ProviderResponse;
 import com.sableos.core.provider.ProviderService;
 import com.sableos.core.provider.ToolCallRequest;
+import com.sableos.core.provider.Usage;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunEventType;
 import com.sableos.core.session.Session;
@@ -20,8 +22,12 @@ import org.slf4j.LoggerFactory;
  * 自实现的 ReAct 循环引擎（宪法原则 II）：反复「组装上下文 → 调 Provider → 判断有无工具调用」，有则逐个执行并回填，无则以该轮
  * 输出收尾；转满最大轮数强制收尾并返回固定终止文案。
  *
- * <p>迭代上限取 {@code profile.settings().maxIterations()}（默认 10）；工具调用的执行权唯一在 {@link ToolExecutor}；本循环不做
- * 上下文压缩（仅靠 {@code PromptBuilder} 的「最近 N 条」截断）、不做并行工具调用、不做流式输出。
+ * <p>迭代上限取 {@code profile.settings().maxIterations()}（默认 10）；工具调用的执行权唯一在 {@link
+ * ToolExecutor}；上下文组装走 {@link PromptBuilder#buildWithBudget(Session,
+ * Profile)}（019），由预算层负责大结果收缩与历史裁剪，本循环不做任何文本压缩。
+ *
+ * <p><b>预算不足</b>：{@link BudgetExceededException} 绝不在此吞掉——向上抛给 {@code AgentService} 与 018 {@code
+ * RunCoordinator}，由后者落唯一 {@code FAILED} 终态并把可调整来源原样透出（FR-004）。抛出前本循环未调用过 Provider。
  *
  * <p>循环本身不开链路作用域、无 {@code synchronized}（阻塞调用不得进锁，AGENTS.md §5.2）；traceId 由 {@code AgentService}
  * 或更外层入口统一开。
@@ -51,6 +57,7 @@ public final class ReActLoop {
    * @param userMessage 本条用户消息（进入循环前先 append 进会话）
    * @param profile 本次处理的 Agent 运行配置（提供迭代上限）
    * @return 最终答复文本，或转满上限的固定终止文案
+   * @throws BudgetExceededException 必需输入加预留输出超过模型窗口（Provider 调用数为 0）
    */
   public String run(Session session, String userMessage, Profile profile) {
     session.appendUserMessage(userMessage);
@@ -58,14 +65,15 @@ public final class ReActLoop {
     for (int i = 0; i < maxIterations; i++) {
       checkpoint();
       int turn = i + 1;
-      ProviderRequest request = promptBuilder.build(session, profile);
+      PromptBuildResult built = promptBuilder.buildWithBudget(session, profile);
       ProviderResponse response =
           providerService.chatStream(
               session.id(),
               profile,
-              request,
+              built.request(),
               (text, streaming) -> emitText(turn, text, streaming),
               token());
+      recordUsage(profile, built, response);
       session.appendAssistantMessage(response);
       if (response.toolCalls().isEmpty()) {
         LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), turn);
@@ -91,6 +99,20 @@ public final class ReActLoop {
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
     return MAX_ITERATIONS_REPLY;
+  }
+
+  /**
+   * 把上游真实 {@code promptTokens} 回传给估算器做在线校准。
+   *
+   * <p>{@code usage} 或 {@code promptTokens} 缺失时跳过——保持保守系数不变，绝不拿 0 或 null 污染校准（Edge Cases）。
+   */
+  private void recordUsage(Profile profile, PromptBuildResult built, ProviderResponse response) {
+    Usage usage = response == null ? null : response.usage();
+    if (usage == null || usage.promptTokens() == null || usage.promptTokens() <= 0) {
+      return;
+    }
+    promptBuilder.recordActualUsage(
+        profile, built.rawHeuristicPromptTokens(), usage.promptTokens());
   }
 
   /** CRLF 净化：Agent 名来自受信工作区文件，但仍按 AGENTS §5.3 的形态处理（Shape 固定，findsecbugs 只认 replaceAll 字面量）。 */

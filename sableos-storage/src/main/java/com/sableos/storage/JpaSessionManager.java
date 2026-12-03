@@ -10,6 +10,7 @@ import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.session.SessionMessage;
+import com.sableos.storage.prompt.JpaToolResultRefStore;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -32,7 +33,8 @@ import org.springframework.orm.jpa.JpaSystemException;
  * <p>领域 {@link Session} ↔ {@link SessionEntity} 的映射收口在 {@link #restore} 与 {@link #save}（research
  * D-03/D-04）。
  */
-public class JpaSessionManager implements SessionManager {
+public class JpaSessionManager
+    implements SessionManager, JpaToolResultRefStore.SessionHistoryReader {
 
   private static final String STATUS_ARCHIVED = "archived";
 
@@ -230,6 +232,24 @@ public class JpaSessionManager implements SessionManager {
   @Override
   public Optional<Session> get(String sessionId) {
     return repository.findById(sessionId).map(this::restore);
+  }
+
+  /**
+   * 019：工具结果引用回查原文时，按 {@code (sessionId, messageIndex)} 读取原始会话历史里的那条 TOOL 消息。
+   *
+   * <p>只读、不修改任何行；会话不存在或下标越界返回空，由引用层转成可识别的不可用状态。
+   */
+  @Override
+  public Optional<String> readMessageContent(String sessionId, int messageIndex) {
+    if (sessionId == null || sessionId.isBlank()) {
+      return Optional.empty();
+    }
+    return repository
+        .findById(sessionId)
+        .flatMap(
+            entity ->
+                com.sableos.storage.prompt.JpaToolResultRefStore.readToolMessageFromJson(
+                    entity.getMessagesJson(), messageIndex));
   }
 
   @Override

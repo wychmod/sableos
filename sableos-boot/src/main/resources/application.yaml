@@ -147,6 +147,56 @@ sableos:
     default-timeout: 60s
     subscriber-queue-capacity: 256
 
+  # --- 上下文预算与大结果引用（019）---
+  # 以模型窗口为上限分配输入预算：必需段（系统指令 / 核心记忆 / 工具定义 / 当前任务）永不截断；
+  # 超限时零次模型调用直接失败（Web 400 / 018 运行 FAILED + errorCode=CONTEXT_BUDGET_EXCEEDED）。
+  # 超单结果预算的工具结果在模型上下文中替换为受控片段 + ref_id，原文仍完整保存在 sessions / tool_invocations。
+  context:
+    # 未知或未声明容量模型的保守默认窗口（tokens）
+    default-window-tokens: 8192
+    # 默认预留输出 tokens（受 max-output-reserve-ratio 上限约束）
+    reserve-output-tokens: 1024
+    # 预留输出占模型窗口的最大比例（防止小测试窗口被默认 reserve 吃满）
+    max-output-reserve-ratio: 0.25
+    # 已知模型估算安全余量倍率（>= 1.0）
+    safety-margin-ratio: 1.10
+    # 未知模型额外保守倍率（>= 1.0）
+    unknown-model-safety-multiplier: 1.20
+
+    tool-result:
+      # 单条工具结果直接内联的估算 token 上限
+      max-inline-tokens: 1024
+      # 单条工具结果占可编排预算 F 的最大比例
+      max-flexible-share: 0.40
+      # 超预算片段的首部 / 尾部保留字符数
+      snippet-head-chars: 400
+      snippet-tail-chars: 200
+      # 派生缓存保留时长（对接 034 TemporaryArtifactRegistry）
+      cache-ttl: 24h
+
+    summary:
+      # 会话摘要：仅用于单会话上下文编排，绝不写入长期记忆（FR-006）
+      enabled: true
+      # 未覆盖较早历史达到可编排预算该比例时触发摘要
+      trigger-ratio: 0.70
+      # 触发摘要的最小未覆盖历史单元数
+      min-units-to-summarize: 4
+      # 摘要后原样保留的最近历史单元数
+      keep-recent-units: 2
+      # 单次摘要目标最大 tokens
+      max-summary-tokens: 512
+      # 可选：显式指定摘要专用 provider / model；留空时复用当前 Agent 的 Profile.provider
+      provider: ""
+      model: ""
+
+    # 可选：按模型名显式覆盖上下文窗口（优先级高于默认）
+    models: {}
+    # 示例：
+    #   deepseek-chat:
+    #     context-window-tokens: 65536
+    #     reserve-output-tokens: 4096
+    #     safety-margin-ratio: 1.10
+
   # --- 可信身份（018）---
   # enforced：新入口和新建会话都要凭证。unauthenticated-local 只放行未受保护的旧入口。
   security:
