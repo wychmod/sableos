@@ -8,6 +8,10 @@ import com.sableos.core.session.Session;
  *
  * <p>{@code unauthenticatedLocal=true} 时，未受保护会话沿用无认证本地工作区。受保护会话在任何模式下都要核验。新运行入口仍应先调用 {@link
  * #requireAuthenticated}，本地模式也不放行匿名调用新端点。
+ *
+ * <p><b>固定控制台会话是共享资源</b>：{@code admin:console:<agent>}（第 30 节「同三元组恒为同一条」）由 {@link
+ * SessionOwners#CONSOLE} 作为哨兵属主，任一已认证主体都可读、可发起运行；它不归属某个真实操作员，否则第二个登录用户就会被 403 挡在 Agent
+ * 详情页之外。运行级隔离不因此放宽：{@code runs.owner_principal_id} 仍是真实发起人，B 不能查询或取消 A 发起的运行。
  */
 public final class DefaultAccessAuthorizer implements AccessAuthorizer {
 
@@ -85,6 +89,10 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
       return false;
     }
     if (principal.isAdmin()) {
+      return true;
+    }
+    // 固定控制台会话是认证共享资源：所有已认证主体都可访问，不按发起人私有化。
+    if (SessionOwners.isConsole(ownerId)) {
       return true;
     }
     if (ownerId != null && ownerId.equals(principal.id())) {

@@ -109,11 +109,8 @@ public class RunApiController {
     }
     String content =
         ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
-    Session session =
-        sessionManager.getOrCreate(ApiConstraints.ADMIN_CHANNEL, ApiConstraints.ADMIN_USER, name);
-    if (principal.isAuthenticated()) {
-      session = sessionManager.bindOwnerIfAbsent(session.id(), principal.id()).orElse(session);
-    }
+    // 固定控制台会话是认证共享资源：属主写共享哨兵，任一已认证主体可用（运行级仍按真实发起人隔离）。
+    Session session = AdminConsoleSession.open(sessionManager, name, true);
     authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
     return start(session, content, "web_admin_stream", principal, response);
   }

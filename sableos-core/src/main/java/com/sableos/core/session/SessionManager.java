@@ -130,6 +130,31 @@ public interface SessionManager extends SessionStore {
   }
 
   /**
+   * 把固定控制台会话的属主归一为共享哨兵。
+   *
+   * <p>与 {@link #bindOwnerIfAbsent} 的区别：<strong>已有属主也会覆盖</strong>。018 早期版本把 {@code
+   * admin:console:<agent>} 绑给了第一个登录用户，升级后若沿用「只填空值」的规则，该用户仍会独占固定会话、其余用户继续 403。本方法只应作用于固定控制台会话（{@code
+   * admin:console:*}）。
+   *
+   * @param sessionId 会话标识
+   * @param sharedOwnerId 共享哨兵属主（{@code console}）
+   * @return 归一后的会话；会话不存在返回 empty
+   */
+  default Optional<Session> ensureSharedOwner(String sessionId, String sharedOwnerId) {
+    if (sharedOwnerId == null || sharedOwnerId.isBlank()) {
+      throw new IllegalArgumentException("共享属主不能为空");
+    }
+    return get(sessionId)
+        .map(
+            session -> {
+              if (!sharedOwnerId.equals(session.ownerPrincipalId())) {
+                session.bindOwnership(sharedOwnerId, SessionVisibility.PROTECTED);
+              }
+              return session;
+            });
+  }
+
+  /**
    * 按会话标识取回。
    *
    * @param sessionId 会话标识

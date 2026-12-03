@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.cli.SableOsRuntime;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -186,6 +187,120 @@ class RunEventsIT {
     audit2
         .path("toolInvocations")
         .forEach(tool -> assertThat(tool.path("runId").asText()).isEqualTo(run2));
+  }
+
+  @Test
+  void preHandshakeErrorsKeepFiveFieldEnvelopeUnderSseAccept() throws Exception {
+    // 回归：SSE 端点的正常客户端只声明 Accept: text/event-stream。异常处理器若让 MVC 自行协商 Content-Type，
+    // 会因找不到可产出的 text/event-stream 抛 HttpMediaTypeNotAcceptableException，最终变成 500 空体。
+    String sessionId = createSession("user-a", "token-a-demo");
+
+    assertFiveFieldError(
+        "/api/v1/sessions/" + sessionId + "/runs/stream",
+        Map.of("content", "x".repeat(32_769)),
+        sseHeaders("token-a-demo"),
+        400);
+
+    assertFiveFieldError(
+        "/api/v1/sessions/web:user-a:missing/runs/stream",
+        Map.of("content", "hi"),
+        sseHeaders("token-a-demo"),
+        404);
+
+    assertFiveFieldError(
+        "/api/v1/agents/missing-agent/session/runs/stream",
+        Map.of("content", "hi"),
+        sseHeaders("token-a-demo"),
+        404);
+
+    assertFiveFieldError(
+        "/api/v1/sessions/" + sessionId + "/runs/stream",
+        Map.of("content", "hi"),
+        sseHeaders(null),
+        401);
+
+    assertFiveFieldError(
+        "/api/v1/sessions/" + sessionId + "/runs/stream",
+        Map.of("content", "hi"),
+        sseHeaders("token-b-demo"),
+        403);
+
+    ResponseEntity<String> runEvents =
+        rest.exchange(
+            "/api/v1/runs/run_missing/events",
+            HttpMethod.GET,
+            new HttpEntity<>(sseHeaders(null)),
+            String.class);
+    assertThat(runEvents.getStatusCode().value()).isEqualTo(401);
+    assertThat(MAPPER.readTree(runEvents.getBody()).path("code").asInt()).isEqualTo(401);
+  }
+
+  @Test
+  void fixedConsoleSessionIsSharedAcrossAuthenticatedPrincipals() throws Exception {
+    // 回归：固定控制台会话 admin:console:<agent> 不得被第一个登录用户私有化，否则第二个用户永远 403。
+    assertThat(
+            get("/api/v1/agents/mock-agent/session", "token-a-demo")
+                .path("data")
+                .path("id")
+                .asText())
+        .isEqualTo("admin:console:mock-agent");
+
+    JsonNode forUserB = get("/api/v1/agents/mock-agent/session", "token-b-demo");
+    assertThat(forUserB.path("data").path("id").asText()).isEqualTo("admin:console:mock-agent");
+
+    ResponseEntity<String> streamedByB =
+        rest.exchange(
+            "/api/v1/agents/mock-agent/session/runs/stream",
+            HttpMethod.POST,
+            new HttpEntity<>(Map.of("content", "记住：共享"), sseHeaders("token-b-demo")),
+            String.class);
+    assertThat(streamedByB.getStatusCode().value()).isEqualTo(200);
+    String runId = streamedByB.getHeaders().getFirst("X-Run-Id");
+    assertThat(runId).startsWith("run_");
+
+    // 运行级隔离不因共享会话放宽：A 不能取消 B 发起的运行。
+    ResponseEntity<String> cancelByA =
+        rest.exchange(
+            "/api/v1/runs/" + runId + "/cancel",
+            HttpMethod.POST,
+            new HttpEntity<>(headers("token-a-demo")),
+            String.class);
+    assertThat(cancelByA.getStatusCode().value()).isEqualTo(403);
+  }
+
+  private void assertFiveFieldError(
+      String path, Object body, HttpHeaders headers, int expectedStatus) throws Exception {
+    ResponseEntity<String> response =
+        rest.exchange(
+            path,
+            HttpMethod.POST,
+            new HttpEntity<>(body, withJsonContentType(headers)),
+            String.class);
+    assertThat(response.getStatusCode().value()).isEqualTo(expectedStatus);
+    assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+    JsonNode error = MAPPER.readTree(response.getBody());
+    assertThat(error.path("code").asInt()).isEqualTo(expectedStatus);
+    assertThat(error.has("message")).isTrue();
+    assertThat(error.has("data")).isTrue();
+    assertThat(error.has("timestamp")).isTrue();
+    assertThat(error.has("traceId")).isTrue();
+  }
+
+  private static HttpHeaders withJsonContentType(HttpHeaders source) {
+    HttpHeaders copy = new HttpHeaders();
+    copy.putAll(source);
+    copy.setContentType(MediaType.APPLICATION_JSON);
+    return copy;
+  }
+
+  private static HttpHeaders sseHeaders(String token) {
+    HttpHeaders headers = new HttpHeaders();
+    headers.setContentType(MediaType.APPLICATION_JSON);
+    headers.setAccept(List.of(MediaType.TEXT_EVENT_STREAM));
+    if (token != null) {
+      headers.setBearerAuth(token);
+    }
+    return headers;
   }
 
   private ResponseEntity<String> stream(String sessionId, String content, String token) {

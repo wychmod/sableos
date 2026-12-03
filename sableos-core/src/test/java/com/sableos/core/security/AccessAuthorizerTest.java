@@ -41,6 +41,33 @@ class AccessAuthorizerTest {
         .isInstanceOf(ForbiddenException.class);
   }
 
+  @Test
+  void sharedConsoleSessionIsReadableByEveryAuthenticatedPrincipal() {
+    Session console = new Session("admin:console:agent", "agent", "admin", "console");
+    console.bindOwnership(SessionOwners.CONSOLE, SessionVisibility.PROTECTED);
+    Principal userB =
+        new Principal("user-b", PrincipalType.USER, java.util.Set.of(), java.util.Set.of());
+
+    assertThat(authorizer.canViewSession(userB, console)).isTrue();
+    authorizer.requireSessionAccess(userB, console, SessionAction.READ);
+    authorizer.requireSessionAccess(userB, console, SessionAction.RUN);
+    assertThatThrownBy(
+            () -> authorizer.requireSessionAccess(Principal.ANONYMOUS, console, SessionAction.READ))
+        .isInstanceOf(UnauthenticatedException.class);
+  }
+
+  @Test
+  void consoleOwnershipDoesNotLeakIntoRunLevelIsolation() {
+    Principal userB =
+        new Principal("user-b", PrincipalType.USER, java.util.Set.of(), java.util.Set.of());
+    RunRecord runStartedByA = run("user-a");
+
+    assertThatThrownBy(() -> authorizer.requireRunAccess(userB, runStartedByA, RunAction.CANCEL))
+        .isInstanceOf(ForbiddenException.class);
+    assertThatThrownBy(() -> authorizer.requireRunAccess(userB, runStartedByA, RunAction.READ))
+        .isInstanceOf(ForbiddenException.class);
+  }
+
   private static Session owned(String owner) {
     Session session = new Session("web:" + owner + ":agent", "agent", "web", owner);
     session.bindOwnership(owner, SessionVisibility.PROTECTED);

@@ -114,6 +114,31 @@ class AgentServiceRunTest {
     verify(harness.sessions, times(0)).save(any());
   }
 
+  @Test
+  void unregisteredAgentFailsImmediatelyInsteadOfWaitingForTheDeadline() {
+    Harness harness = harness();
+    harness.registry.remove(PROFILE);
+    Session session = session();
+    String runId =
+        harness.coordinator.accept(
+            new RunCoordinator.Request(
+                session.id(), PROFILE, "web_stream", RunMode.NORMAL, "u-1", "trace", null, null));
+    harness.coordinator.publishAccepted(runId);
+
+    try (RunContext.Scope ignored = RunContext.open(harness.coordinator.context(runId))) {
+      assertThatThrownBy(() -> harness.service.process(session, "已注销的 Agent"))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("未注册的 Agent");
+    }
+
+    // 关键：不能停在 ACCEPTED/RUNNING 等 60 秒看门狗，必须立刻收成 FAILED 并保留可读原因。
+    RunRecord record = harness.store.only();
+    assertThat(record.status()).isEqualTo(RunStatus.FAILED);
+    assertThat(record.terminalReason()).isEqualTo("INTERNAL_ERROR");
+    assertThat(record.errorMessage()).contains("未注册的 Agent");
+    verify(harness.sessions, times(0)).save(any());
+  }
+
   private static String run(Harness harness, Session session, String message) {
     String runId =
         harness.coordinator.accept(
@@ -141,7 +166,7 @@ class AgentServiceRunTest {
     ReActLoop loop = mock(ReActLoop.class);
     SessionStore sessions = mock(SessionStore.class);
     AgentService service = new AgentService(registry, loop, sessions, coordinator);
-    return new Harness(store, clock, coordinator, loop, sessions, service);
+    return new Harness(store, clock, coordinator, registry, loop, sessions, service);
   }
 
   private static Session session() {
@@ -166,6 +191,7 @@ class AgentServiceRunTest {
       MapStore store,
       com.sableos.core.run.MutableClock clock,
       RunCoordinator coordinator,
+      ProfileRegistry registry,
       ReActLoop loop,
       SessionStore sessions,
       AgentService service) {}

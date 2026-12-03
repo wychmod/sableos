@@ -92,19 +92,41 @@ public final class AgentService {
   /**
    * 处理一条用户消息。
    *
+   * <p><b>失败兜底覆盖整段流程</b>：只有在 {@link RunContext} 存在时才登记运行。任何在进入 {@link #runLocked} 之前抛出的异常（Agent
+   * 未注册、存储刷新失败、取锁期间中断）都必须在这里收敛成失败终态，否则运行会一直停在 {@code ACCEPTED}，只能等来电看门狗在 60 秒后收成 {@code
+   * TIMED_OUT}——终态错误、延迟 60 秒，且对外表现为超时而非真实原因。
+   *
    * @param session 本次会话（{@code profileName()} 决定用哪个 Agent 的运行配置）
    * @param userMessage 本条用户消息
    * @return 最终答复文本（透传 {@link ReActLoop#run}）
    * @throws IllegalArgumentException 会话声明的 Agent 未在注册表登记（点名 profile 名）
    */
   public String process(Session session, String userMessage) {
+    boolean queued = runCoordinator != null && RunContext.current() != null;
+    String runId = queued ? RunContext.current().runId() : null;
+    try {
+      return processChecked(session, userMessage, queued);
+    } catch (RunCancelledException | RunTimedOutException stopped) {
+      // 排队阶段取消/超时：尚未进入 runLocked，由这里补一次终态迁移。
+      if (queued) {
+        runCoordinator.convergeFromToken(runId);
+      }
+      return "";
+    } catch (RuntimeException error) {
+      if (queued) {
+        runCoordinator.fail(runId, error);
+      }
+      throw error;
+    }
+  }
+
+  private String processChecked(Session session, String userMessage, boolean queued) {
     Profile profile = profileRegistry.get(session.profileName());
     if (profile == null) {
       throw new IllegalArgumentException("未注册的 Agent：" + session.profileName());
     }
 
     Lock lock = lockFor(session.id());
-    boolean queued = runCoordinator != null && RunContext.current() != null;
     if (!acquire(lock, queued)) {
       return "";
     }
@@ -131,28 +153,16 @@ public final class AgentService {
 
   private String runLocked(Session session, String userMessage, Profile profile, boolean queued) {
     String runId = queued ? RunContext.current().runId() : null;
-    try {
-      String reply = reActLoop.run(session, userMessage, profile);
-      if (queued && cancelledOrExpired()) {
-        runCoordinator.convergeFromToken(runId);
-        return reply == null ? "" : reply;
-      }
-      sessionStore.save(session);
-      if (queued) {
-        runCoordinator.complete(runId);
-      }
-      return reply;
-    } catch (RunCancelledException | RunTimedOutException stopped) {
-      if (queued) {
-        runCoordinator.convergeFromToken(runId);
-      }
-      return "";
-    } catch (RuntimeException error) {
-      if (queued) {
-        runCoordinator.fail(runId, error);
-      }
-      throw error;
+    String reply = reActLoop.run(session, userMessage, profile);
+    if (queued && cancelledOrExpired()) {
+      runCoordinator.convergeFromToken(runId);
+      return reply == null ? "" : reply;
     }
+    sessionStore.save(session);
+    if (queued) {
+      runCoordinator.complete(runId);
+    }
+    return reply;
   }
 
   private boolean acquire(Lock lock, boolean queued) {

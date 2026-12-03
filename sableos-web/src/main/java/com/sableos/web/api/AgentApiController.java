@@ -243,11 +243,8 @@ public class AgentApiController {
     if (enforced) {
       principal = authorizer.requireAuthenticated(principal);
     }
-    Session session =
-        sessionManager.getOrCreate(ApiConstraints.ADMIN_CHANNEL, ApiConstraints.ADMIN_USER, name);
-    if (principal.isAuthenticated()) {
-      session = sessionManager.bindOwnerIfAbsent(session.id(), principal.id()).orElse(session);
-    }
+    // enforced：固定会话写共享哨兵属主，任一已认证主体可用；local：保持未保护，匿名行为与 017/30 一致。
+    Session session = AdminConsoleSession.open(sessionManager, name, enforced);
     authorizer.requireSessionAccess(principal, session, action);
     return session;
   }

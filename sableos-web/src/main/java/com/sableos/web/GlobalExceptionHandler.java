@@ -13,6 +13,7 @@ import com.sableos.web.error.ResourceNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
@@ -177,8 +178,18 @@ public class GlobalExceptionHandler {
         HttpStatus.BAD_REQUEST, message == null || message.isBlank() ? "Bad request" : message);
   }
 
+  /**
+   * 错误响应固定在 {@code application/json} 上写入。
+   *
+   * <p><b>为什么必须显式声明 Content-Type</b>：{@code @ExceptionHandler} 的返回值最终由 MVC 的内容协商决定
+   * Content-Type。调用方只声明 {@code Accept: text/event-stream}（SSE 端点的正常用法）时，协商找不到可产出的 {@code
+   * text/event-stream} 媒体类型，会抛 {@code HttpMediaTypeNotAcceptableException}，最终变成 500 空体—— 握手前的
+   * 400/401/403/404 全部丢失。显式写 {@code application/json} 让错误信封与 Accept 无关。
+   */
   private static ResponseEntity<ApiResponse<Void>> error(HttpStatus status, String message) {
-    return ResponseEntity.status(status).body(ApiResponse.error(status.value(), message));
+    return ResponseEntity.status(status)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(ApiResponse.error(status.value(), message));
   }
 
   private static String readableClientMessage(Exception ex) {

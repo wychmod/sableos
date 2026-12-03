@@ -102,6 +102,20 @@ provider 模块合计 2，boot 模块合计 12。Failures 0，Errors 0，Skipped
 - 本地没有跑 OWASP；CI 的 dependency-check job 仍是依赖 CVE 门禁。
 - 019–034 未开始。路线图只更新了第 01 项和顶部完成数。
 
+## 评审修复（2026-12-03 复核）
+
+独立复核在本 PR 内实测出以下缺陷，已修复并补回归测试：
+
+| 严重度 | 缺陷 | 修复 | 回归用例 |
+| --- | --- | --- | --- |
+| P0 | SSE 端点握手前的 400/401/403/404 在 `Accept: text/event-stream` 下变成 500 空体：异常处理器让 MVC 自行协商 Content-Type，找不到可产出的 `text/event-stream` 抛 `HttpMediaTypeNotAcceptableException` | `GlobalExceptionHandler.error()` 显式 `.contentType(application/json)` | `RunEventsIT.preHandshakeErrorsKeepFiveFieldEnvelopeUnderSseAccept` |
+| P0 | 固定控制台会话 `admin:console:<agent>` 被第一个登录用户 `bindOwnerIfAbsent` 私有化，第二个用户 GET 403、流式 500 | 新增 `SessionOwners.CONSOLE` 哨兵 + `SessionManager.ensureSharedOwner` + `AdminConsoleSession` 收口；授权侧识别共享控制台 | `RunEventsIT.fixedConsoleSessionIsSharedAcrossAuthenticatedPrincipals`、`AccessAuthorizerTest` 2 例 |
+| P1 | Agent 已注销时 `AgentService.process` 在进入 `runLocked` 前抛异常，运行悬在 `ACCEPTED` 直到 60 秒看门狗收成 `TIMED_OUT`/`DEADLINE_EXCEEDED`（原因错误、延迟 60 秒） | 失败兜底上移到 `process` 全段，异常路径立即 `fail` | `AgentServiceRunTest.unregisteredAgentFailsImmediatelyInsteadOfWaitingForTheDeadline` |
+| P1 | `RunEventBus` 的订阅列表移空后不删除，按 runId 的 map 随运行次数无界增长（单实例长跑内存泄露） | `subscribe`/`detach`/溢出统一走 `compute`，空表即移除；删除无调用方的 `closeRun` | 既有 `RunCoordinatorTest` 覆盖分发；`ArchitectureTest` 通过 |
+| P1 | 默认 `security.mode=enforced` + 空 `tokens` 时 Web 入口全部 401、而 Agent 管理面仍匿名可写，README 未说明 | README 新增「认证与默认安全模式」：必须配 token 或显式 `unauthenticated-local`；写明 Agent CRUD / 白名单不在 018 认证范围 | 文档口径 + `RunEventsIT` 既有 401 用例 |
+
+复核同时确认：`mvn -B clean verify` 748 项、7 个集成类 13 项用例全绿（与上表一致），管理台构建产物与 `index.html` 引用一致。
+
 ## 提交
 
 实现、测试、管理台构建产物和本报告的主体在 `1b4bbde6e1ce11f5ba4cb665c5dc8906d8579582`。本段补上该哈希。

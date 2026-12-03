@@ -200,6 +200,25 @@ public class JpaSessionManager implements SessionManager {
     return Optional.of(restore(entity));
   }
 
+  @Override
+  public Optional<Session> ensureSharedOwner(String sessionId, String sharedOwnerId) {
+    if (sharedOwnerId == null || sharedOwnerId.isBlank()) {
+      throw new IllegalArgumentException("共享属主不能为空");
+    }
+    SessionEntity entity = repository.findById(sessionId).orElse(null);
+    if (entity == null) {
+      return Optional.empty();
+    }
+    // 018 早期版本可能已把固定会话绑给某个真实用户；这里必须覆盖而不是「只填空值」，否则那个用户会继续独占。
+    if (!sharedOwnerId.equals(entity.getOwnerPrincipalId())
+        || !SessionVisibility.PROTECTED.dbValue().equals(entity.getVisibility())) {
+      entity.setOwnerPrincipalId(sharedOwnerId);
+      entity.setVisibility(SessionVisibility.PROTECTED.dbValue());
+      repository.save(entity);
+    }
+    return Optional.of(restore(entity));
+  }
+
   /** 显式新开：新标识、空历史，不改任何已有行。 */
   private Session openNew(String channel, String userId, String profileName) {
     String id =
