@@ -27,7 +27,7 @@
 
 | 模块 | Tests run | Failures | Errors | Skipped |
 | --- | --- | --- | --- | --- |
-| sableos-core | 212 | 0 | 0 | 0 |
+| sableos-core | 215 | 0 | 0 | 0 |
 | sableos-provider | 30 | 0 | 0 | 0 |
 | sableos-tool | 212 | 0 | 0 | 0 |
 | sableos-storage | 68 | 0 | 0 | 0 |
@@ -37,7 +37,7 @@
 | sableos-cli | 10 | 0 | 0 | 0 |
 | sableos-boot | 53 | 0 | 0 | 0 |
 
-合计 748。其中包括 `LegacySessionRegressionIT` 所在模块之外的 017 回归 `ExplicitNewSessionHttpTest`（7，在 boot 的 53 里）、`SessionApiControllerTest`（13）、`AgentCallExecutorTest`（4）、`GlobalExceptionHandlerTest`、`ArchitectureTest`。
+合计 751（评审修复后新增 3 项回归）。其中包括 `LegacySessionRegressionIT` 所在模块之外的 017 回归 `ExplicitNewSessionHttpTest`（7，在 boot 的 53 里）、`SessionApiControllerTest`（13）、`AgentCallExecutorTest`（4）、`GlobalExceptionHandlerTest`、`ArchitectureTest`。
 
 `LegacySessionRegressionIT`：1，`newConversation=true` 仍打开另一条空会话。
 
@@ -75,7 +75,7 @@ BUILD SUCCESS。实跑：
 | `RunSecurityIT` | 1 | 0 失败 |
 | `RunDeadlineIT` | 1 | 0 失败 |
 | `RunRestartIT` | 1 | 0 失败 |
-| `RunEventsIT` | 7 | 0 失败 |
+| `RunEventsIT` | 9 | 0 失败 |
 | `LegacySessionRegressionIT` | 1 | 0 失败 |
 | `RunAuditReconciliationIT` | 1 | 0 失败 |
 
