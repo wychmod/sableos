@@ -1,7 +1,10 @@
 package com.sableos.cli.command;
 
 import com.sableos.channel.cli.CliChannel;
+import com.sableos.channel.cli.CliChatOptions;
 import com.sableos.cli.SableOsRuntime;
+import com.sableos.core.terminal.TerminalInputArbiter;
+import com.sableos.core.terminal.TerminalRenderMode;
 import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -27,14 +30,49 @@ public class ChatCommand implements Runnable {
   @Option(names = "--session", description = "继续指定的会话标识；不存在则退出，不新建")
   String sessionId;
 
+  @Option(names = "--select", description = "启动时进入交互式会话选择")
+  boolean select;
+
+  @Option(names = "--filter-agent", description = "会话选择的初始 Agent 筛选")
+  String filterAgent;
+
+  @Option(names = "--filter-status", description = "会话选择的初始状态筛选（active / archived）")
+  String filterStatus;
+
+  @Option(names = "--filter-keyword", description = "会话选择的初始关键词筛选")
+  String filterKeyword;
+
+  @Option(names = "--plain", description = "强制纯文本输出，不输出任何 ANSI 转义")
+  boolean plain;
+
   @Override
   public void run() {
+    boolean conflictingTarget = startNew || sessionId != null;
+    if (select && conflictingTarget) {
+      System.err.println("--select 不能与 --new 或 --session 同时使用。");
+      return;
+    }
+    TerminalRenderMode renderMode = plain ? TerminalRenderMode.PLAIN : TerminalRenderMode.detect();
+    CliChatOptions options =
+        new CliChatOptions(
+            profileName,
+            currentUser(),
+            startNew,
+            sessionId,
+            select,
+            filterAgent,
+            filterStatus,
+            filterKeyword,
+            renderMode,
+            CliChatOptions.DEFAULT_PAGE_SIZE);
     try (ConfigurableApplicationContext context =
         new SpringApplicationBuilder(SableOsRuntime.class)
             .web(WebApplicationType.NONE)
             .bannerMode(Banner.Mode.OFF)
             .run()) {
-      context.getBean(CliChannel.class).run(profileName, currentUser(), startNew, sessionId);
+      context
+          .getBean(CliChannel.class)
+          .run(options, context.getBean(TerminalInputArbiter.class), System.out);
     }
   }
 

@@ -110,8 +110,18 @@ public class ToolConfiguration {
    * 必须立刻报不支持，绝不能堵在服务端 {@code System.in} 上。
    */
   @Bean
-  public UserInteraction userInteraction(ApplicationContext applicationContext) {
-    return resolveUserInteraction(applicationContext instanceof WebApplicationContext);
+  public UserInteraction userInteraction(
+      ApplicationContext applicationContext,
+      org.springframework.beans.factory.ObjectProvider<
+              com.sableos.core.terminal.TerminalInputArbiter>
+          arbiterProvider) {
+    if (applicationContext instanceof WebApplicationContext) {
+      return new UnsupportedUserInteraction();
+    }
+    com.sableos.core.terminal.TerminalInputArbiter shared = arbiterProvider.getIfAvailable();
+    return shared == null
+        ? new ConsoleUserInteraction()
+        : new ConsoleUserInteraction(shared, System.out);
   }
 
   /** 可见给单测：Servlet web → 不支持交互；否则 → 控制台。 */

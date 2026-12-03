@@ -212,5 +212,19 @@ public interface SessionManager extends SessionStore {
         .toList();
   }
 
+  /**
+   * 按多维条件搜索会话并做 Keyset 分页（026）。
+   *
+   * <p>默认实现让尚未覆盖搜索能力的测试替身保持可编译；持久化实现必须覆盖，并把 018 可见性过滤与游标锚点校验下推到存储侧。
+   *
+   * @param query 搜索条件
+   * @param principal 调用主体（决定可见范围与游标指纹）
+   * @return 当前页结果；零匹配时为空页
+   * @throws InvalidSessionCursorException 游标非法、失配、过期或锚点漂移
+   */
+  default SessionPage search(SessionQuery query, Principal principal) {
+    throw new UnsupportedOperationException("当前 SessionManager 实现不支持分页搜索");
+  }
+
   // void save(Session) 继承自 SessionStore：序列化历史后 upsert 到 sessions 表（处理完成后调用）。
 }

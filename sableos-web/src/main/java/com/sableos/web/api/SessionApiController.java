@@ -8,22 +8,28 @@ import com.sableos.core.security.PrincipalContext;
 import com.sableos.core.security.SessionAction;
 import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.session.Session;
+import com.sableos.core.session.SessionListItem;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.session.SessionMessage;
+import com.sableos.core.session.SessionPage;
+import com.sableos.core.session.SessionQuery;
 import com.sableos.core.tool.SessionToolDiscoveryState;
 import com.sableos.web.api.dto.CreateSessionRequest;
 import com.sableos.web.api.dto.MessageView;
 import com.sableos.web.api.dto.ReplyView;
 import com.sableos.web.api.dto.SendMessageRequest;
+import com.sableos.web.api.dto.SessionPageView;
 import com.sableos.web.api.dto.SessionSummaryView;
 import com.sableos.web.api.dto.SessionView;
 import com.sableos.web.common.ApiResponse;
 import com.sableos.web.error.ResourceNotFoundException;
 import com.sableos.web.security.SecurityProperties;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.time.Instant;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -180,6 +186,50 @@ public class SessionApiController {
             .toList());
   }
 
+  /**
+   * 会话搜索与分页（026）：独立端点保留既有列表的数组契约，同时支持多维筛选与 Keyset 游标。
+   *
+   * <p>{@code profile} 与 {@code agent} 是同一维度的两个别名，同时给出且不一致时按 400 拒绝。
+   */
+  @GetMapping("/search")
+  public ApiResponse<SessionPageView> search(
+      @RequestParam(name = "keyword", required = false) String keyword,
+      @RequestParam(name = "profile", required = false) String profile,
+      @RequestParam(name = "agent", required = false) String agent,
+      @RequestParam(name = "status", required = false) String status,
+      @RequestParam(name = "activeAfter", required = false)
+          @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+          Instant activeAfter,
+      @RequestParam(name = "activeBefore", required = false)
+          @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+          Instant activeBefore,
+      @RequestParam(name = "cursor", required = false) String cursor,
+      @RequestParam(name = "limit", required = false, defaultValue = "20") int limit) {
+    String profileParam = normalizeFilter(profile);
+    String agentParam = normalizeFilter(agent);
+    if (profileParam != null && agentParam != null && !profileParam.equals(agentParam)) {
+      throw new IllegalArgumentException("profile 与 agent 不能指向不同 Agent");
+    }
+    Principal principal = PrincipalContext.current();
+    if (enforced) {
+      principal = authorizer.requireAuthenticated(principal);
+    }
+    SessionQuery query =
+        new SessionQuery(
+            keyword,
+            profileParam != null ? profileParam : agentParam,
+            status,
+            activeAfter,
+            activeBefore,
+            cursor,
+            limit);
+    SessionPage page = sessionManager.search(query, principal);
+    List<SessionSummaryView> items =
+        page.items().stream().map(SessionApiController::toSummary).toList();
+    return ApiResponse.ok(
+        new SessionPageView(items, page.nextCursor(), page.hasMore(), page.limit()));
+  }
+
   /** 查历史：最近最多 100 条，时间正序；归档会话同样可查。 */
   @GetMapping("/{id}")
   public ApiResponse<SessionView> get(@PathVariable String id) {
@@ -221,6 +271,26 @@ public class SessionApiController {
         session.createdAt().toString(),
         session.lastActiveAt().toString(),
         views);
+  }
+
+  private static String normalizeFilter(String value) {
+    if (value == null) {
+      return null;
+    }
+    String trimmed = value.trim();
+    return trimmed.isEmpty() ? null : trimmed;
+  }
+
+  private static SessionSummaryView toSummary(SessionListItem item) {
+    return new SessionSummaryView(
+        item.id(),
+        item.profileName(),
+        item.channel(),
+        item.userId(),
+        item.status(),
+        item.createdAt().toString(),
+        item.lastActiveAt().toString(),
+        item.messageCount());
   }
 
   private static SessionSummaryView toSummary(Session session) {

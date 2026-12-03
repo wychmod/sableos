@@ -1,11 +1,13 @@
 package com.sableos.storage;
 
+import com.sableos.core.session.SessionCursorCodec;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.PostLoad;
 import jakarta.persistence.PostPersist;
 import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import java.time.Instant;
@@ -116,6 +118,13 @@ public class SessionEntity implements Persistable<String> {
     if (visibility == null || visibility.isBlank()) {
       visibility = "unprotected";
     }
+    normalizeLastActiveAt();
+  }
+
+  /** 与游标毫秒精度保持一致，避免 PostgreSQL 的微秒残留破坏同一毫秒内的 Keyset 分页。 */
+  @PreUpdate
+  void normalizeLastActiveAt() {
+    lastActiveAt = SessionCursorCodec.normalizeToMillis(lastActiveAt);
   }
 
   public String getSessionId() {

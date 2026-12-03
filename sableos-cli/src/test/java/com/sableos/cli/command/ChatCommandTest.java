@@ -19,4 +19,26 @@ class ChatCommandTest {
     assertThat(command.startNew).isTrue();
     assertThat(command.sessionId).isEqualTo("cli:u:demo");
   }
+
+  @Test
+  @DisplayName("chat选项_能解析会话选择筛选与纯文本模式")
+  void chatFlags_parseSelectFiltersAndPlain() {
+    ChatCommand command = new ChatCommand();
+    new CommandLine(command)
+        .parseArgs(
+            "--select",
+            "--filter-agent",
+            "agent-alpha",
+            "--filter-status",
+            "archived",
+            "--filter-keyword",
+            "进度",
+            "--plain");
+
+    assertThat(command.select).isTrue();
+    assertThat(command.filterAgent).isEqualTo("agent-alpha");
+    assertThat(command.filterStatus).isEqualTo("archived");
+    assertThat(command.filterKeyword).isEqualTo("进度");
+    assertThat(command.plain).isTrue();
+  }
 }

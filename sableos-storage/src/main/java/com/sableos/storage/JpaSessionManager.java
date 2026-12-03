@@ -4,19 +4,27 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.security.DefaultAccessAuthorizer;
 import com.sableos.core.security.Principal;
 import com.sableos.core.security.SessionVisibility;
+import com.sableos.core.session.InvalidSessionCursorException;
 import com.sableos.core.session.Session;
+import com.sableos.core.session.SessionCursorCodec;
+import com.sableos.core.session.SessionListItem;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.session.SessionMessage;
+import com.sableos.core.session.SessionPage;
+import com.sableos.core.session.SessionQuery;
 import com.sableos.storage.prompt.JpaToolResultRefStore;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
@@ -49,15 +57,27 @@ public class JpaSessionManager
 
   private static final String DUPLICATE_ENTRY = "duplicate entry";
 
+  private static final String NO_ALLOWED_AGENT = "__none__";
+
   private final SessionRepository repository;
   private final ObjectMapper mapper;
+  private final SessionCursorCodec cursorCodec;
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
           "The repository is a shared Spring proxy, used for database access and never exposed.")
   public JpaSessionManager(SessionRepository repository) {
+    this(repository, new SessionCursorCodec());
+  }
+
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "The repository is a shared Spring proxy, used for database access and never exposed.")
+  public JpaSessionManager(SessionRepository repository, SessionCursorCodec cursorCodec) {
     this.repository = repository;
+    this.cursorCodec = cursorCodec == null ? new SessionCursorCodec() : cursorCodec;
     // 对未知字段宽容：SessionMessage 未来增字段时，旧行回读不因多/少字段炸（forward-compat）。
     this.mapper =
         new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
@@ -138,7 +158,7 @@ public class JpaSessionManager
     entity.setProfileName(profileName);
     entity.setMessagesJson("[]");
     entity.setStatus("active");
-    Instant now = Instant.now();
+    Instant now = SessionCursorCodec.normalizeToMillis(Instant.now());
     entity.setCreatedAt(now);
     entity.setLastActiveAt(now);
     return entity;
@@ -225,7 +245,12 @@ public class JpaSessionManager
   private Session openNew(String channel, String userId, String profileName) {
     String id =
         SessionManager.sessionId(channel, userId, profileName, UUID.randomUUID().toString());
-    repository.insertIfAbsent(id, channel, userId, profileName, Timestamp.from(Instant.now()));
+    repository.insertIfAbsent(
+        id,
+        channel,
+        userId,
+        profileName,
+        Timestamp.from(SessionCursorCodec.normalizeToMillis(Instant.now())));
     return restore(repository.findById(id).orElseThrow());
   }
 
@@ -294,6 +319,84 @@ public class JpaSessionManager
     return repository.findVisible(wanted, owner, admin, page).stream().map(this::restore).toList();
   }
 
+  /**
+   * 026：会话搜索与 Keyset 分页。
+   *
+   * <p>游标先做语法、指纹与 TTL 校验，再用主键 O(1) 回查锚点会话：会话被删、活跃时间漂移或当前主体已无权查看，都视为失效。 任何游标失败都在查询前终止，零写入、零隐式创建。
+   */
+  @Override
+  public SessionPage search(SessionQuery query, Principal principal) {
+    SessionQuery effective =
+        query == null ? SessionQuery.firstPage(SessionQuery.DEFAULT_LIMIT) : query;
+    Principal current = principal == null ? Principal.ANONYMOUS : principal;
+    SessionCursorCodec.DecodedCursor decoded = null;
+    Instant cursorLastActive = null;
+    if (effective.cursor() != null) {
+      decoded = cursorCodec.decode(effective.cursor(), effective, current);
+      SessionEntity anchor = repository.findById(decoded.sessionId()).orElse(null);
+      if (anchor == null
+          || !SessionCursorCodec.normalizeToMillis(anchor.getLastActiveAt())
+              .equals(SessionCursorCodec.normalizeToMillis(decoded.lastActiveAt()))
+          || !DefaultAccessAuthorizer.visible(current, restore(anchor))) {
+        throw new InvalidSessionCursorException("游标锚点已失效");
+      }
+      // 游标载荷只保存毫秒，但 Keyset 必须与 SQL 的原始排序键一致：直接使用锚点行落库时的完整时间，
+      // 这样 PostgreSQL 既有行的微秒残留、以及同一毫秒内的多行都不会被 < 条件跳过。
+      cursorLastActive = anchor.getLastActiveAt();
+    }
+    String owner = current.isAuthenticated() && current.id() != null ? current.id() : "";
+    Set<String> allowedAgents =
+        current.isAdmin() || current.allowedAgents().isEmpty()
+            ? Set.of(NO_ALLOWED_AGENT)
+            : new LinkedHashSet<>(current.allowedAgents());
+    String keyword =
+        effective.keyword() == null
+            ? null
+            : "%" + escapeLike(effective.keyword().toLowerCase(Locale.ROOT)) + "%";
+    Pageable page = PageRequest.of(0, effective.limit() + 1);
+    List<SessionEntity> rows =
+        repository.search(
+            owner,
+            current.isAdmin(),
+            allowedAgents,
+            effective.profileName(),
+            effective.status(),
+            effective.activeAfter(),
+            effective.activeBefore(),
+            keyword,
+            decoded != null,
+            cursorLastActive,
+            decoded == null ? null : decoded.sessionId(),
+            page);
+    boolean hasMore = rows.size() > effective.limit();
+    List<SessionEntity> pageRows = hasMore ? rows.subList(0, effective.limit()) : rows;
+    List<SessionListItem> items = pageRows.stream().map(this::toListItem).toList();
+    String nextCursor = null;
+    if (hasMore && !items.isEmpty()) {
+      SessionListItem last = items.get(items.size() - 1);
+      nextCursor = cursorCodec.encode(effective, current, last.lastActiveAt(), last.id());
+    }
+    return new SessionPage(items, nextCursor, hasMore, effective.limit());
+  }
+
+  private SessionListItem toListItem(SessionEntity entity) {
+    return new SessionListItem(
+        entity.getSessionId(),
+        entity.getProfileName(),
+        entity.getChannel(),
+        entity.getUserId(),
+        entity.getStatus(),
+        entity.getCreatedAt(),
+        entity.getLastActiveAt(),
+        readMessages(entity.getMessagesJson()).size(),
+        entity.getOwnerPrincipalId(),
+        SessionVisibility.fromDb(entity.getVisibility()));
+  }
+
+  private static String escapeLike(String value) {
+    return value.replace("!", "!!").replace("%", "!%").replace("_", "!_");
+  }
+
   @Override
   public void save(Session session) {
     // sableos 的领域 Session 自带 channel/userId/status/createdAt（比 oryxos 的瘦 Session 富），
@@ -310,7 +413,7 @@ public class JpaSessionManager
     }
     entity.setMessagesJson(writeMessages(session.messages()));
     entity.setStatus(session.status());
-    entity.setLastActiveAt(session.lastActiveAt());
+    entity.setLastActiveAt(SessionCursorCodec.normalizeToMillis(session.lastActiveAt()));
     if (session.ownerPrincipalId() != null && !session.ownerPrincipalId().isBlank()) {
       entity.setOwnerPrincipalId(session.ownerPrincipalId());
       entity.setVisibility(session.visibility().dbValue());
