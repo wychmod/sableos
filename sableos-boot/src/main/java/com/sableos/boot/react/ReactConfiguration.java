@@ -7,6 +7,8 @@ import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.prompt.PromptBuilder;
 import com.sableos.core.provider.ProviderService;
 import com.sableos.core.react.ReActLoop;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionStore;
 import com.sableos.core.tool.ToolCatalog;
@@ -72,8 +74,10 @@ public class ReactConfiguration {
 
   @Bean
   public ToolExecutor toolExecutor(
-      ToolCatalog toolCatalog, ToolInvocationAuditor toolInvocationAuditor) {
-    return new ToolExecutor(toolCatalog, toolInvocationAuditor);
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor toolInvocationAuditor,
+      SensitiveDataSanitizer sensitiveDataSanitizer) {
+    return new ToolExecutor(toolCatalog, toolInvocationAuditor, sensitiveDataSanitizer);
   }
 
   @Bean
@@ -84,7 +88,10 @@ public class ReactConfiguration {
 
   @Bean
   public AgentService agentService(
-      ProfileRegistry profileRegistry, ReActLoop reActLoop, SessionStore sessionStore) {
-    return new AgentService(profileRegistry, reActLoop, sessionStore);
+      ProfileRegistry profileRegistry,
+      ReActLoop reActLoop,
+      SessionStore sessionStore,
+      RunCoordinator runCoordinator) {
+    return new AgentService(profileRegistry, reActLoop, sessionStore, runCoordinator);
   }
 }

@@ -23,6 +23,12 @@ class AgentCallExecutorTest {
       new Session("web:alice:default", "default", "web", "alice");
 
   @Test
+  @DisplayName("生产默认同步上限保持60秒")
+  void defaultTimeoutStaysSixtySeconds() {
+    assertThat(AgentCallExecutor.DEFAULT_TIMEOUT).isEqualTo(Duration.ofSeconds(60));
+  }
+
+  @Test
   @DisplayName("超过上限_抛AgentTimeoutException")
   void timeoutThrowsAgentTimeout() {
     AgentService agentService = mock(AgentService.class);

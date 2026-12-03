@@ -1,6 +1,12 @@
 package com.sableos.web.api;
 
 import com.sableos.core.profile.ProfileRegistry;
+import com.sableos.core.security.AccessAuthorizer;
+import com.sableos.core.security.DefaultAccessAuthorizer;
+import com.sableos.core.security.Principal;
+import com.sableos.core.security.PrincipalContext;
+import com.sableos.core.security.SessionAction;
+import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionManager.OpenIntent;
@@ -13,8 +19,10 @@ import com.sableos.web.api.dto.SessionSummaryView;
 import com.sableos.web.api.dto.SessionView;
 import com.sableos.web.common.ApiResponse;
 import com.sableos.web.error.ResourceNotFoundException;
+import com.sableos.web.security.SecurityProperties;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -40,7 +48,22 @@ public class SessionApiController {
   private final SessionManager sessionManager;
   private final ProfileRegistry profileRegistry;
   private final AgentCallExecutor agentCallExecutor;
+  private final AccessAuthorizer authorizer;
+  private final boolean enforced;
 
+  public SessionApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentCallExecutor agentCallExecutor) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentCallExecutor,
+        new DefaultAccessAuthorizer(true),
+        false);
+  }
+
+  @Autowired
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
@@ -50,10 +73,28 @@ public class SessionApiController {
   public SessionApiController(
       SessionManager sessionManager,
       ProfileRegistry profileRegistry,
-      AgentCallExecutor agentCallExecutor) {
+      AgentCallExecutor agentCallExecutor,
+      AccessAuthorizer authorizer,
+      SecurityProperties securityProperties) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentCallExecutor,
+        authorizer,
+        securityProperties.enforced());
+  }
+
+  SessionApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentCallExecutor agentCallExecutor,
+      AccessAuthorizer authorizer,
+      boolean enforced) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentCallExecutor = agentCallExecutor;
+    this.authorizer = authorizer;
+    this.enforced = enforced;
   }
 
   /** 建会话：默认接着活动的粘性会话；{@code newConversation=true} 时另开一条空历史。 */
@@ -66,14 +107,24 @@ public class SessionApiController {
     if (!profileRegistry.exists(profile)) {
       throw new ResourceNotFoundException("Agent 不存在: " + profile);
     }
-    String userId =
+    Principal principal = PrincipalContext.current();
+    if (enforced) {
+      principal = authorizer.requireAuthenticated(principal);
+    }
+    String requestedUser =
         (request.userId() == null || request.userId().isBlank())
             ? ApiConstraints.DEFAULT_USER
             : request.userId();
+    String userId = principal.isAuthenticated() ? principal.id() : requestedUser;
     OpenIntent intent =
         Boolean.TRUE.equals(request.newConversation()) ? OpenIntent.NEW : OpenIntent.USAGE;
+    SessionVisibility visibility =
+        principal.isAuthenticated() ? SessionVisibility.PROTECTED : SessionVisibility.UNPROTECTED;
+    String owner = principal.isAuthenticated() ? principal.id() : null;
     return ApiResponse.ok(
-        toView(sessionManager.open(ApiConstraints.CHANNEL_WEB, userId, profile, intent)));
+        toView(
+            sessionManager.openOwned(
+                ApiConstraints.CHANNEL_WEB, userId, profile, intent, owner, visibility)));
   }
 
   /** 发消息：校验 32KB 上限与会话存在性，处理权交给与 CLI 相同的入口。 */
@@ -82,8 +133,7 @@ public class SessionApiController {
       @PathVariable String id, @RequestBody SendMessageRequest request) {
     String content =
         ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
-    Session session =
-        sessionManager.get(id).orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + id));
+    Session session = requireSession(id, SessionAction.RUN);
     return ApiResponse.ok(new ReplyView(agentCallExecutor.process(session, content)));
   }
 
@@ -93,7 +143,9 @@ public class SessionApiController {
       @RequestParam(name = "status", required = false) String status) {
     String wanted = (status == null || status.isBlank()) ? null : status.trim();
     return ApiResponse.ok(
-        sessionManager.listRecent(ApiConstraints.MAX_SESSION_LIST, wanted).stream()
+        sessionManager
+            .listRecentVisible(ApiConstraints.MAX_SESSION_LIST, wanted, PrincipalContext.current())
+            .stream()
             .map(SessionApiController::toSummary)
             .toList());
   }
@@ -101,18 +153,24 @@ public class SessionApiController {
   /** 查历史：最近最多 100 条，时间正序；归档会话同样可查。 */
   @GetMapping("/{id}")
   public ApiResponse<SessionView> get(@PathVariable String id) {
-    Session session =
-        sessionManager.get(id).orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + id));
-    return ApiResponse.ok(toView(session));
+    return ApiResponse.ok(toView(requireSession(id, SessionAction.READ)));
   }
 
   /** 归档：软归档，行保留；不存在 404，重复归档幂等成功。 */
   @DeleteMapping("/{id}")
   public ApiResponse<Void> archive(@PathVariable String id) {
+    requireSession(id, SessionAction.ARCHIVE);
     if (!sessionManager.archive(id)) {
       throw new ResourceNotFoundException("会话不存在: " + id);
     }
     return ApiResponse.ok(null);
+  }
+
+  private Session requireSession(String id, SessionAction action) {
+    Session session =
+        sessionManager.get(id).orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + id));
+    authorizer.requireSessionAccess(PrincipalContext.current(), session, action);
+    return session;
   }
 
   /** 包级可见：第 30 节的 Agent 固定会话端点复用同一份会话视图转换，避免两套序列化口径。 */

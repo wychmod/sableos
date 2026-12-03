@@ -25,6 +25,12 @@ public class LlmCall {
   @Column(name = "session_id", nullable = false)
   private String sessionId;
 
+  @Column(name = "run_id")
+  private String runId;
+
+  @Column(name = "attempt_index")
+  private Integer attemptIndex;
+
   @Column(name = "provider", nullable = false)
   private String provider;
 
@@ -75,6 +81,22 @@ public class LlmCall {
 
   public void setSessionId(String sessionId) {
     this.sessionId = sessionId;
+  }
+
+  public String getRunId() {
+    return runId;
+  }
+
+  public void setRunId(String runId) {
+    this.runId = runId;
+  }
+
+  public Integer getAttemptIndex() {
+    return attemptIndex;
+  }
+
+  public void setAttemptIndex(Integer attemptIndex) {
+    this.attemptIndex = attemptIndex;
   }
 
   public String getProvider() {

@@ -65,6 +65,15 @@ public class SessionEntity implements Persistable<String> {
   @Column(name = "archived_at")
   private Instant archivedAt;
 
+  @Column(name = "owner_principal_id")
+  private String ownerPrincipalId;
+
+  @Column(name = "visibility", nullable = false)
+  private String visibility;
+
+  @Column(name = "history_version", nullable = false)
+  private long historyVersion;
+
   /** JPA 要求的无参构造。 */
   protected SessionEntity() {}
 
@@ -103,6 +112,9 @@ public class SessionEntity implements Persistable<String> {
     }
     if (messagesJson == null) {
       messagesJson = "[]";
+    }
+    if (visibility == null || visibility.isBlank()) {
+      visibility = "unprotected";
     }
   }
 
@@ -176,5 +188,29 @@ public class SessionEntity implements Persistable<String> {
 
   public void setArchivedAt(Instant archivedAt) {
     this.archivedAt = archivedAt;
+  }
+
+  public String getOwnerPrincipalId() {
+    return ownerPrincipalId;
+  }
+
+  public void setOwnerPrincipalId(String ownerPrincipalId) {
+    this.ownerPrincipalId = ownerPrincipalId;
+  }
+
+  public String getVisibility() {
+    return visibility;
+  }
+
+  public void setVisibility(String visibility) {
+    this.visibility = visibility;
+  }
+
+  public long getHistoryVersion() {
+    return historyVersion;
+  }
+
+  public void setHistoryVersion(long historyVersion) {
+    this.historyVersion = historyVersion;
   }
 }

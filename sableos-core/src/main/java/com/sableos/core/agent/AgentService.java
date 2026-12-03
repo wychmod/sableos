@@ -4,10 +4,15 @@ import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.react.ReActLoop;
+import com.sableos.core.run.RunCancelledException;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunTimedOutException;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionStore;
 import com.sableos.core.trace.TraceContext;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -33,9 +38,12 @@ public final class AgentService {
    */
   private static final int LOCK_STRIPES = 64;
 
+  private static final long QUEUE_SLICE_MS = 50L;
+
   private final ProfileRegistry profileRegistry;
   private final ReActLoop reActLoop;
   private final SessionStore sessionStore;
+  private final RunCoordinator runCoordinator;
 
   /** 条纹锁：按下标取，永不增长，无需清理。 */
   private final ReentrantLock[] sessionLocks = new ReentrantLock[LOCK_STRIPES];
@@ -55,9 +63,22 @@ public final class AgentService {
               + "撤销条件：新增暴露该字段的 getter 或 public 字段。")
   public AgentService(
       ProfileRegistry profileRegistry, ReActLoop reActLoop, SessionStore sessionStore) {
+    this(profileRegistry, reActLoop, sessionStore, null);
+  }
+
+  /** 带运行协调器的入口。没有协调器时行为和原来一样。 */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "确认误报：RunCoordinator 是注入的协作者，本类不暴露它。" + "撤销条件：新增暴露该字段的 getter 或 public 字段。")
+  public AgentService(
+      ProfileRegistry profileRegistry,
+      ReActLoop reActLoop,
+      SessionStore sessionStore,
+      RunCoordinator runCoordinator) {
     this.profileRegistry = profileRegistry;
     this.reActLoop = reActLoop;
     this.sessionStore = sessionStore;
+    this.runCoordinator = runCoordinator;
     for (int i = 0; i < LOCK_STRIPES; i++) {
       sessionLocks[i] = new ReentrantLock();
     }
@@ -82,26 +103,88 @@ public final class AgentService {
       throw new IllegalArgumentException("未注册的 Agent：" + session.profileName());
     }
 
-    // 同一会话的并发请求必须串行（见 LOCK_STRIPES 注释）：否则后写覆盖前写，丢对话。
     Lock lock = lockFor(session.id());
-    lock.lock();
+    boolean queued = runCoordinator != null && RunContext.current() != null;
+    if (!acquire(lock, queued)) {
+      return "";
+    }
     try {
-      // 关键：锁内对齐存储侧最新历史。入口层的 session 是加锁前加载的快照，
-      // 若直接拿它跑循环并保存，会把上一个请求刚落库的历史覆盖掉（丢失更新）。
       refreshFromStore(session);
+      if (queued && !runCoordinator.markRunning(RunContext.current().runId())) {
+        return "";
+      }
+      if (queued) {
+        runCoordinator.bindWorker(RunContext.current().runId(), Thread.currentThread());
+      }
       ProfileContext.set(profile);
       try (TraceContext.Scope ignored = TraceContext.openIfAbsent();
           TraceContext.Scope business =
               TraceContext.attachBusiness(session.id(), profile.name(), session.channel())) {
-        String reply = reActLoop.run(session, userMessage, profile);
-        sessionStore.save(session);
-        return reply;
+        return runLocked(session, userMessage, profile, queued);
       } finally {
         ProfileContext.clear();
       }
     } finally {
       lock.unlock();
     }
+  }
+
+  private String runLocked(Session session, String userMessage, Profile profile, boolean queued) {
+    String runId = queued ? RunContext.current().runId() : null;
+    try {
+      String reply = reActLoop.run(session, userMessage, profile);
+      if (queued && cancelledOrExpired()) {
+        runCoordinator.convergeFromToken(runId);
+        return reply == null ? "" : reply;
+      }
+      sessionStore.save(session);
+      if (queued) {
+        runCoordinator.complete(runId);
+      }
+      return reply;
+    } catch (RunCancelledException | RunTimedOutException stopped) {
+      if (queued) {
+        runCoordinator.convergeFromToken(runId);
+      }
+      return "";
+    } catch (RuntimeException error) {
+      if (queued) {
+        runCoordinator.fail(runId, error);
+      }
+      throw error;
+    }
+  }
+
+  private boolean acquire(Lock lock, boolean queued) {
+    if (!queued) {
+      lock.lock();
+      return true;
+    }
+    RunContext context = RunContext.current();
+    while (!tryLock(lock)) {
+      if (context.cancellationToken().isCancelled()
+          || !runCoordinator.clock().instant().isBefore(context.deadlineAt())) {
+        runCoordinator.convergeFromToken(context.runId());
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean tryLock(Lock lock) {
+    try {
+      return lock.tryLock(QUEUE_SLICE_MS, TimeUnit.MILLISECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  private static boolean cancelledOrExpired() {
+    RunContext context = RunContext.current();
+    return context != null
+        && context.cancellationToken() != null
+        && context.cancellationToken().isCancelled();
   }
 
   /**

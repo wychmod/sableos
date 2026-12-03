@@ -31,4 +31,13 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
 
   /** 按状态取一页（27 节会话列表用）：排序与条数由 {@link Pageable} 决定，过滤在 SQL 里做。 */
   List<SessionEntity> findByStatus(String status, Pageable pageable);
+
+  /** 可见会话。空状态表示不过滤。管理员看到全部受保护会话，其他人只看到自己的和未受保护的。 */
+  @Query(
+      """
+      select s from SessionEntity s
+      where (:status = '' or s.status = :status)
+        and (s.visibility = 'unprotected' or :admin = true or s.ownerPrincipalId = :owner)
+      """)
+  List<SessionEntity> findVisible(String status, String owner, boolean admin, Pageable pageable);
 }

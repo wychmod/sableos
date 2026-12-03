@@ -6,6 +6,11 @@ import com.sableos.core.agent.AgentStore;
 import com.sableos.core.memory.MemoryProvider;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
+import com.sableos.core.security.AccessAuthorizer;
+import com.sableos.core.security.DefaultAccessAuthorizer;
+import com.sableos.core.security.Principal;
+import com.sableos.core.security.PrincipalContext;
+import com.sableos.core.security.SessionAction;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.web.api.dto.AgentDetailView;
@@ -24,6 +29,7 @@ import com.sableos.web.api.dto.SessionView;
 import com.sableos.web.api.dto.UpdateAgentRequest;
 import com.sableos.web.common.ApiResponse;
 import com.sableos.web.error.ResourceNotFoundException;
+import com.sableos.web.security.SecurityProperties;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -35,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -67,7 +74,28 @@ public class AgentApiController {
   private final AgentStore agentStore;
   private final AgentCallExecutor agentCallExecutor;
   private final MemoryProvider memoryProvider;
+  private final AccessAuthorizer authorizer;
+  private final boolean enforced;
 
+  public AgentApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentLifecycleService lifecycle,
+      AgentStore agentStore,
+      AgentCallExecutor agentCallExecutor,
+      MemoryProvider memoryProvider) {
+    this(
+        sessionManager,
+        profileRegistry,
+        lifecycle,
+        agentStore,
+        agentCallExecutor,
+        memoryProvider,
+        new DefaultAccessAuthorizer(true),
+        false);
+  }
+
+  @Autowired
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
@@ -80,13 +108,37 @@ public class AgentApiController {
       AgentLifecycleService lifecycle,
       AgentStore agentStore,
       AgentCallExecutor agentCallExecutor,
-      MemoryProvider memoryProvider) {
+      MemoryProvider memoryProvider,
+      AccessAuthorizer authorizer,
+      SecurityProperties securityProperties) {
+    this(
+        sessionManager,
+        profileRegistry,
+        lifecycle,
+        agentStore,
+        agentCallExecutor,
+        memoryProvider,
+        authorizer,
+        securityProperties.enforced());
+  }
+
+  AgentApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentLifecycleService lifecycle,
+      AgentStore agentStore,
+      AgentCallExecutor agentCallExecutor,
+      MemoryProvider memoryProvider,
+      AccessAuthorizer authorizer,
+      boolean enforced) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.lifecycle = lifecycle;
     this.agentStore = agentStore;
     this.agentCallExecutor = agentCallExecutor;
     this.memoryProvider = memoryProvider;
+    this.authorizer = authorizer;
+    this.enforced = enforced;
   }
 
   // ---------------------------------------------------------------- 增删改查
@@ -148,8 +200,22 @@ public class AgentApiController {
     }
     String message =
         ApiConstraints.requireMessage(request == null ? null : request.message(), "消息");
-    String userId = INVOKE_USER_PREFIX + UUID.randomUUID();
-    Session session = sessionManager.getOrCreate(ApiConstraints.CHANNEL_WEB, userId, name);
+    Principal principal = PrincipalContext.current();
+    if (enforced) {
+      principal = authorizer.requireAuthenticated(principal);
+    }
+    String userId =
+        principal.isAuthenticated() ? principal.id() : INVOKE_USER_PREFIX + UUID.randomUUID();
+    Session session =
+        principal.isAuthenticated()
+            ? sessionManager.openOwned(
+                ApiConstraints.CHANNEL_WEB,
+                userId,
+                name,
+                com.sableos.core.session.SessionManager.OpenIntent.NEW,
+                principal.id(),
+                com.sableos.core.security.SessionVisibility.PROTECTED)
+            : sessionManager.getOrCreate(ApiConstraints.CHANNEL_WEB, userId, name);
     return ApiResponse.ok(new ReplyView(agentCallExecutor.process(session, message)));
   }
 
@@ -157,9 +223,7 @@ public class AgentApiController {
   @GetMapping("/{name}/session")
   public ApiResponse<SessionView> session(@PathVariable String name) {
     requireRegistered(name);
-    Session session =
-        sessionManager.getOrCreate(ApiConstraints.ADMIN_CHANNEL, ApiConstraints.ADMIN_USER, name);
-    return ApiResponse.ok(SessionApiController.toView(session));
+    return ApiResponse.ok(SessionApiController.toView(adminSession(name, SessionAction.READ)));
   }
 
   /** 往固定会话发一条消息并触发处理（60 秒上限）。 */
@@ -169,9 +233,23 @@ public class AgentApiController {
     requireRegistered(name);
     String content =
         ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
+    Session session = adminSession(name, SessionAction.RUN);
+    return ApiResponse.ok(
+        new ReplyView(agentCallExecutor.process(session, content, "web_admin_sync")));
+  }
+
+  private Session adminSession(String name, SessionAction action) {
+    Principal principal = PrincipalContext.current();
+    if (enforced) {
+      principal = authorizer.requireAuthenticated(principal);
+    }
     Session session =
         sessionManager.getOrCreate(ApiConstraints.ADMIN_CHANNEL, ApiConstraints.ADMIN_USER, name);
-    return ApiResponse.ok(new ReplyView(agentCallExecutor.process(session, content)));
+    if (principal.isAuthenticated()) {
+      session = sessionManager.bindOwnerIfAbsent(session.id(), principal.id()).orElse(session);
+    }
+    authorizer.requireSessionAccess(principal, session, action);
+    return session;
   }
 
   // ---------------------------------------------------------------- 记忆

@@ -29,4 +29,24 @@ public final class ProfileContext {
   public static void clear() {
     CURRENT.remove();
   }
+
+  /** 换成下一个配置并返回原来的值，供跨线程作用域恢复。 */
+  public static Profile replace(Profile profile) {
+    Profile previous = CURRENT.get();
+    if (profile == null) {
+      CURRENT.remove();
+    } else {
+      CURRENT.set(profile);
+    }
+    return previous;
+  }
+
+  /** 恢复 {@link #replace} 之前的值。 */
+  public static void restore(Profile previous) {
+    if (previous == null) {
+      CURRENT.remove();
+    } else {
+      CURRENT.set(previous);
+    }
+  }
 }

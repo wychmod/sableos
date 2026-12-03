@@ -28,4 +28,16 @@ public interface ToolInvocationAuditor {
       boolean success,
       String errorMessage,
       long durationMs);
+
+  /** 带运行关联的审计。默认仍走七参方法。 */
+  default void record(ToolInvocationAuditEntry entry) {
+    record(
+        entry.sessionId(),
+        entry.toolName(),
+        entry.inputJson(),
+        entry.resultJson(),
+        entry.success(),
+        entry.errorMessage(),
+        entry.durationMs());
+  }
 }

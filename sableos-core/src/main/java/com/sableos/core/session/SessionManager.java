@@ -1,5 +1,7 @@
 package com.sableos.core.session;
 
+import com.sableos.core.security.Principal;
+import com.sableos.core.security.SessionVisibility;
 import java.util.List;
 import java.util.Optional;
 
@@ -93,6 +95,41 @@ public interface SessionManager extends SessionStore {
   }
 
   /**
+   * 按意图打开会话，并在新建时写入属主和可见性。
+   *
+   * <p>默认实现只在返回的内存对象上绑定属主，持久化实现必须把这两列写进数据库。
+   */
+  default Session openOwned(
+      String channel,
+      String userId,
+      String profileName,
+      OpenIntent intent,
+      String ownerPrincipalId,
+      SessionVisibility visibility) {
+    Session session = open(channel, userId, profileName, intent);
+    if (ownerPrincipalId != null && !ownerPrincipalId.isBlank()) {
+      session.bindOwnership(ownerPrincipalId, visibility);
+    }
+    return session;
+  }
+
+  /**
+   * 属主仍为空时绑定。已经有属主则保持不变。
+   *
+   * @return 绑定后的会话；会话不存在返回 empty
+   */
+  default Optional<Session> bindOwnerIfAbsent(String sessionId, String ownerPrincipalId) {
+    return get(sessionId)
+        .map(
+            session -> {
+              if (session.ownerPrincipalId() == null) {
+                session.bindOwnership(ownerPrincipalId, SessionVisibility.PROTECTED);
+              }
+              return session;
+            });
+  }
+
+  /**
    * 按会话标识取回。
    *
    * @param sessionId 会话标识
@@ -133,6 +170,22 @@ public interface SessionManager extends SessionStore {
    * @return 按最后活跃时间倒序、符合该状态的会话
    */
   List<Session> listRecent(int limit, String status);
+
+  /**
+   * 按调用者可见范围列出最近会话。
+   *
+   * <p>默认在 {@link #listRecent} 的结果上过滤。持久化实现应把过滤下推到 SQL，避免受保护会话占掉名额。
+   */
+  default List<Session> listRecentVisible(int limit, String status, Principal principal) {
+    if (limit <= 0) {
+      return List.of();
+    }
+    return listRecent(limit, status).stream()
+        .filter(
+            session ->
+                com.sableos.core.security.DefaultAccessAuthorizer.visible(principal, session))
+        .toList();
+  }
 
   // void save(Session) 继承自 SessionStore：序列化历史后 upsert 到 sessions 表（处理完成后调用）。
 }

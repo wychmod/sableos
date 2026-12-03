@@ -9,13 +9,17 @@ import ErrorState from '../components/ErrorState.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
-import { ApiError, normalizeError } from '../api/client'
+import RunProgressPanel, { type ToolProgress } from '../components/RunProgressPanel.vue'
+import { ApiError, bearerToken, normalizeError } from '../api/client'
 import {
   archiveSession,
+  cancelRun,
   createSession,
+  getRunStatus,
   getSession,
   listSessions,
   sendSessionMessage,
+  streamSessionRun,
 } from '../api/endpoints'
 import { loadProfiles, profiles, profilesError, profilesLoading } from '../composables/useProfiles'
 import { refreshTick } from '../composables/useRefreshSignal'
@@ -50,6 +54,12 @@ const createNotice = ref('')
 const messageDraft = ref('')
 const sending = ref(false)
 const sendError = shallowRef<ApiError | null>(null)
+const liveText = ref('')
+const liveTools = ref<ToolProgress[]>([])
+const liveStatus = ref('')
+const livePartial = ref(false)
+const liveRunId = ref('')
+const cancelling = ref(false)
 
 const archiveOpen = ref(false)
 const archiving = ref(false)
@@ -223,9 +233,23 @@ async function sendMessage(): Promise<void> {
   const sessionId = currentSession.value.id
   sending.value = true
   sendError.value = null
+  liveText.value = ''
+  liveTools.value = []
+  liveStatus.value = ''
+  livePartial.value = false
+  liveRunId.value = ''
 
   try {
-    await sendSessionMessage(sessionId, content)
+    if (bearerToken()) {
+      await streamSessionRun(sessionId, content, (event) => applyLiveEvent(event))
+      if (liveStatus.value && liveStatus.value !== 'COMPLETED' && liveRunId.value) {
+        const status = await getRunStatus(liveRunId.value)
+        liveStatus.value = status.status
+        livePartial.value = status.partialOutputIncomplete
+      }
+    } else {
+      await sendSessionMessage(sessionId, content)
+    }
     messageDraft.value = ''
     const refreshed = await refreshCurrentSession(true)
     await loadServerSessions(true)
@@ -240,6 +264,65 @@ async function sendMessage(): Promise<void> {
     reportError(apiError, { toast: true })
   } finally {
     sending.value = false
+  }
+}
+
+function applyLiveEvent(event: { type: string; runId: string; payload: Record<string, unknown> }): void {
+  if (event.type !== 'RUN_TERMINAL' && !knownLiveType(event.type)) {
+    return
+  }
+  liveRunId.value = event.runId
+  if (event.type === 'TEXT_DELTA' && typeof event.payload.text === 'string') {
+    liveText.value += event.payload.text
+  }
+  if (event.type === 'TOOL_STARTED') {
+    liveTools.value = [
+      ...liveTools.value,
+      {
+        toolCallId: String(event.payload.toolCallId ?? ''),
+        toolName: String(event.payload.toolName ?? ''),
+        state: 'running',
+        success: null,
+        summary: String(event.payload.argumentPreview ?? ''),
+        durationMs: null,
+      },
+    ]
+  }
+  if (event.type === 'TOOL_FINISHED') {
+    const id = String(event.payload.toolCallId ?? '')
+    liveTools.value = liveTools.value.map((tool) =>
+      tool.toolCallId === id
+        ? {
+            ...tool,
+            state: 'done',
+            success: event.payload.success === true,
+            summary: String(event.payload.summary ?? ''),
+            durationMs: typeof event.payload.durationMs === 'number' ? event.payload.durationMs : null,
+          }
+        : tool,
+    )
+  }
+  if (event.type === 'RUN_TERMINAL') {
+    liveStatus.value = String(event.payload.status ?? '')
+    livePartial.value = event.payload.partialOutputIncomplete === true
+  } else if (!liveStatus.value) {
+    liveStatus.value = 'RUNNING'
+  }
+}
+
+function knownLiveType(type: string): boolean {
+  return type === 'RUN_ACCEPTED' || type === 'TEXT_DELTA' || type === 'TOOL_STARTED' || type === 'TOOL_FINISHED'
+}
+
+async function cancelLiveRun(): Promise<void> {
+  if (!liveRunId.value || cancelling.value) return
+  cancelling.value = true
+  try {
+    await cancelRun(liveRunId.value)
+  } catch (error) {
+    reportError(normalizeError(error), { toast: true })
+  } finally {
+    cancelling.value = false
   }
 }
 
@@ -644,6 +727,15 @@ onMounted(async () => {
             </div>
 
             <div ref="timeline" class="session-messages">
+              <RunProgressPanel
+                v-if="sending || liveStatus"
+                :text="liveText"
+                :tools="liveTools"
+                :status="liveStatus"
+                :partial="livePartial"
+                :cancelling="cancelling"
+                @cancel="cancelLiveRun"
+              />
               <div v-if="messages.length === 0" class="timeline-empty">
                 <span class="empty-state__mark"><AppIcon name="terminal" size="18" /></span>
                 <h3 class="empty-state__title">{{ t('会话还没有消息') }}</h3>

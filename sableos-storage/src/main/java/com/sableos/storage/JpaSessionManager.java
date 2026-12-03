@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.security.Principal;
+import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionManager.OpenIntent;
@@ -159,6 +161,45 @@ public class JpaSessionManager implements SessionManager {
     return openNew(channel, userId, profileName);
   }
 
+  @Override
+  public Session openOwned(
+      String channel,
+      String userId,
+      String profileName,
+      OpenIntent intent,
+      String ownerPrincipalId,
+      SessionVisibility visibility) {
+    SessionVisibility effective = visibility == null ? SessionVisibility.UNPROTECTED : visibility;
+    if (effective == SessionVisibility.PROTECTED && blank(ownerPrincipalId)) {
+      throw new IllegalArgumentException("受保护会话必须有属主");
+    }
+    Session session = open(channel, userId, profileName, intent);
+    SessionEntity entity = repository.findById(session.id()).orElseThrow();
+    if (!blank(ownerPrincipalId) && blank(entity.getOwnerPrincipalId())) {
+      entity.setOwnerPrincipalId(ownerPrincipalId);
+      entity.setVisibility(effective.dbValue());
+      repository.save(entity);
+    }
+    return restore(repository.findById(session.id()).orElseThrow());
+  }
+
+  @Override
+  public Optional<Session> bindOwnerIfAbsent(String sessionId, String ownerPrincipalId) {
+    if (ownerPrincipalId == null || ownerPrincipalId.isBlank()) {
+      return get(sessionId);
+    }
+    SessionEntity entity = repository.findById(sessionId).orElse(null);
+    if (entity == null) {
+      return Optional.empty();
+    }
+    if (entity.getOwnerPrincipalId() == null || entity.getOwnerPrincipalId().isBlank()) {
+      entity.setOwnerPrincipalId(ownerPrincipalId);
+      entity.setVisibility(SessionVisibility.PROTECTED.dbValue());
+      repository.save(entity);
+    }
+    return Optional.of(restore(entity));
+  }
+
   /** 显式新开：新标识、空历史，不改任何已有行。 */
   private Session openNew(String channel, String userId, String profileName) {
     String id =
@@ -203,6 +244,18 @@ public class JpaSessionManager implements SessionManager {
   }
 
   @Override
+  public List<Session> listRecentVisible(int limit, String status, Principal principal) {
+    if (limit <= 0) {
+      return List.of();
+    }
+    boolean admin = principal != null && principal.isAdmin();
+    String owner = principal == null || principal.id() == null ? "" : principal.id();
+    String wanted = status == null ? "" : status;
+    Pageable page = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "lastActiveAt"));
+    return repository.findVisible(wanted, owner, admin, page).stream().map(this::restore).toList();
+  }
+
+  @Override
   public void save(Session session) {
     // sableos 的领域 Session 自带 channel/userId/status/createdAt（比 oryxos 的瘦 Session 富），
     // 故 save 做 upsert：命中既有行只更新易变列，未命中则从 Session 补全整行插入——
@@ -219,7 +272,18 @@ public class JpaSessionManager implements SessionManager {
     entity.setMessagesJson(writeMessages(session.messages()));
     entity.setStatus(session.status());
     entity.setLastActiveAt(session.lastActiveAt());
+    if (session.ownerPrincipalId() != null && !session.ownerPrincipalId().isBlank()) {
+      entity.setOwnerPrincipalId(session.ownerPrincipalId());
+      entity.setVisibility(session.visibility().dbValue());
+    } else if (entity.getVisibility() == null || entity.getVisibility().isBlank()) {
+      entity.setVisibility(session.visibility().dbValue());
+    }
+    entity.setHistoryVersion(entity.getHistoryVersion() + 1);
     repository.save(entity);
+  }
+
+  private static boolean blank(String value) {
+    return value == null || value.isBlank();
   }
 
   private static String orEmpty(String value) {
@@ -235,7 +299,10 @@ public class JpaSessionManager implements SessionManager {
         entity.getStatus(),
         entity.getCreatedAt(),
         entity.getLastActiveAt(),
-        readMessages(entity.getMessagesJson()));
+        readMessages(entity.getMessagesJson()),
+        entity.getOwnerPrincipalId(),
+        SessionVisibility.fromDb(entity.getVisibility()),
+        entity.getHistoryVersion());
   }
 
   private String writeMessages(List<SessionMessage> messages) {

@@ -141,6 +141,23 @@ sableos:
     provider: ${SABLEOS_AUTHOR_PROVIDER:}
     model: ${SABLEOS_AUTHOR_MODEL:}
 
+  # --- 运行事件（018）---
+  # 普通 Web 流式运行自受理起计，排队和断线都算在里面。
+  run:
+    default-timeout: 60s
+    subscriber-queue-capacity: 256
+
+  # --- 可信身份（018）---
+  # enforced：新入口和新建会话都要凭证。unauthenticated-local 只放行未受保护的旧入口。
+  security:
+    mode: enforced
+    tokens: []
+    gateway:
+      shared-secret: ${SABLEOS_SECURITY_GATEWAY_SECRET:}
+      max-skew-seconds: 300
+    mtls:
+      enabled: false
+
   # --- 沙箱白名单管理接口（008-sandbox-whitelist-admin）---
   # 等价 root 权限：可以加任意目录、任意解释器。默认开启（产品决策），必须只绑回环
   # 或置于认证反向代理之后；不需要时设为 false，该路径即不存在（404）。

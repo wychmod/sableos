@@ -24,11 +24,29 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
-/** 全局异常翻译：未捕获异常一律转成统一信封（契约见 AGENTS.md §5.1）， 状态码只覆盖核心阶段六个：400 / 404 / 409 / 500 / 503 / 504。 */
+/**
+ * 全局异常翻译：未捕获异常一律转成统一信封（契约见 AGENTS.md §5.1）， 状态码覆盖 400 / 401 / 403 / 404 / 409 / 500 / 503 / 504。
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+  /** 401 — 未认证。 */
+  @ExceptionHandler(com.sableos.core.security.UnauthenticatedException.class)
+  public ResponseEntity<ApiResponse<Void>> handleUnauthenticated(
+      com.sableos.core.security.UnauthenticatedException ex) {
+    LOG.warn("Unauthenticated: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.UNAUTHORIZED, "Authentication required");
+  }
+
+  /** 403 — 已认证但无权访问。 */
+  @ExceptionHandler(com.sableos.core.security.ForbiddenException.class)
+  public ResponseEntity<ApiResponse<Void>> handleForbidden(
+      com.sableos.core.security.ForbiddenException ex) {
+    LOG.warn("Forbidden: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.FORBIDDEN, "Access denied");
+  }
 
   /** 400 — 业务层可归因于请求的参数错误（缺参、格式非法、超长、provider 未注册等）。 */
   @ExceptionHandler(IllegalArgumentException.class)

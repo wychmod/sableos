@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.sableos.core.trace.TraceContext;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -22,11 +23,17 @@ class TraceTaskDecoratorTest {
   }
 
   @Test
-  @DisplayName("无上下文时_直通不包装")
-  void decorateIsPassThroughWithoutContext() {
-    Runnable task = () -> {};
+  @DisplayName("无上下文时_包装后仍执行且不安装空链路")
+  void decorateWithoutContextStillRuns() {
+    AtomicBoolean ran = new AtomicBoolean();
+    Runnable task = () -> ran.set(true);
 
-    assertThat(decorator.decorate(task)).isSameAs(task);
+    Runnable decorated = decorator.decorate(task);
+
+    decorated.run();
+    assertThat(ran).isTrue();
+    assertThat(TraceContext.traceId()).isNull();
+    assertThat(MDC.get(TraceContext.MDC_TRACE_ID)).isNull();
   }
 
   @Test

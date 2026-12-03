@@ -3,6 +3,7 @@ package com.sableos.boot;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.when;
 
 import com.sableos.cli.SableOsRuntime;
@@ -17,6 +18,7 @@ import com.sableos.core.provider.ProviderResponse;
 import com.sableos.core.provider.ProviderService;
 import com.sableos.core.provider.ToolCallRequest;
 import com.sableos.core.react.ReActLoop;
+import com.sableos.core.run.CancellationToken;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionStore;
 import com.sableos.core.tool.ToolCatalog;
@@ -184,7 +186,8 @@ class ReactAssemblyTest {
             List.of(),
             new Profile.Settings(5, 20));
     profileRegistry.register(profile);
-    when(providerService.chat(anyString(), any(), any()))
+    when(providerService.chatStream(
+            anyString(), any(), any(), any(), nullable(CancellationToken.class)))
         .thenReturn(
             new ProviderResponse(
                 "", List.of(new ToolCallRequest("c1", "weather_query", "{}")), null))
@@ -226,7 +229,8 @@ class ReactAssemblyTest {
             List.of(),
             new Profile.Settings(5, 20));
     profileRegistry.register(profile);
-    when(providerService.chat(anyString(), any(), any()))
+    when(providerService.chatStream(
+            anyString(), any(), any(), any(), nullable(CancellationToken.class)))
         .thenReturn(
             new ProviderResponse(
                 "",

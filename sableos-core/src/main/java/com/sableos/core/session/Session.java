@@ -1,6 +1,7 @@
 package com.sableos.core.session;
 
 import com.sableos.core.provider.ProviderResponse;
+import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.tool.ToolResult;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -28,6 +29,9 @@ public final class Session {
   private final Instant createdAt;
   private final List<SessionMessage> messages;
   private Instant lastActiveAt;
+  private String ownerPrincipalId;
+  private SessionVisibility visibility;
+  private long historyVersion;
 
   /**
    * 新建一个 {@code active} 空历史会话。
@@ -39,7 +43,18 @@ public final class Session {
    * @param userId 用户标识（可空）
    */
   public Session(String id, String profileName, String channel, String userId) {
-    this(id, profileName, channel, userId, STATUS_ACTIVE, Instant.now(), null, List.of());
+    this(
+        id,
+        profileName,
+        channel,
+        userId,
+        STATUS_ACTIVE,
+        Instant.now(),
+        null,
+        List.of(),
+        null,
+        SessionVisibility.UNPROTECTED,
+        0L);
   }
 
   /**
@@ -65,7 +80,51 @@ public final class Session {
       Instant createdAt,
       Instant lastActiveAt,
       List<SessionMessage> messages) {
-    return new Session(id, profileName, channel, userId, status, createdAt, lastActiveAt, messages);
+    return rehydrate(
+        id,
+        profileName,
+        channel,
+        userId,
+        status,
+        createdAt,
+        lastActiveAt,
+        messages,
+        null,
+        SessionVisibility.UNPROTECTED,
+        0L);
+  }
+
+  /**
+   * 从持久化态重建，并带回归属、可见性和历史版本。
+   *
+   * @param ownerPrincipalId 已认证创建者；旧行可为 null
+   * @param visibility 可见性；null 按未受保护
+   * @param historyVersion 对话版本，缺省 0
+   */
+  public static Session rehydrate(
+      String id,
+      String profileName,
+      String channel,
+      String userId,
+      String status,
+      Instant createdAt,
+      Instant lastActiveAt,
+      List<SessionMessage> messages,
+      String ownerPrincipalId,
+      SessionVisibility visibility,
+      long historyVersion) {
+    return new Session(
+        id,
+        profileName,
+        channel,
+        userId,
+        status,
+        createdAt,
+        lastActiveAt,
+        messages,
+        ownerPrincipalId,
+        visibility,
+        historyVersion);
   }
 
   private Session(
@@ -76,7 +135,10 @@ public final class Session {
       String status,
       Instant createdAt,
       Instant lastActiveAt,
-      List<SessionMessage> messages) {
+      List<SessionMessage> messages,
+      String ownerPrincipalId,
+      SessionVisibility visibility,
+      long historyVersion) {
     this.id = Objects.requireNonNull(id, "id 不能为空");
     this.profileName = Objects.requireNonNull(profileName, "profileName 不能为空");
     this.channel = channel;
@@ -85,6 +147,9 @@ public final class Session {
     this.createdAt = Objects.requireNonNull(createdAt, "createdAt 不能为空");
     this.lastActiveAt = (lastActiveAt == null) ? this.createdAt : lastActiveAt;
     this.messages = new ArrayList<>(messages == null ? List.of() : messages);
+    this.ownerPrincipalId = ownerPrincipalId;
+    this.visibility = visibility == null ? SessionVisibility.UNPROTECTED : visibility;
+    this.historyVersion = historyVersion;
   }
 
   public String id() {
@@ -113,6 +178,30 @@ public final class Session {
 
   public Instant lastActiveAt() {
     return lastActiveAt;
+  }
+
+  /** 已认证创建者。旧的无认证会话为 null。 */
+  public String ownerPrincipalId() {
+    return ownerPrincipalId;
+  }
+
+  /** 可见性。缺省未受保护。 */
+  public SessionVisibility visibility() {
+    return visibility;
+  }
+
+  /** 对话历史版本。每次成功保存后由存储层递增。 */
+  public long historyVersion() {
+    return historyVersion;
+  }
+
+  /** 绑定属主。只在属主仍为空时由存储层调用。 */
+  public void bindOwnership(String owner, SessionVisibility nextVisibility) {
+    if (owner == null || owner.isBlank()) {
+      return;
+    }
+    this.ownerPrincipalId = owner;
+    this.visibility = nextVisibility == null ? SessionVisibility.PROTECTED : nextVisibility;
   }
 
   /** 对话历史不可变视图。 */

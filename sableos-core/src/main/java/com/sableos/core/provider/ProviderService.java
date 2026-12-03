@@ -1,6 +1,7 @@
 package com.sableos.core.provider;
 
 import com.sableos.core.profile.Profile;
+import com.sableos.core.run.CancellationToken;
 
 /**
  * 模型调用的统一入口（核心能力一；契约见 specs/001-lesson16-provider/contracts/provider-service.md）。
@@ -22,4 +23,27 @@ public interface ProviderService {
    * @return 模型文本与/或工具调用请求（工具请求原样交回，本层不执行）
    */
   ProviderResponse chat(String sessionId, Profile profile, ProviderRequest request);
+
+  /**
+   * 流式调用。默认走同步 {@link #chat}，并把整段正文一次交给消费方，不拆成假增量。
+   *
+   * @param deltaConsumer 每段正文的回调；可以为空
+   * @param cancellationToken 取消令牌；可以为空
+   * @return 完整响应，工具调用仍由上层执行
+   */
+  default ProviderResponse chatStream(
+      String sessionId,
+      Profile profile,
+      ProviderRequest request,
+      StreamDeltaConsumer deltaConsumer,
+      CancellationToken cancellationToken) {
+    if (cancellationToken != null) {
+      cancellationToken.throwIfCancelled();
+    }
+    ProviderResponse response = chat(sessionId, profile, request);
+    if (deltaConsumer != null && response.content() != null && !response.content().isEmpty()) {
+      deltaConsumer.onTextDelta(response.content(), false);
+    }
+    return response;
+  }
 }

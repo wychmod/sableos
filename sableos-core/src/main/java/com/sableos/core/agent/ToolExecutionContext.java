@@ -36,4 +36,16 @@ public final class ToolExecutionContext {
   public static void clear() {
     AGENT.remove();
   }
+
+  /** 换成下一个 Agent 名并返回原值。null 表示本作用域内没有 Agent。 */
+  public static String replace(String name) {
+    String previous = AGENT.get();
+    setAgentName(name);
+    return previous;
+  }
+
+  /** 恢复 {@link #replace} 之前的值。 */
+  public static void restore(String previous) {
+    setAgentName(previous);
+  }
 }
