@@ -7,6 +7,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -63,7 +64,7 @@ public final class SessionCursorCodec {
     String payload =
         VERSION
             + SEPARATOR
-            + lastActiveAt.toEpochMilli()
+            + normalizeToMillis(lastActiveAt).toEpochMilli()
             + SEPARATOR
             + sessionPart
             + SEPARATOR
@@ -157,7 +158,17 @@ public final class SessionCursorCodec {
   }
 
   private static String norm(Instant value) {
-    return value == null ? "" : Long.toString(value.toEpochMilli());
+    return value == null ? "" : Long.toString(normalizeToMillis(value).toEpochMilli());
+  }
+
+  /**
+   * 统一会话时间精度：游标载荷只保留毫秒，写入与锚点比较也必须使用同一精度。
+   *
+   * <p>PostgreSQL 的 {@code TIMESTAMPTZ} 默认保留微秒，而 SQLite 的整数时间戳天然是毫秒。若写入保留微秒、游标却截断到毫秒，
+   * 翻页时锚点等值校验会误判失效；反之，若比较时又使用完整精度，也会出现同一精度窗口内的不同表示。此方法作为唯一归一入口。
+   */
+  public static Instant normalizeToMillis(Instant value) {
+    return value == null ? null : value.truncatedTo(ChronoUnit.MILLIS);
   }
 
   /** 解码后的游标内容。 */

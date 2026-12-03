@@ -158,7 +158,7 @@ public class JpaSessionManager
     entity.setProfileName(profileName);
     entity.setMessagesJson("[]");
     entity.setStatus("active");
-    Instant now = Instant.now();
+    Instant now = SessionCursorCodec.normalizeToMillis(Instant.now());
     entity.setCreatedAt(now);
     entity.setLastActiveAt(now);
     return entity;
@@ -245,7 +245,12 @@ public class JpaSessionManager
   private Session openNew(String channel, String userId, String profileName) {
     String id =
         SessionManager.sessionId(channel, userId, profileName, UUID.randomUUID().toString());
-    repository.insertIfAbsent(id, channel, userId, profileName, Timestamp.from(Instant.now()));
+    repository.insertIfAbsent(
+        id,
+        channel,
+        userId,
+        profileName,
+        Timestamp.from(SessionCursorCodec.normalizeToMillis(Instant.now())));
     return restore(repository.findById(id).orElseThrow());
   }
 
@@ -325,14 +330,19 @@ public class JpaSessionManager
         query == null ? SessionQuery.firstPage(SessionQuery.DEFAULT_LIMIT) : query;
     Principal current = principal == null ? Principal.ANONYMOUS : principal;
     SessionCursorCodec.DecodedCursor decoded = null;
+    Instant cursorLastActive = null;
     if (effective.cursor() != null) {
       decoded = cursorCodec.decode(effective.cursor(), effective, current);
       SessionEntity anchor = repository.findById(decoded.sessionId()).orElse(null);
       if (anchor == null
-          || !anchor.getLastActiveAt().equals(decoded.lastActiveAt())
+          || !SessionCursorCodec.normalizeToMillis(anchor.getLastActiveAt())
+              .equals(SessionCursorCodec.normalizeToMillis(decoded.lastActiveAt()))
           || !DefaultAccessAuthorizer.visible(current, restore(anchor))) {
         throw new InvalidSessionCursorException("游标锚点已失效");
       }
+      // 游标载荷只保存毫秒，但 Keyset 必须与 SQL 的原始排序键一致：直接使用锚点行落库时的完整时间，
+      // 这样 PostgreSQL 既有行的微秒残留、以及同一毫秒内的多行都不会被 < 条件跳过。
+      cursorLastActive = anchor.getLastActiveAt();
     }
     String owner = current.isAuthenticated() && current.id() != null ? current.id() : "";
     Set<String> allowedAgents =
@@ -355,7 +365,7 @@ public class JpaSessionManager
             effective.activeBefore(),
             keyword,
             decoded != null,
-            decoded == null ? null : decoded.lastActiveAt(),
+            cursorLastActive,
             decoded == null ? null : decoded.sessionId(),
             page);
     boolean hasMore = rows.size() > effective.limit();
@@ -403,7 +413,7 @@ public class JpaSessionManager
     }
     entity.setMessagesJson(writeMessages(session.messages()));
     entity.setStatus(session.status());
-    entity.setLastActiveAt(session.lastActiveAt());
+    entity.setLastActiveAt(SessionCursorCodec.normalizeToMillis(session.lastActiveAt()));
     if (session.ownerPrincipalId() != null && !session.ownerPrincipalId().isBlank()) {
       entity.setOwnerPrincipalId(session.ownerPrincipalId());
       entity.setVisibility(session.visibility().dbValue());

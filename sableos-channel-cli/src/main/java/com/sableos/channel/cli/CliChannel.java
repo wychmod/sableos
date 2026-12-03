@@ -35,7 +35,9 @@ import java.nio.charset.Charset;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 
 /**
  * {@code sableos chat} 的交互通道（技术方案 §8.4）：读 stdin、写 stdout，维护当前 Session，每行交给引擎，{@code /quit} 退出。
@@ -53,6 +55,7 @@ public class CliChannel {
   private static final String ENTRY_POINT_CLI = "cli";
   private static final String VIEW_DETAIL = "detail";
   private static final String VIEW_COMPACT = "compact";
+  private static final String ARG_SEPARATOR = "\\s+";
 
   private final AgentService agentService;
   private final SessionManager sessionManager;
@@ -237,7 +240,7 @@ public class CliChannel {
         printHelp(session, out);
         return session;
       case "/sessions":
-        return selectAndContinue(session, options, input, out);
+        return selectAndContinue(session, options, args, input, out);
       case "/new":
         Session fresh = openConversation(session.profileName(), options.userId(), true, null, out);
         return fresh == null ? session : fresh;
@@ -278,10 +281,17 @@ public class CliChannel {
   }
 
   private Session selectAndContinue(
-      Session current, CliChatOptions options, TerminalInputArbiter input, PrintStream out) {
+      Session current,
+      CliChatOptions options,
+      String keyword,
+      TerminalInputArbiter input,
+      PrintStream out) {
+    // /sessions 后的非空词是本次搜索关键词，覆盖启动时 --keyword；其余筛选保持启动口径。
+    String effectiveKeyword =
+        keyword == null || keyword.isBlank() ? options.filterKeyword() : keyword.trim();
     SessionQuery query =
         new SessionQuery(
-            options.filterKeyword(),
+            effectiveKeyword,
             options.filterAgent(),
             options.filterStatus(),
             null,
@@ -423,10 +433,76 @@ public class CliChannel {
   private static String expandCommand(TerminalShortcutCommand command, String args) {
     String argument = args == null ? "" : args;
     if (command.kind() == com.sableos.core.terminal.ShortcutKind.CUSTOM_TOOL) {
-      return "请使用工具 " + command.targetTool() + " 完成以下请求：" + argument;
+      return expandCustomTool(command, argument);
     }
     String template = command.promptTemplate() == null ? argument : command.promptTemplate();
     return template.replace("{args}", argument).replace("{files}", "");
+  }
+
+  private static String expandCustomTool(TerminalShortcutCommand command, String argument) {
+    Map<String, Object> defaults = command.defaultArgs();
+    if (defaults == null || defaults.isEmpty()) {
+      return "请使用工具 " + command.targetTool() + " 完成以下请求：" + argument;
+    }
+    Map<String, Object> merged = new TreeMap<>(defaults);
+    String instruction = applyShortcutOverrides(merged, argument);
+    StringBuilder request =
+        new StringBuilder("请使用工具 ")
+            .append(command.targetTool())
+            .append(" 完成以下请求：参数：")
+            .append(renderShortcutArgs(merged));
+    if (!instruction.isBlank()) {
+      request.append("；补充说明：").append(instruction);
+    }
+    return request.toString();
+  }
+
+  /** 用户参数中的 {@code key=value} 覆盖同名默认值；其余词按自由说明保留。 */
+  private static String applyShortcutOverrides(Map<String, Object> merged, String argument) {
+    StringBuilder instruction = new StringBuilder();
+    for (String token : argument.split(ARG_SEPARATOR)) {
+      if (token.isBlank()) {
+        continue;
+      }
+      int separator = token.indexOf('=');
+      if (separator > 0) {
+        String key = token.substring(0, separator).trim();
+        if (!key.isEmpty()) {
+          merged.put(key, token.substring(separator + 1).trim());
+          continue;
+        }
+      }
+      if (instruction.length() > 0) {
+        instruction.append(' ');
+      }
+      instruction.append(token);
+    }
+    return instruction.toString();
+  }
+
+  /** 键排序后再渲染，避免 Map.copyOf 的迭代顺序让同一配置产生不同提示。 */
+  private static String renderShortcutArgs(Map<String, Object> args) {
+    StringBuilder rendered = new StringBuilder();
+    for (Map.Entry<String, Object> entry : args.entrySet()) {
+      if (rendered.length() > 0) {
+        rendered.append(", ");
+      }
+      rendered.append(entry.getKey()).append('=').append(renderArgValue(entry.getValue()));
+    }
+    return rendered.toString();
+  }
+
+  private static String renderArgValue(Object value) {
+    if (value == null) {
+      return "null";
+    }
+    String text = String.valueOf(value);
+    boolean needsQuote =
+        text.isEmpty() || text.chars().anyMatch(Character::isWhitespace) || text.indexOf(',') >= 0;
+    if (!needsQuote) {
+      return text;
+    }
+    return '"' + text.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
   }
 
   @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(

@@ -131,6 +131,49 @@ class JpaSessionSearchTest {
   }
 
   @Test
+  @DisplayName("同一毫秒内的多行按 sessionId 稳定翻页，无重复无遗漏")
+  void paginatesRowsSharingSameMillisecond() {
+    Instant sharedMillisecond = BASE.plusMillis(123);
+    save(
+        "same-ms-c",
+        "agent-alpha",
+        sharedMillisecond.plusNanos(300_000),
+        "unprotected",
+        null,
+        "active");
+    save(
+        "same-ms-b",
+        "agent-alpha",
+        sharedMillisecond.plusNanos(200_000),
+        "unprotected",
+        null,
+        "active");
+    save(
+        "same-ms-a",
+        "agent-alpha",
+        sharedMillisecond.plusNanos(100_000),
+        "unprotected",
+        null,
+        "active");
+    save("older", "agent-alpha", sharedMillisecond.minusMillis(1), "unprotected", null, "active");
+
+    List<String> collected = new ArrayList<>();
+    String cursor = null;
+    do {
+      SessionPage page =
+          sessionManager.search(new SessionQuery(null, null, null, null, null, cursor, 2), USER_A);
+      collected.addAll(ids(page));
+      cursor = page.nextCursor();
+      if (!page.hasMore()) {
+        assertThat(page.nextCursor()).isNull();
+      }
+    } while (cursor != null);
+
+    assertThat(collected).containsExactly("same-ms-c", "same-ms-b", "same-ms-a", "older");
+    assertThat(new HashSet<>(collected)).hasSize(collected.size());
+  }
+
+  @Test
   @DisplayName("换筛选、换主体、锚点漂移或锚点被删都使游标失效")
   void invalidCursorRejected() {
     for (int index = 0; index < 5; index++) {

@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 /** 026：跳过补全直接键入未授权快捷命令时仍实时拒绝，落 DENIED 审计且不调用引擎。 */
 class CliCompletionAndShortcutAuthzTest {
@@ -110,5 +111,62 @@ class CliCompletionAndShortcutAuthzTest {
             eq(ToolExecutionMode.DENIED),
             eq(0L));
     assertThat(buf.toString(StandardCharsets.UTF_8)).contains("命令被拒绝").contains("未授权");
+  }
+
+  @Test
+  @DisplayName("CUSTOM_TOOL 快捷命令应用 defaultArgs，用户同名参数覆盖默认值")
+  void customToolAppliesDefaultArgsAndUserOverride() {
+    Profile profile =
+        new Profile(
+            "agent-alpha", "测试", null, null, List.of("todo_list"), null, null, null, null, null);
+    when(profiles.get("agent-alpha")).thenReturn(profile);
+    when(authorization.authorizeExecution(any(), any(), eq("todo_list")))
+        .thenReturn(ToolAuthorizationDecision.allow());
+    TerminalShortcutCommand listTodos =
+        new TerminalShortcutCommand(
+            "list-todos",
+            "查看待办",
+            ShortcutKind.CUSTOM_TOOL,
+            null,
+            "todo_list",
+            Set.of("todo_list"),
+            Map.of("status", "open", "limit", 10),
+            true);
+    ShortcutCommandRegistry registry =
+        new ShortcutCommandRegistry(List.of(listTodos), authorization);
+    Session session = new Session("cli:user-a:agent-alpha:current", "agent-alpha", "cli", "user-a");
+    when(sessionManager.open("cli", "user-a", "agent-alpha", OpenIntent.USAGE)).thenReturn(session);
+
+    CliChannel channel =
+        new CliChannel(
+            agentService,
+            sessionManager,
+            new CliChannelDependencies(
+                null, null, null, registry, profiles, auditor, Principal.ANONYMOUS));
+    channel.run(
+        new CliChatOptions(
+            "agent-alpha",
+            "user-a",
+            false,
+            null,
+            false,
+            null,
+            null,
+            null,
+            TerminalRenderMode.PLAIN,
+            20),
+        new SequentialTerminalInputArbiter(
+            new BufferedReader(new StringReader("/list-todos limit=50 note=weekly\n/quit\n")),
+            new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)),
+        new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+
+    ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+    verify(agentService).process(eq(session), prompt.capture());
+    assertThat(prompt.getValue())
+        .contains("todo_list")
+        .contains("status=open")
+        .contains("limit=50")
+        .doesNotContain("limit=10")
+        .contains("note=weekly");
   }
 }

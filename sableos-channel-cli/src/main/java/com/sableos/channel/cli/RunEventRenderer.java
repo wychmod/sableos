@@ -34,6 +34,9 @@ public final class RunEventRenderer {
   private String currentRunId;
   private long lastSeq;
 
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "确认误报：PrintStream 是构造注入的共享输出协作者，本类只在写锁内使用且不向调用方暴露；" + "终端渲染必须与交互循环共享同一输出端。")
   public RunEventRenderer(PrintStream out, TerminalRenderMode renderMode) {
     this.out = Objects.requireNonNull(out, "out 不能为空");
     this.renderMode = renderMode == null ? TerminalRenderMode.PLAIN : renderMode;

@@ -13,7 +13,9 @@ import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionListItem;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.session.SessionPage;
+import com.sableos.core.session.SessionQuery;
 import com.sableos.core.terminal.SequentialTerminalInputArbiter;
 import com.sableos.core.terminal.TerminalRenderMode;
 import java.io.BufferedReader;
@@ -26,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 /** 026：启动即选择会话，选中复用显式继续路径，取消不新建。 */
 class CliInteractiveSessionSelectTest {
@@ -77,6 +80,56 @@ class CliInteractiveSessionSelectTest {
     assertThat(buf.toString(StandardCharsets.UTF_8)).contains("未选择会话。");
   }
 
+  @Test
+  @DisplayName("/sessions <keyword> 覆盖启动关键词，其余筛选保持不变")
+  void sessionsCommandKeywordOverridesStartupFilter() {
+    SessionQuery captured = runSessionsCommand("/sessions 进度\n1\n/quit\n");
+
+    assertThat(captured.keyword()).isEqualTo("进度");
+    assertThat(captured.profileName()).isEqualTo("agent-alpha");
+    assertThat(captured.status()).isEqualTo("active");
+    assertThat(captured.limit()).isEqualTo(7);
+  }
+
+  @Test
+  @DisplayName("空 /sessions 保留启动关键词")
+  void emptySessionsCommandKeepsStartupFilter() {
+    SessionQuery captured = runSessionsCommand("/sessions\n1\n/quit\n");
+
+    assertThat(captured.keyword()).isEqualTo("启动关键词");
+  }
+
+  private SessionQuery runSessionsCommand(String script) {
+    SessionListItem item =
+        new SessionListItem(
+            "cli:user-a:agent-alpha:matched",
+            "agent-alpha",
+            "cli",
+            "user-a",
+            "active",
+            Instant.parse("2026-01-01T00:00:00Z"),
+            Instant.parse("2026-01-02T00:00:00Z"),
+            2,
+            null,
+            SessionVisibility.UNPROTECTED);
+    when(sessionManager.search(any(), any()))
+        .thenReturn(new SessionPage(List.of(item), null, false, 7));
+    Session existing = new Session(item.id(), "agent-alpha", "cli", "user-a");
+    when(sessionManager.get(item.id())).thenReturn(Optional.of(existing));
+    when(sessionManager.open("cli", "user-a", "agent-alpha", OpenIntent.USAGE))
+        .thenReturn(existing);
+
+    CliChannel channel = channelWithDependencies();
+    channel.run(
+        options(false, "启动关键词", "agent-alpha", "active", 7),
+        arbiter(script),
+        sink(new ByteArrayOutputStream()));
+
+    ArgumentCaptor<SessionQuery> query = ArgumentCaptor.forClass(SessionQuery.class);
+    verify(sessionManager).search(query.capture(), any());
+    return query.getValue();
+  }
+
   private CliChannel channelWithDependencies() {
     return new CliChannel(
         agentService,
@@ -85,17 +138,22 @@ class CliInteractiveSessionSelectTest {
   }
 
   private static CliChatOptions options(boolean select) {
+    return options(select, null, null, null, 20);
+  }
+
+  private static CliChatOptions options(
+      boolean select, String keyword, String agent, String status, int pageSize) {
     return new CliChatOptions(
         "agent-alpha",
         "user-a",
         false,
         null,
         select,
-        null,
-        null,
-        null,
+        agent,
+        status,
+        keyword,
         TerminalRenderMode.PLAIN,
-        20);
+        pageSize);
   }
 
   private static SequentialTerminalInputArbiter arbiter(String script) {
