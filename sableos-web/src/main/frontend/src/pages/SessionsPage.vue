@@ -150,6 +150,7 @@ async function openById(rawId: string = sessionInput.value): Promise<void> {
   sessionError.value = null
   sendError.value = null
   archiveError.value = null
+  resetLiveProgress()
 
   try {
     const session = await getSession(id)
@@ -233,11 +234,7 @@ async function sendMessage(): Promise<void> {
   const sessionId = currentSession.value.id
   sending.value = true
   sendError.value = null
-  liveText.value = ''
-  liveTools.value = []
-  liveStatus.value = ''
-  livePartial.value = false
-  liveRunId.value = ''
+  resetLiveProgress()
 
   try {
     if (bearerToken()) {
@@ -347,6 +344,14 @@ async function confirmArchive(): Promise<void> {
   }
 }
 
+function resetLiveProgress(): void {
+  liveText.value = ''
+  liveTools.value = []
+  liveStatus.value = ''
+  livePartial.value = false
+  liveRunId.value = ''
+}
+
 function clearSessionView(): void {
   currentSession.value = null
   sessionError.value = null
@@ -354,6 +359,7 @@ function clearSessionView(): void {
   sessionInputError.value = ''
   messageDraft.value = ''
   sendError.value = null
+  resetLiveProgress()
   void router.replace({ name: 'sessions' })
 }
 

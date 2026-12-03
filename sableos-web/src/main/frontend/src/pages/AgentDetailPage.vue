@@ -211,6 +211,7 @@ const cancelling = ref(false)
 async function loadSession(): Promise<void> {
   sessionLoading.value = true
   sessionError.value = null
+  resetLiveProgress()
   try {
     session.value = await getAgentSession(agentName.value)
   } catch (error) {
@@ -218,6 +219,14 @@ async function loadSession(): Promise<void> {
   } finally {
     sessionLoading.value = false
   }
+}
+
+function resetLiveProgress(): void {
+  liveText.value = ''
+  liveTools.value = []
+  liveStatus.value = ''
+  livePartial.value = false
+  liveRunId.value = ''
 }
 
 async function sendSession(): Promise<void> {
@@ -228,11 +237,7 @@ async function sendSession(): Promise<void> {
     return
   }
   sessionSending.value = true
-  liveText.value = ''
-  liveTools.value = []
-  liveStatus.value = ''
-  livePartial.value = false
-  liveRunId.value = ''
+  resetLiveProgress()
   try {
     if (bearerToken()) {
       await streamAgentSessionRun(agentName.value, content, (event) => {
