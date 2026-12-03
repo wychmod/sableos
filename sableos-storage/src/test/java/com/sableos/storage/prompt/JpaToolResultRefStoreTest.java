@@ -201,6 +201,33 @@ class JpaToolResultRefStoreTest {
     assertThat(content.unavailableReason()).isNotBlank();
   }
 
+  @Test
+  @DisplayName("Minor 7：入库复用调用方 refId，与片段里写的引用 ID 一致")
+  void getOrCreate_reusesCallerRefId() {
+    String original = "正文".repeat(50);
+    seedSessionWithToolResult(SESSION_A, original);
+    String refId = "tref_0123456789abcdef";
+
+    ToolResultRef ref =
+        store.getOrCreate(
+            new ToolResultRefStore.CreateToolResultRefCommand(
+                refId,
+                SESSION_A,
+                "run-1",
+                null,
+                "call-1",
+                2,
+                "web_fetch",
+                original,
+                10,
+                "[snippet ref_id: " + refId + "]",
+                null));
+
+    assertThat(ref.refId()).isEqualTo(refId);
+    assertThat(store.find(SESSION_A, refId)).isPresent();
+    assertThat(store.readContent(SESSION_A, refId, 0, 10)).isPresent();
+  }
+
   private void seedSessionWithToolResult(String sessionId, String toolContent) {
     Session session = new Session(sessionId, "daily", "web", sessionId.split(":")[1]);
     session.appendUserMessage("抓取网页");

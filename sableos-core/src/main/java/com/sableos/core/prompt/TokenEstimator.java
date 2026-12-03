@@ -23,6 +23,20 @@ public interface TokenEstimator {
   /** 返回未乘在线校准系数与安全倍率的原始启发式估算值，供收到真实 Usage 时计算观察比率。 */
   int estimateRawHeuristic(String text);
 
+  /**
+   * 估算一次真实请求的原始启发式输入 token（正文 + 本次注入的工具定义）。
+   *
+   * <p>校准的分子是上游真实 {@code promptTokens}，它包含工具 schema；分母必须同口径，否则工具越多观察比率越高，校准系数被系统性抬高，
+   * 造成过度裁剪甚至误报超限。默认实现只算正文，供非启发式实现保守复用。
+   *
+   * @param text 最终提示词正文
+   * @param tools 本次注入的工具定义；null / 空表按无工具处理
+   * @return 非负的原始启发式估算值
+   */
+  default int estimateRawPromptTokens(String text, List<SableTool> tools) {
+    return estimateRawHeuristic(text);
+  }
+
   /** 估算本次可用工具定义（名称、描述、JSON schema）的 token 占用（已含安全倍率与校准）。 */
   int estimateToolSchemas(String providerName, String modelName, List<SableTool> tools);
 

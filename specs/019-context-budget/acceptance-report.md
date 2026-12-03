@@ -93,6 +93,24 @@ mvn -B -o test -pl sableos-boot -DexcludedGroups= -Dgroups=integration -Dtest=Co
 | TC-019-03 | 内置工具 `ToolResultRefToolsTest`：同会话分页读取、页眉 `[refId=… offset=… returned=…/… hasMore=… status=…]`、跨会话拒绝、缺会话上下文拒绝且零读取、`EXPIRED` 显式提示、「`maxChars` 钳到 16000、负偏移按 0」；Web `ToolRefApiControllerTest`：401 不查引用表、跨会话 403 零内容泄露、属主 200 五字段信封、借会话 B 探测 404、分页越界 400、会话不存在 404；存储 `JpaToolResultRefStoreTest`：V9 建表、幂等登记、跨会话拒绝、缓存失效回退原文、双源缺失返回结构化状态；集成 `tc019_03_refIsolationRawHistoryAndCacheExpiryFallback`：属主完整回查、`find`/`readContent` 跨会话为空、JDBC 模拟缓存失效后回退（`FALLBACK_RAW_RECORD`）内容与原文一致、会话历史仍是完整原文。 | Web 端点为 `MockMvcBuilders.standaloneSetup`，鉴权用容器同一 `DefaultAccessAuthorizer`。 |
 | TC-019-04 | 单测 `SessionSummarizerTest#summaryLifecycleVersionBindingAndFailureFallback`、`#summaryFailure_fallsBackWithoutTouchingOriginal`、`#invalidSummary_isInvalidatedAndNotUsed`；存储 `JpaSessionSummaryStoreTest`：落库与重启恢复（含 `runId` 随摘要持久化）、`saveActive` 置旧摘要 `SUPERSEDED` 且单 `ACTIVE`、`recordFailure` 不动 `ACTIVE`（`FAILED` 记录同样带 `runId`）、`markInvalidated` 移除 `ACTIVE`；集成 `tc019_04_summaryRestartContinuationAndFailureFallback`：首次组装后 `findLatestActive` 为 `ACTIVE` 且摘要含 `DECISION_ALPHA_2026`、`HistoryUnit.digest(messages, coveredUntilIndex) == coveredDigest`；重建 `PromptBuilder`（模拟重启）后上下文同时含 `RECENT_TASK_BETA` 与 `DECISION_ALPHA_2026`；失败摘要落 `FAILED` 记录而原 `ACTIVE` 仍在；`session.messages()` 原文未改写。 | 集成剧本以「重建 PromptBuilder + 同库存储」模拟重启（等价于重建 Spring 上下文对摘要层的影响）；`llm_calls` 关联由 `ProviderBackedSessionSummarizer` 走 `ProviderService.chat` + `RunContext` 保证（既有 `LlmCallAuditor` 自动写 `session_id`/`trace_id`/`run_id`），`session_summaries.run_id` 由 `JpaSessionSummaryStoreTest` 断言持久化。 |
 
+## 复核修复（2026-12-03 第二轮）
+
+独立复核在本 PR 内报出 5 个 Minor 与 4 个 Major，逐条核实全部成立，已修复并补回归：
+
+| 编号 | 缺陷 | 修复 | 回归用例 |
+| --- | --- | --- | --- |
+| Minor 5 | 工具结果略超额度时固定取 400/200 字符，原文短于固定引用头时片段反而更长 | `ToolResultRefSnippetFormatter.format` 保证片段长度恒不超原文：按 `min(阈值, 原文)` 取值，不短于原文则逐半收缩，最终退化为 `compact()`；`renderUnit` 仅在片段确实更省时才替换并登记 | `PromptBuilderBudgetTest#snippetNeverLongerThanOriginal` |
+| Minor 6 | 越限文案固定说「必需输入 + 预留超过窗口」，渲染越限时数字对不上 | `BudgetBreakdown.describeOverflow` 按真实构成输出：必需段超限说「必需输入 + 预留」；渲染越限说「总输入（必需 + 摘要 + 历史）+ 预留」；超出量恒为「实际总占用 − 窗口」 | `PromptBuilderBudgetTest#overflowMessage_reportsActualComposition` |
+| Minor 7 | 入库片段里的 ref_id 与行内引用不一致（存储层另生成一个） | `CreateToolResultRefCommand` 增加可选 `refId` 并保留旧 10 参构造；`JpaToolResultRefStore` 原样复用调用方 refId | `JpaToolResultRefStoreTest#getOrCreate_reusesCallerRefId` |
+| Minor 8 | 装不下 / 被裁掉的历史单元仍登记引用并计数 | 渲染与提交拆分：`renderUnit` 只产待提交草案，`commitUnit` 仅在单元确定入选后落库；被裁单元不登记、不计入 `referencedToolResultCount` | `PromptBuilderBudgetTest#trimmedHistoryLeavesNoOrphanRefs` |
+| Minor 9 | 历史选择注释写「整组跳过」，代码 `break` 丢弃更早还能装下的内容 | 改为 `continue`：装不下的单元整组跳过，继续尝试更早单元 | `PromptBuilderBudgetTest#selectHistory_skipsUnfitUnitAndKeepsEarlierOne` |
+| Major 1 | 摘要失败/装不下时覆盖边界照旧推进，`(旧边界, 新边界)` 的消息既没进摘要也没进历史 | 边界推进与「生成成功 + 落库成功 + 本轮确实注入」绑定：`SummaryRegeneration` 新增 `injected`，失败/回退分支一律保持旧边界返回旧摘要 | `SessionSummarizerTest#summaryFailure_doesNotAdvanceCoverageBoundary` |
+| Major 2 | `summary.enabled=false` 只拦再生成，仍注入既有 ACTIVE 摘要 | `applySummary` 入口先判 `summaryEnabled`，为 false 时不注入、不生成，直接走纯历史裁剪 | `SessionSummarizerTest#summaryDisabled_doesNotInjectActiveSummary` |
+| Major 3 | 当前轮每个工具单元都拿完整 flexible 预算，多个大结果相加越限并直接失败 | 维护 `remaining` 并按实际占用累计扣减；工具结果按收缩阶梯逐级压缩（默认节选 → 逐半收缩 → 紧凑引用头），仍不省才保留原文 | `PromptBuilderBudgetTest#currentTurnToolResults_shareRemainingBudget` |
+| Major 4 | 校准分母只算正文，`promptTokens` 含工具 schema，工具多时 factor 被系统性抬高 | `TokenEstimator` 新增 `estimateRawPromptTokens(text, tools)`，`CalibratingTokenEstimator` 计入工具 schema，与分子同口径；`buildWithBudget` 改用它 | `PromptBuilderBudgetTest#calibrationDenominator_includesToolSchemas` |
+
+复核后 `mvn -B clean verify` 与 `ContextBudgetIntegrationTest`（4/4）均全绿。
+
 ## 条件与后续
 
 - 首版单实例。内存中的 EMA 校准随进程重启重置，属可接受的有意取舍（重启后回到保守启发式）。

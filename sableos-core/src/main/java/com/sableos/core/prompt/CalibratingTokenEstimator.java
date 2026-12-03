@@ -108,6 +108,20 @@ public final class CalibratingTokenEstimator implements TokenEstimator {
     if (tools == null || tools.isEmpty()) {
       return 0;
     }
+    return estimateText(providerName, modelName, joinedSchemaText(tools));
+  }
+
+  @Override
+  public int estimateRawPromptTokens(String text, List<SableTool> tools) {
+    int raw = estimateRawHeuristic(text);
+    if (tools == null || tools.isEmpty()) {
+      return raw;
+    }
+    return raw + estimateRawHeuristic(joinedSchemaText(tools));
+  }
+
+  /** 与 {@link #estimateToolSchemas} 同口径拼接工具定义文本（原始估算与校准后估算共用）。 */
+  private static String joinedSchemaText(List<SableTool> tools) {
     StringBuilder joined = new StringBuilder();
     for (SableTool tool : tools) {
       joined
@@ -118,7 +132,7 @@ public final class CalibratingTokenEstimator implements TokenEstimator {
           .append(tool.getInputSchema() == null ? "" : tool.getInputSchema())
           .append('\n');
     }
-    return estimateText(providerName, modelName, joined.toString());
+    return joined.toString();
   }
 
   @Override

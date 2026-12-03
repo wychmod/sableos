@@ -26,18 +26,44 @@ public final class ToolResultRefSnippetFormatter {
   /**
    * 生成受控片段。
    *
+   * <p>片段永远不比原文更长：首尾节选按 {@code min(上限, 原文长度)} 取值，且当完整片段（含固定引用头）不短于原文时， 收缩首尾节选直到片段短于原文；仍不短于原文则退化为
+   * {@link #compact(ToolResultRef)}，绝不出现「压缩后反而更长」。
+   *
    * @param ref 引用元数据
    * @param originalContent 工具实际返回内容
    * @param headChars 首部保留字符数上限
    * @param tailChars 尾部保留字符数上限
-   * @return 确定性受控片段文本
+   * @return 确定性受控片段文本；长度恒不超过原文（原文极短时原样返回）
    */
   public static String format(
       ToolResultRef ref, String originalContent, int headChars, int tailChars) {
     String content = originalContent == null ? "" : originalContent;
     int total = content.length();
+    String compact = compact(ref);
+    if (total <= compact.length()) {
+      // 原文短到装不下引用头本身：任何片段都会更长，直接返回原文（调用方据此保留原文）。
+      return content;
+    }
+    String best = "";
     int head = Math.max(0, Math.min(headChars, total));
     int tail = Math.max(0, Math.min(tailChars, total - head));
+    while (true) {
+      String candidate = render(ref, content, head, tail, total);
+      if (candidate.length() < total) {
+        best = candidate;
+        break;
+      }
+      if (head == 0 && tail == 0) {
+        return compact;
+      }
+      // 片段仍不短于原文：首尾各缩一半后重试（至少各减 1），保证单调收敛。
+      head = Math.max(0, head - Math.max(1, head / 2));
+      tail = Math.max(0, tail - Math.max(1, tail / 2));
+    }
+    return best;
+  }
+
+  private static String render(ToolResultRef ref, String content, int head, int tail, int total) {
     String headText = safeSubstring(content, 0, head);
     String tailText = tail == 0 ? "" : safeSubstring(content, total - tail, total);
 

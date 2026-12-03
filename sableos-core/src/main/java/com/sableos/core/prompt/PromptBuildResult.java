@@ -8,8 +8,8 @@ import java.util.List;
  *
  * @param request 拼装完成的 Provider 请求
  * @param breakdown 本次预算分配快照
- * @param rawHeuristicPromptTokens 不含校准与安全倍率的原始启发式估算，供收到真实 {@code Usage} 后回传 {@link
- *     TokenEstimator#recordActualUsage}
+ * @param rawHeuristicPromptTokens 不含校准与安全倍率的原始启发式估算（正文 + 工具定义，与上游 {@code promptTokens} 同口径），供收到真实
+ *     {@code Usage} 后回传 {@link TokenEstimator#recordActualUsage}
  * @param toolResultRefs 本轮涉及的引用
  * @param appliedSummary 采用的 ACTIVE 摘要（未采用时为 null）
  */

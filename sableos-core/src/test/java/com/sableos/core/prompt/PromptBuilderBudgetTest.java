@@ -441,6 +441,174 @@ class PromptBuilderBudgetTest {
     }
   }
 
+  @Test
+  @DisplayName("Minor 5：受控片段永不比原文更长，替换后上下文不会变大")
+  void snippetNeverLongerThanOriginal() {
+    String original = repeat("短内容", 100);
+    ToolResultRef draft = draftFor("session-short", original);
+    String snippet = ToolResultRefSnippetFormatter.format(draft, original, 400, 200);
+    String compact = ToolResultRefSnippetFormatter.compact(draft);
+
+    assertThat(snippet.length()).isLessThanOrEqualTo(original.length());
+    assertThat(compact.length()).isLessThanOrEqualTo(original.length());
+
+    // 渲染路径：任何一个进入上下文的大结果，替换后的文本都不比原文长
+    Session session = new Session("session-short", "daily-agent", "web", "alice");
+    session.appendUserMessage("查一下");
+    session.appendAssistantMessage(
+        new com.sableos.core.provider.ProviderResponse(
+            null, List.of(new ToolCallRequest("c1", "web_fetch", "{}")), null));
+    session.appendToolResult("web_fetch", ToolResult.success(original));
+
+    PromptBuildResult built =
+        builder(smallWindow(), new InMemoryRefStore()).buildWithBudget(session, profile());
+
+    // 任何进入上下文的引用，其片段都不比原文长（必要时退化为紧凑引用头）
+    for (ToolResultRef ref : built.toolResultRefs()) {
+      assertThat(ref.snippetText().length()).isLessThanOrEqualTo(ref.originalChars());
+    }
+  }
+
+  private static ToolResultRef draftFor(String sessionId, String content) {
+    return new ToolResultRef(
+        ToolResultRefIds.newRefId(),
+        sessionId,
+        null,
+        null,
+        null,
+        2,
+        "web_fetch",
+        content.length(),
+        0,
+        "",
+        "sha",
+        "INLINE_CACHE",
+        null,
+        ToolResultRefStatus.AVAILABLE,
+        java.time.Instant.now(),
+        java.time.Instant.now().plusSeconds(3600));
+  }
+
+  @Test
+  @DisplayName("Minor 6：渲染越限的提示按实际总输入构成输出，数字自洽")
+  void overflowMessage_reportsActualComposition() {
+    BudgetBreakdown rendered =
+        new BudgetBreakdown(
+            "mock",
+            "small",
+            false,
+            false,
+            2048,
+            512,
+            1536,
+            100,
+            100,
+            100,
+            158,
+            24,
+            0,
+            1580,
+            1904,
+            0,
+            0,
+            true,
+            368,
+            List.of("currentTask"));
+    String message = rendered.describeOverflow();
+    assertThat(message).contains("总输入", "1904", "512", "2048", "超出 368");
+    assertThat(message).doesNotContain("必需输入(482)");
+  }
+
+  @Test
+  @DisplayName("Minor 8：被裁掉的历史单元不登记引用、不计入引用统计")
+  void trimmedHistoryLeavesNoOrphanRefs() {
+    Session session = new Session("session-orphan", "daily-agent", "web", "alice");
+    // 早期一段大文本单元（非工具结果，无法压缩）：预算内整组放不下，应被跳过
+    session.appendUserMessage(repeat("早期无关内容", 2000));
+    session.appendUserMessage("中间问题");
+    session.appendUserMessage("当前任务");
+    InMemoryRefStore refStore = new InMemoryRefStore();
+
+    PromptBuildResult built = builder(smallWindow(), refStore).buildWithBudget(session, profile());
+
+    assertThat(built.request().content()).doesNotContain("早期无关内容");
+    assertThat(refStore.list()).isEmpty();
+    assertThat(built.breakdown().referencedToolResultCount()).isZero();
+  }
+
+  @Test
+  @DisplayName("Minor 9：遇到装不下的单元整组跳过并继续尝试更早的单元")
+  void selectHistory_skipsUnfitUnitAndKeepsEarlierOne() {
+    Session session = new Session("session-skip", "daily-agent", "web", "alice");
+    // 最早：一小段可装下的历史
+    session.appendUserMessage("很早的小问题");
+    // 中间：一个超大工具组，装不下
+    session.appendUserMessage("中间大任务");
+    session.appendAssistantMessage(
+        new com.sableos.core.provider.ProviderResponse(
+            null, List.of(new ToolCallRequest("big-1", "web_fetch", "{}")), null));
+    session.appendToolResult("web_fetch", ToolResult.success(repeat("大结果", 2000)));
+    // 当前任务
+    session.appendUserMessage("当前任务");
+    InMemoryRefStore refStore = new InMemoryRefStore();
+
+    PromptBuildResult built = builder(smallWindow(), refStore).buildWithBudget(session, profile());
+    String content = built.request().content();
+
+    assertThat(content).contains("User: 当前任务");
+    // 大组被整组跳过，但更早的小问句仍被装入（continue 而非 break）
+    assertThat(content).contains("User: 很早的小问题");
+    assertThat(content).doesNotContain("Tool[web_fetch]: Tool[web_fetch]");
+  }
+
+  @Test
+  @DisplayName("Major 3：当前轮多个大结果按剩余预算累计扣减，不会相加越限")
+  void currentTurnToolResults_shareRemainingBudget() {
+    Session session = sessionWithThreeLongPages();
+    InMemoryRefStore refStore = new InMemoryRefStore();
+
+    PromptBuildResult built = builder(smallWindow(), refStore).buildWithBudget(session, profile());
+
+    assertThat(built.breakdown().totalWithReservedOutput())
+        .isLessThanOrEqualTo(built.breakdown().modelWindowTokens());
+    // 三个大结果都被压缩为各自的引用
+    assertThat(built.toolResultRefs()).hasSize(3);
+  }
+
+  @Test
+  @DisplayName("Major 4：校准分母计入工具 schema，工具越多不会系统性抬高系数")
+  void calibrationDenominator_includesToolSchemas() {
+    CalibratingTokenEstimator estimator = new CalibratingTokenEstimator(smallWindow());
+    String text = "正文";
+    int withoutTools = estimator.estimateRawPromptTokens(text, List.of());
+    int withTools = estimator.estimateRawPromptTokens(text, List.of(webFetchTool()));
+
+    assertThat(withTools).isGreaterThan(withoutTools);
+    // 分子与分母同口径：用含工具的分母校准，系数不会因为工具 schema 被放大。
+    estimator.recordActualUsage("mock", "small-window", withTools, withTools + 10);
+    assertThat(estimator.factorOf("mock", "small-window")).isLessThan(1.6);
+  }
+
+  private static Session sessionWithThreeLongPages() {
+    Session session = new Session("session-three", "daily-agent", "web", "alice");
+    session.appendUserMessage("把三份长网页汇总成今日日报");
+    session.appendAssistantMessage(
+        new com.sableos.core.provider.ProviderResponse(
+            null,
+            List.of(
+                new ToolCallRequest("call-a", "web_fetch", "{}"),
+                new ToolCallRequest("call-b", "web_fetch", "{}"),
+                new ToolCallRequest("call-c", "web_fetch", "{}")),
+            null));
+    session.appendToolResult("web_fetch", ToolResult.success(PAGE_A));
+    session.appendToolResult("web_fetch", ToolResult.success(PAGE_B));
+    session.appendToolResult(
+        "web_fetch",
+        ToolResult.success(
+            repeat("PAGE_C_HEAD ", 600) + "PAGE_C_MID_SECRET" + repeat(" PAGE_C_TAIL", 600)));
+    return session;
+  }
+
   /** 测试辅助：构造一条带工具调用的历史消息。 */
   @SuppressWarnings("unused")
   private static SessionMessage assistantWithCalls(ToolCallRequest... calls) {

@@ -58,6 +58,10 @@ public interface ToolResultRefStore {
   /**
    * 登记参数。
    *
+   * <p>{@code refId} 由调用方生成并同时写进 {@code snippetText}；存储实现必须原样使用它（不能自行另生成一个），否则入库片段里的 引用 ID
+   * 会与注入模型的行内引用不一致，用户按片段里的 ID 回查会 404。为 null 时由存储实现生成（仅测试/兼容路径）。
+   *
+   * @param refId 引用标识（可为 null，表示由实现生成）
    * @param sessionId 会话标识
    * @param runId 018 运行 ID（可为 null）
    * @param toolInvocationId 工具审计行 ID（可为 null）
@@ -70,6 +74,7 @@ public interface ToolResultRefStore {
    * @param expiresAt 派生缓存到期时间（可为 null）
    */
   record CreateToolResultRefCommand(
+      String refId,
       String sessionId,
       String runId,
       Long toolInvocationId,
@@ -79,5 +84,32 @@ public interface ToolResultRefStore {
       String originalContent,
       int originalTokensEst,
       String snippetText,
-      Instant expiresAt) {}
+      Instant expiresAt) {
+
+    /** 兼容旧 10 参调用：由存储实现生成 refId。 */
+    public CreateToolResultRefCommand(
+        String sessionId,
+        String runId,
+        Long toolInvocationId,
+        String toolCallId,
+        int messageIndex,
+        String toolName,
+        String originalContent,
+        int originalTokensEst,
+        String snippetText,
+        Instant expiresAt) {
+      this(
+          null,
+          sessionId,
+          runId,
+          toolInvocationId,
+          toolCallId,
+          messageIndex,
+          toolName,
+          originalContent,
+          originalTokensEst,
+          snippetText,
+          expiresAt);
+    }
+  }
 }

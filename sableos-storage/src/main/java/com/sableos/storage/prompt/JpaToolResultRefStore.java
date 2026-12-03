@@ -66,7 +66,11 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
       return toRef(existing.get());
     }
     ToolResultRefEntity entity = new ToolResultRefEntity();
-    entity.setRefId(ToolResultRefIds.newRefId());
+    // 必须复用调用方写进 snippetText 的同一个 refId，否则片段里的引用 ID 与行内引用不一致。
+    entity.setRefId(
+        command.refId() == null || command.refId().isBlank()
+            ? ToolResultRefIds.newRefId()
+            : command.refId());
     entity.setSessionId(command.sessionId());
     entity.setRunId(command.runId());
     entity.setToolInvocationId(command.toolInvocationId());

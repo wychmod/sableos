@@ -65,6 +65,9 @@ public final class PromptBuilder {
   /** 受控引用的最小内联成本（token）：任何压缩都不能低于它，否则片段头都装不下。 */
   static final int MIN_COMPACT_REF_TOKENS = 64;
 
+  /** 受控片段收缩阶梯数：默认节选装不下时逐级减半首尾字符数，最多再试这么多级。 */
+  static final int SNIPPET_SHRINK_STEPS = 4;
+
   private final ContextLoader contextLoader;
   private final ToolCatalog toolCatalog;
   private final MemoryProvider memoryProvider;
@@ -271,7 +274,8 @@ public final class PromptBuilder {
       throw budgetExceeded(context.overflowBreakdown(breakdown, mandatory));
     }
 
-    int raw = context.estimator().estimateRawHeuristic(finalContent);
+    // 与上游 promptTokens 同口径：正文 + 本次注入的工具定义（Major 4，避免工具多时系统性高估校准系数）。
+    int raw = context.estimator().estimateRawPromptTokens(finalContent, availableTools);
     ProviderRequest request = new ProviderRequest(finalContent, availableTools);
     return new PromptBuildResult(request, breakdown, raw, refs, summary.applied());
   }
@@ -473,23 +477,26 @@ public final class PromptBuilder {
   /** 当前轮（最后一个用户消息起）渲染结果。 */
   private record TurnRender(List<RenderedUnit> units, int tokens) {}
 
+  /**
+   * 渲染当前轮：每单元可用额度 = min(单单元上限, 剩余可编排预算)，并按实际占用累计扣减。
+   *
+   * <p>当前轮是必需内容，装不下也要保留；工具结果按收缩阶梯逐级压缩（默认节选 → 逐半收缩 → 紧凑引用头）， 不会因为多个大结果相加就越限直接失败（FR-002 / FR-004）。
+   */
   private TurnRender renderCurrentTurn(
       BudgetContext context, int flexible, List<ToolResultRef> refs) {
     List<RenderedUnit> rendered = new ArrayList<>();
     if (context.currentUnitIndex() < 0) {
       return new TurnRender(rendered, 0);
     }
+    int remaining = Math.max(0, flexible);
     int tokens = 0;
     for (int index = context.currentUnitIndex(); index < context.units().size(); index++) {
       HistoryUnit unit = context.units().get(index);
-      RenderedUnit one =
-          renderUnit(
-              context,
-              unit,
-              Math.max(flexible, MIN_COMPACT_REF_TOKENS * unit.messages().size()),
-              refs);
-      rendered.add(one);
-      tokens += one.tokens();
+      RenderedUnit one = renderUnit(context, unit, remaining);
+      RenderedUnit committed = commitUnit(context, one, refs);
+      rendered.add(committed);
+      remaining = Math.max(0, remaining - committed.tokens());
+      tokens += committed.tokens();
     }
     return new TurnRender(rendered, tokens);
   }
@@ -497,6 +504,11 @@ public final class PromptBuilder {
   /** 近期历史选择结果：选中的单元与实际裁剪掉的单元数。 */
   private record HistorySelection(List<RenderedUnit> units, int trimmedCount) {}
 
+  /**
+   * 近期历史：摘要覆盖区之后、当前任务单元之前，从新到旧整组装入。
+   *
+   * <p>装不下的单元<b>整组跳过</b>并继续尝试更早的单元（允许中间留空），以尽量多装；只有真正被选中的单元才登记引用 并计入统计，被裁掉的单元不产生孤儿引用（TC-019-03）。
+   */
   private HistorySelection selectRecentHistory(
       BudgetContext context, int historyStart, int historyBudget, List<ToolResultRef> refs) {
     List<RenderedUnit> chosen = new ArrayList<>();
@@ -508,15 +520,36 @@ public final class PromptBuilder {
     int budget = Math.max(0, historyBudget);
     int used = 0;
     for (int index = earlier.size() - 1; index >= 0; index--) {
-      RenderedUnit rendered =
-          renderUnit(context, earlier.get(index), Math.max(0, budget - used), refs);
-      if (rendered.tokens() > budget - used) {
-        break;
+      RenderedUnit candidate = renderUnit(context, earlier.get(index), budget - used);
+      if (candidate.tokens() > budget - used) {
+        // 整组跳过，继续尝试更早的单元；未选中的单元不落库、不计数。
+        continue;
       }
-      chosen.add(0, rendered);
-      used += rendered.tokens();
+      RenderedUnit committed = commitUnit(context, candidate, refs);
+      chosen.add(0, committed);
+      used += committed.tokens();
     }
     return new HistorySelection(chosen, earlier.size() - chosen.size());
+  }
+
+  /** 提交一个已确定进入上下文的单元的引用：落库并按最终 refId 对齐行内片段。 */
+  private RenderedUnit commitUnit(
+      BudgetContext context, RenderedUnit unit, List<ToolResultRef> refs) {
+    if (unit.pendingRefs().isEmpty()) {
+      return unit;
+    }
+    String text = unit.text();
+    List<ToolResultRef> savedRefs = new ArrayList<>(unit.pendingRefs().size());
+    for (PendingRef pending : unit.pendingRefs()) {
+      ToolResultRef saved = persistRef(context, pending);
+      savedRefs.add(saved);
+      if (!saved.refId().equals(pending.draft().refId())) {
+        // 复用已有行时最终 refId 可能不同：等长替换，token 估算不变。
+        text = text.replace(pending.draft().refId(), saved.refId());
+      }
+    }
+    refs.addAll(savedRefs);
+    return new RenderedUnit(text, unit.tokens(), List.of());
   }
 
   private static String assembleContent(
@@ -564,39 +597,33 @@ public final class PromptBuilder {
   /**
    * 把单个历史单元渲染成文本；单条工具结果若超过单结果额度，替换为受控片段 + 引用。
    *
-   * @param availableTokens 该单元可用的估算预算（仅用于计算单结果额度）
+   * <p>本方法只做渲染、不登记：只有调用方确定该单元会进入上下文后才调用 {@link #commitUnit} 落库， 避免被裁掉的历史单元留下孤儿引用（Minor
+   * 8）。片段若因固定引用头反而比原文更长，则直接保留原文（Minor 5）。
+   *
+   * @param availableTokens 该单元可用的剩余估算预算（用于计算单结果额度与收缩阶梯）
    */
-  private RenderedUnit renderUnit(
-      BudgetContext context, HistoryUnit unit, int availableTokens, List<ToolResultRef> refs) {
+  private RenderedUnit renderUnit(BudgetContext context, HistoryUnit unit, int availableTokens) {
     StringBuilder out = new StringBuilder();
     int tokens = 0;
+    List<PendingRef> pendingRefs = new ArrayList<>();
     for (SessionMessage message : unit.messages()) {
       String rendered;
       if (message.role() == MessageRole.TOOL) {
-        int perResultLimit =
-            Math.max(
-                MIN_COMPACT_REF_TOKENS,
-                Math.min(
-                    context.policy().perToolResultMaxTokens(),
-                    (int)
-                        Math.floor(
-                            Math.max(0, availableTokens)
-                                * context.policy().perToolResultMaxShare())));
-        int messageTokens = estimate(context, render(message));
-        if (messageTokens > perResultLimit) {
-          ToolResultRef ref = registerRef(context, message);
-          refs.add(ref);
-          rendered =
-              "Tool["
-                  + text(message.toolName())
-                  + "]: "
-                  + ToolResultRefSnippetFormatter.format(
-                      ref,
-                      text(message.content()),
-                      context.policy().snippetHeadChars(),
-                      context.policy().snippetTailChars());
+        int perResultLimit = perResultLimit(context, availableTokens);
+        String original = render(message);
+        if (estimate(context, original) > perResultLimit) {
+          PendingRef pending = draftRef(context, message);
+          String snippet =
+              snippetWithin(context, pending.draft(), text(message.content()), availableTokens);
+          if (estimate(context, snippet) < estimate(context, original)) {
+            pendingRefs.add(pending);
+            rendered = "Tool[" + text(message.toolName()) + "]: " + snippet;
+          } else {
+            // 片段不比原文更省，压缩没有意义：保留原文，也不登记引用。
+            rendered = original;
+          }
         } else {
-          rendered = render(message);
+          rendered = original;
         }
       } else {
         rendered = render(message);
@@ -608,10 +635,49 @@ public final class PromptBuilder {
       out.append(rendered);
       tokens += renderedTokens;
     }
-    return new RenderedUnit(out.toString(), tokens);
+    return new RenderedUnit(out.toString(), tokens, pendingRefs);
   }
 
-  private ToolResultRef registerRef(BudgetContext context, SessionMessage message) {
+  /** 单条工具结果允许内联的上限：min(策略单结果上限, 剩余预算 × 单结果最大占比)，不低于紧凑引用头成本。 */
+  private static int perResultLimit(BudgetContext context, int availableTokens) {
+    return Math.max(
+        MIN_COMPACT_REF_TOKENS,
+        Math.min(
+            context.policy().perToolResultMaxTokens(),
+            (int)
+                Math.floor(
+                    Math.max(0, availableTokens) * context.policy().perToolResultMaxShare())));
+  }
+
+  /**
+   * 选取一段确实比原文更省的受控片段：从策略默认节选开始，按 {@link #SNIPPET_SHRINK_STEPS} 逐级收缩首尾字符数， 取第一个估算 token
+   * 低于原文的候选；收缩到最小仍不更省时退回紧凑引用头（仍不省则由调用方保留原文）。
+   */
+  private static String snippetWithin(
+      BudgetContext context, ToolResultRef ref, String content, int availableTokens) {
+    int head = context.policy().snippetHeadChars();
+    int tail = context.policy().snippetTailChars();
+    String original = renderToolContent(context, content);
+    int originalTokens = estimate(context, original);
+    for (int step = 0; step <= SNIPPET_SHRINK_STEPS; step++) {
+      String candidate = ToolResultRefSnippetFormatter.format(ref, content, head, tail);
+      if (estimate(context, candidate) < originalTokens) {
+        return candidate;
+      }
+      head = Math.max(0, head / 2);
+      tail = Math.max(0, tail / 2);
+    }
+    return ToolResultRefSnippetFormatter.compact(ref);
+  }
+
+  private static String renderToolContent(BudgetContext context, String content) {
+    return render(new SessionMessage(MessageRole.TOOL, content, List.of(), "tool", Boolean.TRUE));
+  }
+
+  /** 尚未落库的引用草案：渲染阶段生成，提交阶段才真正写入。 */
+  private record PendingRef(ToolResultRef draft, SessionMessage message) {}
+
+  private PendingRef draftRef(BudgetContext context, SessionMessage message) {
     List<SessionMessage> messages = context.messages();
     int messageIndex = indexOf(messages, message);
     String originalContent = text(message.content());
@@ -637,22 +703,30 @@ public final class PromptBuilder {
             ToolResultRefStatus.AVAILABLE,
             now,
             expiresAt);
+    return new PendingRef(draft, message);
+  }
+
+  /** 落库一个已确定进入上下文的引用；失败时退回草案（纯内存片段），不阻断本轮对话。 */
+  private ToolResultRef persistRef(BudgetContext context, PendingRef pending) {
+    ToolResultRef draft = pending.draft();
+    int messageIndex = indexOf(context.messages(), pending.message());
     if (refStore == null || messageIndex < 0) {
       return draft;
     }
     try {
       return refStore.getOrCreate(
           new ToolResultRefStore.CreateToolResultRefCommand(
+              draft.refId(),
               context.session().id(),
               draft.runId(),
               null,
               null,
               messageIndex,
               draft.toolName(),
-              originalContent,
-              originalTokens,
+              text(pending.message().content()),
+              draft.originalTokensEst(),
               ToolResultRefSnippetFormatter.compact(draft),
-              expiresAt));
+              draft.expiresAt()));
     } catch (RuntimeException storeFailure) {
       // 引用登记失败不应阻断本轮对话：退回纯内存片段，原始历史仍在 sessions.messages_json 可查。
       return draft;
@@ -677,24 +751,35 @@ public final class PromptBuilder {
 
   // ---------- 摘要 ----------
 
+  /**
+   * 摘要接入（Phase 2）。
+   *
+   * <p><b>开关语义</b>：{@code summary.enabled=false} 时整体停用——既不注入既有 ACTIVE 摘要，也不生成新摘要， 全部历史走纯裁剪路径（Major
+   * 2）。
+   *
+   * <p><b>边界推进与注入绑定</b>：覆盖边界只在新摘要「生成成功、落库成功且本轮确实注入」后才推进；
+   * 生成失败、落库失败或新摘要装不下时，一律保持旧边界并返回旧摘要，绝不出现「边界已前移但那段消息既没进摘要也没进历史」 的静默丢失（Major 1）。
+   */
   private AppliedSummary applySummary(BudgetContext context, int availableForHistory) {
-    if (summaryStore == null || context.currentUnitIndex() < 0) {
+    if (!context.policy().summaryEnabled() || summaryStore == null) {
+      return AppliedSummary.NONE;
+    }
+    if (context.currentUnitIndex() < 0) {
       return AppliedSummary.NONE;
     }
     ActiveSummary active = resolveActiveSummary(context);
     SessionSummary valid = active.summary();
     int coveredUnits = active.coveredUnitCount();
     SummarySection section = usableSection(context, valid, availableForHistory);
-    String summarySection = section.text();
-    int summaryTokens = section.tokens();
-
+    AppliedSummary current =
+        new AppliedSummary(section.text(), section.tokens(), coveredUnits, valid);
     if (!shouldRegenerate(context, coveredUnits)) {
-      return new AppliedSummary(summarySection, summaryTokens, coveredUnits, valid);
+      return current;
     }
     int targetUnit = context.currentUnitIndex() - context.policy().keepRecentUnits();
     int targetIndex = targetUnit > coveredUnits ? context.units().get(targetUnit).startIndex() : -1;
     if (targetIndex <= 0) {
-      return new AppliedSummary(summarySection, summaryTokens, coveredUnits, valid);
+      return current;
     }
     int coverStart = coveredUnits == 0 ? 0 : context.units().get(coveredUnits).startIndex();
     List<SessionMessage> toCover = context.messages().subList(coverStart, targetIndex);
@@ -702,17 +787,25 @@ public final class PromptBuilder {
     int triggerThreshold =
         (int) Math.floor(Math.max(availableForHistory, 1) * context.policy().summaryTriggerRatio());
     if (uncoveredTokens < triggerThreshold) {
-      return new AppliedSummary(summarySection, summaryTokens, coveredUnits, valid);
+      return current;
     }
     SummaryRegeneration regeneration =
         regenerateSummary(
-            context, valid, toCover, targetIndex, availableForHistory, summarySection);
-    summarySection = regeneration.section();
-    summaryTokens = summarySection == null ? 0 : estimate(context, summarySection);
-    if (regeneration.applied() != null) {
-      valid = regeneration.applied();
+            context, valid, toCover, targetIndex, availableForHistory, current.text());
+    if (regeneration.applied() == null) {
+      // 生成/落库失败：沿用旧摘要与旧覆盖边界，未覆盖消息继续按历史处理，不丢消息。
+      return current;
     }
-    return new AppliedSummary(summarySection, summaryTokens, targetUnit, valid);
+    if (!regeneration.injected()) {
+      // 新摘要已落库成为 ACTIVE，但本轮预算装不下：本轮仍按旧摘要与旧边界渲染，后续轮次重新读取新 ACTIVE。
+      return current;
+    }
+    String sectionText = regeneration.section();
+    return new AppliedSummary(
+        sectionText,
+        sectionText == null ? 0 : estimate(context, sectionText),
+        regeneration.coveredUnitCount(),
+        regeneration.applied());
   }
 
   /** 通过有效性校验的 ACTIVE 摘要及其覆盖到的完整历史单元数。 */
@@ -763,9 +856,10 @@ public final class PromptBuilder {
   }
 
   /**
-   * 触发一次摘要生成并落库；返回本轮可用的摘要段落与实际生效的摘要记录（新摘要装不下时退回旧摘要段落）。
+   * 触发一次摘要生成并落库；返回本轮可用的摘要段落、已生效的摘要记录与本次覆盖到的历史单元数。
    *
-   * <p>生成、落库、失败审计的任何异常都不得改变原始会话历史或中断本轮对话。
+   * <p>{@code injected=false} 表示摘要已落库成为 {@code ACTIVE}，但本轮预算装不下：调用方必须保持旧覆盖边界渲染本轮， 后续轮次重新读取新 {@code
+   * ACTIVE}（Major 1）。生成、落库、失败审计的任何异常都不得改变原始会话历史或中断本轮对话。
    */
   private SummaryRegeneration regenerateSummary(
       BudgetContext context,
@@ -806,7 +900,7 @@ public final class PromptBuilder {
       } catch (RuntimeException recordFailure) {
         // 失败审计写不进去不能影响用户对话。
       }
-      return new SummaryRegeneration(previousSection, null);
+      return new SummaryRegeneration(previousSection, null, 0, false);
     }
     try {
       SessionSummary saved =
@@ -825,14 +919,15 @@ public final class PromptBuilder {
               + LINE_BREAK
               + saved.summaryText();
       int candidateTokens = estimate(context, candidate);
+      int coveredUnits = unitIndexAtOrBefore(context.units(), saved.coveredUntilIndex());
       if (candidateTokens <= availableForHistory) {
-        return new SummaryRegeneration(candidate, saved);
+        return new SummaryRegeneration(candidate, saved, coveredUnits, true);
       }
-      // 新摘要已落库并成为 ACTIVE，但本轮预算装不下：只在本轮退回旧段落，后续轮次会重新读取新 ACTIVE。
-      return new SummaryRegeneration(previousSection, saved);
+      // 新摘要已落库并成为 ACTIVE，但本轮预算装不下：只在本轮退回旧段落与旧边界，后续轮次会重新读取新 ACTIVE。
+      return new SummaryRegeneration(previousSection, saved, 0, false);
     } catch (RuntimeException saveFailure) {
       // 摘要落库失败等同摘要失败：沿用旧摘要或有界裁剪，不改写原文。
-      return new SummaryRegeneration(previousSection, null);
+      return new SummaryRegeneration(previousSection, null, 0, false);
     }
   }
 
@@ -1093,8 +1188,8 @@ public final class PromptBuilder {
     }
   }
 
-  /** 已渲染单元及其估算 token。 */
-  private record RenderedUnit(String text, int tokens) {}
+  /** 已渲染单元及其估算 token；{@code pendingRefs} 是待提交（尚未落库）的引用。 */
+  private record RenderedUnit(String text, int tokens, List<PendingRef> pendingRefs) {}
 
   /** 采用的摘要段落、占用 token、已覆盖单元数与实际摘要记录。 */
   private record AppliedSummary(
@@ -1103,8 +1198,16 @@ public final class PromptBuilder {
     private static final AppliedSummary NONE = new AppliedSummary(null, 0, 0, null);
   }
 
-  /** 一次摘要再生成的结果：本轮实际采用的段落与已生效的摘要记录（失败/落库失败为 null）。 */
-  private record SummaryRegeneration(String section, SessionSummary applied) {}
+  /**
+   * 一次摘要再生成的结果。
+   *
+   * @param section 本轮实际采用的摘要段落（失败时为旧段落）
+   * @param applied 已落库生效的摘要记录（失败/落库失败为 null）
+   * @param coveredUnitCount 该摘要覆盖到的完整历史单元数
+   * @param injected 本轮是否真的把新摘要注入上下文（false 时调用方须保持旧覆盖边界）
+   */
+  private record SummaryRegeneration(
+      String section, SessionSummary applied, int coveredUnitCount, boolean injected) {}
 
   /** 可调整来源及其 token 占用。 */
   private record SourceToken(String name, int tokens) {}

@@ -231,6 +231,87 @@ class SessionSummarizerTest {
     assertThat(built.request().content()).contains(RECENT);
   }
 
+  @Test
+  @DisplayName("Major 1：摘要失败时不推进覆盖边界，失败边界与新边界之间的消息仍进入历史")
+  void summaryFailure_doesNotAdvanceCoverageBoundary() {
+    Session session = longSession();
+    InMemorySummaryStore store = new InMemorySummaryStore();
+    RecordingSummarizer ok = new RecordingSummarizer(true, "早期摘要：" + DECISION);
+    PromptBuildResult first =
+        builder(store, ok, summaryPolicy()).buildWithBudget(session, profile());
+    int oldBoundary = first.appliedSummary().coveredUntilIndex();
+
+    // 追加一段新历史，触发第二次摘要但让摘要器失败
+    session.appendUserMessage("新的中间任务：" + "中间事实".repeat(80));
+    session.appendAssistantMessage(
+        new ProviderResponse("中间答复：" + "中间细节".repeat(80), List.of(), null));
+    RecordingSummarizer failing =
+        new RecordingSummarizer(false, null) {
+          @Override
+          public SummaryGenerationResult summarize(
+              Session s,
+              Profile p,
+              SessionSummary previousActive,
+              List<com.sableos.core.session.SessionMessage> messagesToCover,
+              int targetCoveredUntilIndex,
+              int maxSummaryTokens) {
+            calls.incrementAndGet();
+            throw new ProviderFailureException("upstream 503", new IllegalStateException("boom"));
+          }
+        };
+
+    PromptBuildResult second =
+        builder(store, failing, summaryPolicy()).buildWithBudget(session, profile());
+
+    // 覆盖边界保持不变：失败不会把边界前移到新位置
+    assertThat(second.appliedSummary()).isNotNull();
+    assertThat(second.appliedSummary().coveredUntilIndex()).isEqualTo(oldBoundary);
+    // (旧边界, 新边界) 之间的消息要么进摘要、要么进历史，不能两头都丢
+    String content = second.request().content();
+    boolean midInHistory = content.contains("新的中间任务");
+    assertThat(midInHistory).isTrue();
+  }
+
+  @Test
+  @DisplayName("Major 2：summary.enabled=false 时不注入既有 ACTIVE 摘要")
+  void summaryDisabled_doesNotInjectActiveSummary() {
+    Session session = longSession();
+    InMemorySummaryStore store = new InMemorySummaryStore();
+    RecordingSummarizer ok = new RecordingSummarizer(true, "早期摘要：" + DECISION);
+    // 先用启用策略生成一条 ACTIVE
+    builder(store, ok, summaryPolicy()).buildWithBudget(session, profile());
+    assertThat(store.active).isPresent();
+
+    ContextBudgetPolicy disabled = disabledSummaryPolicy();
+    PromptBuildResult built =
+        builder(store, new RecordingSummarizer(false, null), disabled)
+            .buildWithBudget(session, profile());
+
+    // 摘要段落不注入，历史完整走裁剪路径
+    assertThat(built.appliedSummary()).isNull();
+    assertThat(built.request().content()).doesNotContain("较早对话摘要");
+  }
+
+  private static ContextBudgetPolicy disabledSummaryPolicy() {
+    return new ContextBudgetPolicy(
+        1536,
+        256,
+        0.25,
+        1.10,
+        1.20,
+        1024,
+        0.40,
+        400,
+        200,
+        ContextBudgetPolicy.DEFAULT_REF_CACHE_TTL,
+        false,
+        0.30,
+        3,
+        2,
+        512,
+        java.util.Map.of());
+  }
+
   private static final class CountingMemoryProvider implements MemoryProvider {
     private final AtomicInteger readCalls = new AtomicInteger();
     private final AtomicInteger writeCalls = new AtomicInteger();

@@ -83,21 +83,44 @@ public record BudgetBreakdown(
   /**
    * 人类可读的超限说明（进入 {@link BudgetExceededException#getMessage()} 与 018 运行终态）。
    *
+   * <p>按真实构成输出：必需段超限时说明「必需输入 + 预留输出」；渲染后越限时说明「总输入 + 预留输出」。 超出量恒取「实际总占用 −
+   * 模型窗口」，不会出现两段数字对不上的自相矛盾提示（Minor 6）。
+   *
    * <p>只回显系统自算的 token 数字与固定来源名，不拼接任何用户可控文本，可安全进入响应体与日志。
    */
   public String describeOverflow() {
+    int total = totalEstimatedInputTokens + reservedOutputTokens;
+    boolean mandatoryOverflow = totalEstimatedInputTokens <= mandatoryInputTokens();
     StringBuilder message = new StringBuilder();
+    message.append("上下文预算不足：");
+    if (mandatoryOverflow) {
+      message
+          .append("必需输入(")
+          .append(mandatoryInputTokens())
+          .append(") + 预留输出(")
+          .append(reservedOutputTokens)
+          .append(") = ")
+          .append(mandatoryInputTokens() + reservedOutputTokens);
+    } else {
+      message
+          .append("总输入(必需 ")
+          .append(mandatoryInputTokens())
+          .append(" + 摘要 ")
+          .append(summaryTokens)
+          .append(" + 历史 ")
+          .append(historyTokens)
+          .append(") = ")
+          .append(totalEstimatedInputTokens)
+          .append(" + 预留输出(")
+          .append(reservedOutputTokens)
+          .append(") = ")
+          .append(total);
+    }
     message
-        .append("上下文预算不足：必需输入(")
-        .append(mandatoryInputTokens())
-        .append(") + 预留输出(")
-        .append(reservedOutputTokens)
-        .append(") = ")
-        .append(mandatoryInputTokens() + reservedOutputTokens)
         .append(" 超过模型窗口(")
         .append(modelWindowTokens)
         .append(")，超出 ")
-        .append(overflowTokens)
+        .append(Math.max(0, total - modelWindowTokens))
         .append(" tokens");
     if (!adjustableSources.isEmpty()) {
       message.append("；可调整来源：");
