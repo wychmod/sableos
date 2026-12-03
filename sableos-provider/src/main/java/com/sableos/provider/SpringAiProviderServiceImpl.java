@@ -496,7 +496,15 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       boolean success,
       String errorMessage,
       long startedAtNanos) {
-    recordAudit(sessionId, ref, usage, null, success, errorMessage, elapsedMs(startedAtNanos));
+    // 该重载只用于未拿到响应的失败路径：终止原因必须是 ERROR，不能留 null。
+    recordAudit(
+        sessionId,
+        ref,
+        usage,
+        success ? null : FinishReason.ERROR,
+        success,
+        errorMessage,
+        elapsedMs(startedAtNanos));
   }
 
   private void audit(

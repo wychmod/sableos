@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sableos.core.context.ContextLoader;
 import com.sableos.core.memory.MemoryProvider;
 import com.sableos.core.profile.Profile;
+import com.sableos.core.provider.ChatMessage;
 import com.sableos.core.provider.ToolCallRequest;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionMessage;
@@ -169,6 +170,15 @@ class PromptBuilderBudgetTest {
     // 正文中被替换成了受控引用，中段秘密不再进入模型上下文
     assertThat(content).contains("大工具结果已按上下文预算压缩");
     assertThat(content).doesNotContain("PAGE_A_MID_SECRET", "PAGE_B_MID_SECRET");
+    // 旧会话缺 toolCallId，整组降级为兼容文本；结构化消息里同样不能泄漏原文
+    String structuredAssistantContent =
+        built.request().messages().stream()
+            .filter(message -> message.role() == ChatMessage.Role.ASSISTANT)
+            .map(ChatMessage::content)
+            .reduce("", (left, right) -> left + "\n" + right);
+    assertThat(structuredAssistantContent)
+        .contains("大工具结果已按上下文预算压缩")
+        .doesNotContain("PAGE_A_MID_SECRET", "PAGE_B_MID_SECRET");
     // 两次引用均落库且可回查原文
     assertThat(built.toolResultRefs()).hasSize(2);
     assertThat(refStore.list()).hasSize(2);
@@ -309,6 +319,14 @@ class PromptBuilderBudgetTest {
         .isEqualTo(first.breakdown().totalEstimatedInputTokens());
     // 幂等复用同一 refId：第二次不会新增引用行
     assertThat(refStore.list()).hasSize(2);
+    // 复用已有行时草稿 refId 会被替换：结构化消息也必须对齐最终 refId
+    List<String> savedRefIds = second.toolResultRefs().stream().map(ToolResultRef::refId).toList();
+    String legacyAssistantContent =
+        second.request().messages().stream()
+            .filter(message -> message.role() == ChatMessage.Role.ASSISTANT)
+            .map(ChatMessage::content)
+            .reduce("", (left, right) -> left + "\n" + right);
+    assertThat(savedRefIds).allSatisfy(refId -> assertThat(legacyAssistantContent).contains(refId));
   }
 
   private static ContextBudgetPolicy windowPolicy(int window, int reserve) {

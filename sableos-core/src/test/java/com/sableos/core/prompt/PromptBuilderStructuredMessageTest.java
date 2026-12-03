@@ -124,6 +124,30 @@ class PromptBuilderStructuredMessageTest {
   }
 
   @Test
+  @DisplayName("完整配对且结果超预算：TOOL_RESULT 使用压缩内容而非原文")
+  void compressedToolResultFlowsIntoStructuredMessage() {
+    String page = "HEAD " + "h".repeat(60_000) + " MID_SECRET " + "t".repeat(60_000) + " TAIL";
+    Session session = new Session("s-compress", "daily-agent", "web", "alice");
+    session.appendUserMessage("查长网页");
+    session.appendAssistantMessage(
+        new ProviderResponse(
+            null, List.of(new ToolCallRequest("call_c1", "web_fetch", "{}")), null));
+    session.appendToolResult("call_c1", "web_fetch", ToolResult.success(page));
+
+    PromptBuildResult built = builder().buildWithBudget(session, profile());
+    List<ChatMessage> toolResults =
+        built.request().messages().stream()
+            .filter(message -> message.role() == ChatMessage.Role.TOOL_RESULT)
+            .toList();
+
+    assertThat(toolResults).hasSize(1);
+    assertThat(toolResults.get(0).toolCallId()).isEqualTo("call_c1");
+    assertThat(toolResults.get(0).content())
+        .contains("大工具结果已按上下文预算压缩")
+        .doesNotContain("MID_SECRET");
+  }
+
+  @Test
   @DisplayName("旧会话缺 toolCallId：不伪造 ID，整组降级为兼容文本且保留全部事实")
   void legacyMissingToolCallIdDowngradesWithoutFabrication() {
     Session session = new Session("s-legacy", "daily-agent", "web", "alice");

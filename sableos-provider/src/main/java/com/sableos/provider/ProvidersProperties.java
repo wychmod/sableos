@@ -1,5 +1,6 @@
 package com.sableos.provider;
 
+import com.sableos.core.provider.ModelCapability;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -85,15 +86,29 @@ public record ProvidersProperties(List<Provider> providers) {
         throw new IllegalArgumentException(
             "provider '" + provider.name() + "' 模型 '" + model + "' 的 max-output-tokens 必须大于 0");
       }
-      if (config.contextWindowTokens() != null
-          && config.maxOutputTokens() != null
-          && config.maxOutputTokens() >= config.contextWindowTokens()) {
+      // 按「显式配置 > 内置基线 > 保守兜底」合并后再校验：只覆写窗口或只覆写输出时，
+      // 继承来的另一半同样可能让 max-output-tokens >= context-window-tokens。
+      ModelCapability baseline = BuiltinModelCapabilities.builtin(provider.effectiveType(), model);
+      ModelCapability merged =
+          baseline != null ? baseline : BuiltinModelCapabilities.fallback(provider.effectiveType());
+      int mergedWindow =
+          config.contextWindowTokens() != null
+              ? config.contextWindowTokens()
+              : merged.contextWindowTokens();
+      int mergedMaxOutput =
+          config.maxOutputTokens() != null ? config.maxOutputTokens() : merged.maxOutputTokens();
+      if (mergedMaxOutput >= mergedWindow) {
         throw new IllegalArgumentException(
             "provider '"
                 + provider.name()
                 + "' 模型 '"
                 + model
-                + "' 的 max-output-tokens 必须小于 context-window-tokens");
+                + "' 的 max-output-tokens 必须小于 context-window-tokens"
+                + "（合并后 "
+                + mergedMaxOutput
+                + " >= "
+                + mergedWindow
+                + "）");
       }
     }
   }

@@ -22,7 +22,9 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -544,16 +546,49 @@ public final class PromptBuilder {
     }
     String text = unit.text();
     List<ToolResultRef> savedRefs = new ArrayList<>(unit.pendingRefs().size());
+    Map<String, String> refIdMapping = new HashMap<>();
     for (PendingRef pending : unit.pendingRefs()) {
       ToolResultRef saved = persistRef(context, pending);
       savedRefs.add(saved);
       if (!saved.refId().equals(pending.draft().refId())) {
         // 复用已有行时最终 refId 可能不同：等长替换，token 估算不变。
         text = text.replace(pending.draft().refId(), saved.refId());
+        refIdMapping.put(pending.draft().refId(), saved.refId());
       }
     }
     refs.addAll(savedRefs);
-    return new RenderedUnit(text, unit.messages(), unit.tokens(), List.of());
+    List<ChatMessage> messages = replaceRefIds(unit.messages(), refIdMapping);
+    return new RenderedUnit(text, messages, unit.tokens(), List.of());
+  }
+
+  /** 结构化消息里的引用也要换成最终 refId：只替换助手与工具结果正文，其余字段原样保留。 */
+  private static List<ChatMessage> replaceRefIds(
+      List<ChatMessage> messages, Map<String, String> refIdMapping) {
+    if (refIdMapping.isEmpty()) {
+      return messages;
+    }
+    List<ChatMessage> replaced = new ArrayList<>(messages.size());
+    for (ChatMessage message : messages) {
+      boolean carriesContent =
+          message.role() == ChatMessage.Role.ASSISTANT
+              || message.role() == ChatMessage.Role.TOOL_RESULT;
+      if (!carriesContent || message.content() == null) {
+        replaced.add(message);
+        continue;
+      }
+      String content = message.content();
+      for (Map.Entry<String, String> entry : refIdMapping.entrySet()) {
+        content = content.replace(entry.getKey(), entry.getValue());
+      }
+      replaced.add(
+          new ChatMessage(
+              message.role(),
+              content,
+              message.toolCalls(),
+              message.toolCallId(),
+              message.toolName()));
+    }
+    return List.copyOf(replaced);
   }
 
   private static String assembleContent(
@@ -673,8 +708,11 @@ public final class PromptBuilder {
     }
     List<ChatMessage> result = new ArrayList<>(messages.size());
     result.add(ChatMessage.assistant(assistant.content(), assistant.toolCalls()));
-    for (SessionMessage tool : toolMessages) {
-      result.add(ChatMessage.toolResult(tool.toolCallId(), tool.toolName(), text(tool.content())));
+    for (int index = 0; index < toolMessages.size(); index++) {
+      SessionMessage tool = toolMessages.get(index);
+      // 结构化消息必须携带压缩后的内容（contentParts 与 unit.messages() 下标对齐）。
+      result.add(
+          ChatMessage.toolResult(tool.toolCallId(), tool.toolName(), contentParts.get(index + 1)));
     }
     return List.copyOf(result);
   }

@@ -13,14 +13,17 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sableos.core.profile.Profile;
+import com.sableos.core.provider.FinishReason;
 import com.sableos.core.provider.LlmCallAuditEntry;
 import com.sableos.core.provider.LlmCallAuditor;
+import com.sableos.core.provider.ProviderFailureException;
 import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ProviderResponse;
 import com.sableos.core.provider.ProviderService;
 import com.sableos.core.provider.Usage;
 import com.sableos.core.tool.SableTool;
 import com.sableos.core.tool.ToolResult;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -148,6 +151,50 @@ class ProviderServiceTest {
     assertThat(entry.usage()).isNull();
     assertThat(entry.success()).isFalse();
     assertThat(entry.errorMessage()).contains("timeout"); // 但审计先落了：success=false + 原因
+  }
+
+  @Test
+  @DisplayName("流式调用失败：审计 finishReason 必须是 ERROR 而不是 null")
+  void streamingFailure_auditRecordsErrorFinishReason() {
+    List<LlmCallAuditEntry> entries = new ArrayList<>();
+    LlmCallAuditor capturing =
+        new LlmCallAuditor() {
+          @Override
+          public void record(
+              String sessionId,
+              String provider,
+              String model,
+              Usage usage,
+              boolean success,
+              String errorMessage,
+              long durationMs) {}
+
+          @Override
+          public void record(LlmCallAuditEntry entry) {
+            entries.add(entry);
+          }
+        };
+    ProvidersProperties properties =
+        new ProvidersProperties(
+            List.of(
+                new ProvidersProperties.Provider(
+                    "local", "openai", "test-key", "http://127.0.0.1:1")));
+    SpringAiProviderServiceImpl service =
+        new SpringAiProviderServiceImpl(
+            new ProviderChatModelFactory().build(properties),
+            properties,
+            new ToolSchemaAdapter(),
+            capturing);
+
+    assertThatThrownBy(
+            () ->
+                service.chatStream(
+                    "s-1", profileUsing("local"), request("你好"), (text, live) -> {}, null))
+        .isInstanceOf(ProviderFailureException.class);
+
+    assertThat(entries).hasSize(1);
+    assertThat(entries.get(0).success()).isFalse();
+    assertThat(entries.get(0).finishReason()).isEqualTo(FinishReason.ERROR);
   }
 
   @Test
