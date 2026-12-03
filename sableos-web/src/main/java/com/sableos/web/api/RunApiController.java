@@ -27,6 +27,7 @@ import com.sableos.web.api.dto.StartRunRequest;
 import com.sableos.web.api.dto.ToolInvocationAuditView;
 import com.sableos.web.common.ApiResponse;
 import com.sableos.web.error.ResourceNotFoundException;
+import com.sableos.web.security.SecurityProperties;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -60,6 +61,7 @@ public class RunApiController {
   private final AccessAuthorizer authorizer;
   private final AsyncTaskExecutor executor;
   private final ObjectMapper objectMapper;
+  private final boolean enforced;
 
   public RunApiController(
       SessionManager sessionManager,
@@ -70,7 +72,8 @@ public class RunApiController {
       RunAuditReader auditReader,
       AccessAuthorizer authorizer,
       @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
-      ObjectMapper objectMapper) {
+      ObjectMapper objectMapper,
+      SecurityProperties securityProperties) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentService = agentService;
@@ -80,6 +83,7 @@ public class RunApiController {
     this.authorizer = authorizer;
     this.executor = executor;
     this.objectMapper = objectMapper;
+    this.enforced = securityProperties.enforced();
   }
 
   @PostMapping(
@@ -109,8 +113,9 @@ public class RunApiController {
     }
     String content =
         ApiConstraints.requireMessage(request == null ? null : request.content(), "消息");
-    // 固定控制台会话是认证共享资源：属主写共享哨兵，任一已认证主体可用（运行级仍按真实发起人隔离）。
-    Session session = AdminConsoleSession.open(sessionManager, name, true);
+    // 与 AgentApiController 同口径：enforced 时写共享哨兵属主，local 时保持未保护，避免同一条固定会话
+    // 在「流式入口」（硬编码保护）与「旧入口」（跟随模式）之间出现可见性翻转。
+    Session session = AdminConsoleSession.open(sessionManager, name, enforced);
     authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
     return start(session, content, "web_admin_stream", principal, response);
   }
