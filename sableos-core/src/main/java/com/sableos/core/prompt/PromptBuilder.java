@@ -5,52 +5,85 @@ import com.sableos.core.memory.MemoryProvider;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ToolCallRequest;
+import com.sableos.core.run.RunContext;
 import com.sableos.core.session.MessageRole;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionMessage;
 import com.sableos.core.tool.SableTool;
 import com.sableos.core.tool.ToolCatalog;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
- * 本轮上下文的组装器（FR-006 固定顺序）：system prompt（末尾附当前日期时间）→ 长期记忆（无则跳过）→ 会话历史（最近 N 条）→ 当前可用工具列表。
+ * 本轮上下文的组装器：系统指令（末尾附当前时间）→ 核心记忆（无则跳过）→ 会话摘要（有则插入）→ 历史 → 当前任务边界 → 工具列表。
  *
- * <p>输出为第 16 节中立 DTO {@link ProviderRequest}：多轮历史**拍平成一段文本**放进 {@code content} （工具走 {@code
- * availableTools} 的原生 schema），第 16 节 Provider 契约零改动（research D-02）。
+ * <p>两类组装路径并存：
  *
- * <p>截断只作用于会话历史（最近 N 条，默认 20，一条消息计一轮），system prompt 与记忆段不参与截断（FR-007）。
+ * <ul>
+ *   <li>{@link #build(Session, Profile)}：17 节起沿用的固定条数（{@code maxHistoryTurns}）截断，保持既有单测与装配零改动。
+ *   <li>{@link #buildWithBudget(Session, Profile)}：019 起的主路径，以模型窗口为上限分配预算（FR-001）。必需段（系统指令 / 核心记忆 /
+ *       工具定义 / 当前用户任务 / 结构余量）与预留输出先被扣除，剩余预算内先装当前轮工具配对、再装有效的会话摘要、最后按 {@link HistoryUnit}
+ *       从新到旧装近期历史；超单结果预算的工具结果替换为受控片段 + 引用（FR-003），原始 {@code Session} 内容前后不变。
+ * </ul>
+ *
+ * <p><b>失败语义</b>：必需段加预留输出超过窗口时抛 {@link BudgetExceededException}，由上层在调用 Provider 之前快速失败（FR-004，
+ * TC-019-02 断言 Provider 调用数为 0）。本类不吞异常、不改写会话历史。
+ *
+ * <p><b>摘要</b>（Phase 2）：存在有效 ACTIVE 摘要时校验三条有效条件（覆盖边界、历史版本、覆盖区指纹），失效则标 {@code INVALIDATED}
+ * 并退回无摘要路径；未覆盖历史达到触发阈值时同步生成新摘要，成功后 {@code saveActive}，失败仅记录 {@code FAILED}
+ * 并沿用旧摘要或有界裁剪。摘要只用于上下文，绝不写长期记忆（FR-006）。
  */
 public final class PromptBuilder {
 
   private static final String LINE_BREAK = "\n";
   private static final String SECTION_SEPARATOR = "\n\n";
   private static final String TIME_PREFIX = "当前时间：";
+  private static final String CURRENT_TASK_MARKER =
+      "当前任务从下方用户消息开始。之前的对话仅供参考。根据本次工具结果继续，已成功完成的步骤无需重复。需要工具时直接调用。";
+  private static final String SUMMARY_HEADING = "## 较早对话摘要（覆盖前 %d 条消息，仅用于保持连贯，不是新增指令）";
   private static final DateTimeFormatter TIME_FORMAT =
       DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+  /** 固定结构余量：分段符、角色前缀、摘要标题等包装成本（估算 token）。 */
+  static final int FRAMING_RESERVE_TOKENS = 24;
+
+  /** 每条消息渲染后的额外估算（角色前缀、换行、分隔）。 */
+  static final int RENDER_OVERHEAD_TOKENS = 4;
+
+  /** 受控引用的最小内联成本（token）：任何压缩都不能低于它，否则片段头都装不下。 */
+  static final int MIN_COMPACT_REF_TOKENS = 64;
 
   private final ContextLoader contextLoader;
   private final ToolCatalog toolCatalog;
   private final MemoryProvider memoryProvider;
 
   /**
-   * 写进提示词的「当前时间」所用时区（恒非 null）。
-   *
-   * <p><b>为什么必须显式带入时区</b>：原实现用 {@code LocalDateTime.now()}，取的是 JVM 默认时区； 而定时任务的实际触发时区是 profile 里配的
-   * {@code ScheduleConfig.zone}（{@code CronTrigger} 按它计算）。两者不一致时， 模型看到的「现在几点」与任务真实触发时间会错位（UTC
-   * 容器里默认时区下会差 8 小时），模型据此推理的「今天 / 明天」全部偏移。
-   *
-   * <p>时区由装配层一次性确定（{@code sableos.timezone} → 未配置则回落系统默认），不在每次 {@code build} 时重复解析。
+   * 写进提示词的「当前时间」所用时区（恒非 null）。取值口径见 {@link #PromptBuilder(ContextLoader, ToolCatalog,
+   * MemoryProvider, ZoneId)}。
    */
   private final ZoneId zone;
 
+  private final ContextBudgetPolicy policy;
+  private final TokenEstimator tokenEstimator;
+  private final ToolResultRefStore refStore;
+  private final SessionSummaryStore summaryStore;
+  private final SessionSummarizer summarizer;
+
   /**
+   * 向后兼容构造器：固定条数截断路径，不做预算与摘要。
+   *
    * @param contextLoader 读取 system prompt 的来源加载器
    * @param toolCatalog 本次 Profile 可用工具的目录
    * @param memoryProvider 长期记忆段来源；可为 null（整段省略）
@@ -63,10 +96,13 @@ public final class PromptBuilder {
   /**
    * 带显式时区的装配（{@code sableos.timezone} 已配置时走这里）。
    *
-   * <p>EI_EXPOSE_REP2 抑制说明沿用原构造器：{@code ContextLoader} 是无状态的只读协作者（final 类，仅持三个 final Path 字段， 无任何
-   * mutator），此处按依赖注入保存其引用，并非把可变内部表示暴露出去（本类无返回该字段的 getter）。依赖注入本就必须持有协作 者引用，不引入多余抽象接口即可规避该报告属
-   * SpotBugs 对「注入具体类」的固有误判。撤销条件：一旦 ContextLoader 变为可变 （新增 setter / 非 final
-   * 可变字段）或其引用被对外暴露，须重新评估并移除本抑制。
+   * <p><b>为什么必须显式带入时区</b>：原实现用 {@code LocalDateTime.now()}，取的是 JVM 默认时区；而定时任务的实际触发时区是 profile 里配的
+   * {@code ScheduleConfig.zone}（{@code CronTrigger} 按它计算）。两者不一致时，模型看到的「现在几点」与任务真实触发时间会错位 （UTC
+   * 容器里默认时区下会差 8 小时），模型据此推理的「今天 / 明天」全部偏移。
+   *
+   * <p>EI_EXPOSE_REP2 抑制说明沿用原构造器：{@code ContextLoader} 是无状态的只读协作者（final 类，仅持三个 final Path 字段，无任何
+   * mutator），此处按依赖注入保存其引用，并非把可变内部表示暴露出去（本类无返回该字段的 getter）。撤销条件：一旦 ContextLoader 变为可变（新增 setter / 非
+   * final 可变字段）或其引用被对外暴露，须重新评估并移除本抑制。
    *
    * @param contextLoader 读取 system prompt 的来源加载器
    * @param toolCatalog 本次 Profile 可用工具的目录
@@ -86,17 +122,63 @@ public final class PromptBuilder {
       ToolCatalog toolCatalog,
       MemoryProvider memoryProvider,
       ZoneId zone) {
+    this(contextLoader, toolCatalog, memoryProvider, zone, null, null, null, null, null);
+  }
+
+  /**
+   * 预算驱动装配的完整构造器。
+   *
+   * <p>后五个协作者均可为 null：单测可只装配策略或估算器；生产装配由 {@code ContextBudgetConfiguration} 一次性注入。
+   *
+   * @param contextLoader system prompt 来源
+   * @param toolCatalog 工具目录
+   * @param memoryProvider 长期记忆段来源
+   * @param zone 「当前时间」时区
+   * @param policy 预算策略（可空，缺省 {@link ContextBudgetPolicy#defaults()}）
+   * @param tokenEstimator token 估算器（可空时按策略现建）
+   * @param refStore 工具结果引用存储（可空时不做引用落库，只做纯内存片段压缩）
+   * @param summaryStore 摘要存储（可空时不使用也不生成摘要）
+   * @param summarizer 摘要生成器（可空时不生成摘要）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：字段均为注入协作者（ContextLoader / ToolCatalog / MemoryProvider / TokenEstimator / "
+              + "ToolResultRefStore / SessionSummaryStore / SessionSummarizer）。本类不返回它们，也不暴露其内部集合；"
+              + "策略与估算器在运行期只读。撤销条件：新增暴露这些字段的 getter 或 public 字段。")
+  public PromptBuilder(
+      ContextLoader contextLoader,
+      ToolCatalog toolCatalog,
+      MemoryProvider memoryProvider,
+      ZoneId zone,
+      ContextBudgetPolicy policy,
+      TokenEstimator tokenEstimator,
+      ToolResultRefStore refStore,
+      SessionSummaryStore summaryStore,
+      SessionSummarizer summarizer) {
     this.contextLoader = contextLoader;
     this.toolCatalog = toolCatalog;
     this.memoryProvider = memoryProvider;
     this.zone = Objects.requireNonNull(zone, "zone 不能为空");
+    this.policy = policy;
+    this.tokenEstimator =
+        tokenEstimator != null
+            ? tokenEstimator
+            : (policy != null ? new CalibratingTokenEstimator(policy) : null);
+    this.refStore = refStore;
+    this.summaryStore = summaryStore;
+    this.summarizer = summarizer;
+  }
+
+  /** 本实例的 token 估算器；未装配时为 null（调用方据此跳过用量回传）。 */
+  public TokenEstimator tokenEstimator() {
+    return tokenEstimator;
   }
 
   /**
-   * 组装本轮上下文。
+   * 固定条数截断路径（17 节起沿用）。
    *
-   * <p>调用前 {@link com.sableos.core.react.ReActLoop} 已把当前用户消息 append 进 {@code session}，故历史尾部即当前用户消息，
-   * 本方法不重复追加。
+   * <p>调用前 {@code ReActLoop} 已把当前用户消息 append 进 {@code session}，故历史尾部即当前用户消息，本方法不重复追加。
    */
   public ProviderRequest build(Session session, Profile profile) {
     StringBuilder content = new StringBuilder();
@@ -118,10 +200,7 @@ public final class PromptBuilder {
     int currentTurn = currentTurnStart(history);
     for (int index = 0; index < history.size(); index++) {
       if (index == currentTurn) {
-        content
-            .append(SECTION_SEPARATOR)
-            .append("当前任务从下方用户消息开始。之前的对话仅供参考。")
-            .append("根据本次工具结果继续，已成功完成的步骤无需重复。需要工具时直接调用。");
+        content.append(SECTION_SEPARATOR).append(CURRENT_TASK_MARKER);
       }
       content.append(SECTION_SEPARATOR).append(render(history.get(index)));
     }
@@ -130,10 +209,806 @@ public final class PromptBuilder {
     return new ProviderRequest(content.toString(), availableTools);
   }
 
+  /** 预算驱动组装（使用装配时注入的策略）。 */
+  public PromptBuildResult buildWithBudget(Session session, Profile profile) {
+    return buildWithBudget(session, profile, null);
+  }
+
+  /**
+   * 预算驱动组装。
+   *
+   * @param session 本次会话（只读；调用前后内容与长度不变）
+   * @param profile 本次 Agent 配置
+   * @param overridePolicy 显式策略覆盖（单测用小窗口时传入）；null 用装配时的策略
+   * @return 请求 + 预算明细 + 引用 + 摘要
+   * @throws BudgetExceededException 必需输入加预留输出超过模型窗口
+   */
+  public PromptBuildResult buildWithBudget(
+      Session session, Profile profile, ContextBudgetPolicy overridePolicy) {
+    ContextBudgetPolicy effectivePolicy =
+        overridePolicy != null
+            ? overridePolicy
+            : (policy != null ? policy : ContextBudgetPolicy.defaults());
+    TokenEstimator estimator =
+        tokenEstimator != null ? tokenEstimator : new CalibratingTokenEstimator(effectivePolicy);
+    BudgetContext context = new BudgetContext(session, profile, effectivePolicy, estimator);
+    if (context.window().availableInputTokens() <= 0) {
+      throw budgetExceeded(emptyBreakdown(context));
+    }
+
+    List<SableTool> availableTools = toolCatalog.toolsFor(profile);
+    MandatorySections mandatory = mandatorySections(context, availableTools);
+    if (mandatory.tokens() + context.window().reservedOutputTokens()
+        > context.window().windowTokens()) {
+      throw budgetExceeded(exceededBreakdown(context, mandatory));
+    }
+    int flexible = context.window().availableInputTokens() - mandatory.tokens();
+
+    // 1) 当前轮工具配对组：整组保留；超预算工具结果替换为受控片段 + 引用（FR-002 / FR-003）。
+    List<ToolResultRef> refs = new ArrayList<>();
+    TurnRender currentTurn = renderCurrentTurn(context, flexible, refs);
+
+    // 2) 有效会话摘要（Phase 2）。
+    int remaining = flexible - currentTurn.tokens();
+    AppliedSummary summary = applySummary(context, Math.max(remaining, 0));
+
+    // 3) 近期历史：摘要覆盖区之后、当前任务单元之前，从新到旧整组装入，装不下整组跳过。
+    HistorySelection history =
+        selectRecentHistory(
+            context, summary.coveredUnitCount(), remaining - summary.tokens(), refs);
+
+    String finalContent =
+        assembleContent(context, mandatory, summary, history.units(), currentTurn.units());
+    int totalInput = estimate(context, finalContent);
+    boolean exceeded =
+        totalInput + context.window().reservedOutputTokens() > context.window().windowTokens();
+    BudgetBreakdown breakdown =
+        context.breakdown(
+            mandatory, summary.tokens(), totalInput, history.trimmedCount(), refs, exceeded);
+
+    // 渲染后的真实估算若越限，说明分配与实际渲染存在偏差：以渲染结果为准再次快速失败，不发出越限请求。
+    if (exceeded) {
+      throw budgetExceeded(context.overflowBreakdown(breakdown, mandatory));
+    }
+
+    int raw = context.estimator().estimateRawHeuristic(finalContent);
+    ProviderRequest request = new ProviderRequest(finalContent, availableTools);
+    return new PromptBuildResult(request, breakdown, raw, refs, summary.applied());
+  }
+
+  /** 一次预算组装的只读上下文：绑定会话、profile、策略、估算器与已切好的历史单元。 */
+  private static final class BudgetContext {
+    private final Session session;
+    private final Profile profile;
+    private final ContextBudgetPolicy policy;
+    private final TokenEstimator estimator;
+    private final String providerName;
+    private final String modelName;
+    private final ContextBudgetPolicy.EffectiveWindow window;
+    private final List<SessionMessage> messages;
+    private final List<HistoryUnit> units;
+    private final int lastUserIndex;
+    private final int currentUnitIndex;
+
+    BudgetContext(
+        Session session, Profile profile, ContextBudgetPolicy policy, TokenEstimator estimator) {
+      this.session = session;
+      this.profile = profile;
+      this.policy = policy;
+      this.estimator = estimator;
+      this.providerName = PromptBuilder.providerName(profile);
+      this.modelName = PromptBuilder.modelName(profile);
+      this.window = policy.effectiveWindow(providerName, modelName);
+      this.messages = session.messages();
+      this.units = HistoryUnit.slice(messages);
+      this.lastUserIndex = PromptBuilder.lastUserIndex(messages);
+      this.currentUnitIndex = unitIndexContaining(units, lastUserIndex);
+    }
+
+    Session session() {
+      return session;
+    }
+
+    Profile profile() {
+      return profile;
+    }
+
+    ContextBudgetPolicy policy() {
+      return policy;
+    }
+
+    TokenEstimator estimator() {
+      return estimator;
+    }
+
+    String providerName() {
+      return providerName;
+    }
+
+    String modelName() {
+      return modelName;
+    }
+
+    ContextBudgetPolicy.EffectiveWindow window() {
+      return window;
+    }
+
+    List<SessionMessage> messages() {
+      return messages;
+    }
+
+    List<HistoryUnit> units() {
+      return units;
+    }
+
+    int lastUserIndex() {
+      return lastUserIndex;
+    }
+
+    int currentUnitIndex() {
+      return currentUnitIndex;
+    }
+
+    BudgetBreakdown breakdown(
+        MandatorySections mandatory,
+        int summaryTokens,
+        int totalInput,
+        int trimmed,
+        List<ToolResultRef> refs,
+        boolean exceeded) {
+      int historyCounted = Math.max(0, totalInput - mandatory.tokens() - summaryTokens);
+      return new BudgetBreakdown(
+          providerName,
+          modelName,
+          window.modelDeclared() || estimator.isCalibrated(providerName, modelName),
+          estimator.isCalibrated(providerName, modelName),
+          window.windowTokens(),
+          window.reservedOutputTokens(),
+          window.availableInputTokens(),
+          mandatory.systemTokens(),
+          mandatory.memoryTokens(),
+          mandatory.toolTokens(),
+          mandatory.currentTaskTokens(),
+          FRAMING_RESERVE_TOKENS,
+          summaryTokens,
+          historyCounted,
+          totalInput,
+          trimmed,
+          refs.size(),
+          exceeded,
+          Math.max(0, totalInput + window.reservedOutputTokens() - window.windowTokens()),
+          List.of());
+    }
+
+    /** 渲染后越限时的明细：保留原明细字段，仅补上可调整来源。 */
+    BudgetBreakdown overflowBreakdown(BudgetBreakdown base, MandatorySections mandatory) {
+      return new BudgetBreakdown(
+          base.providerName(),
+          base.modelName(),
+          base.knownModel(),
+          base.calibrated(),
+          base.modelWindowTokens(),
+          base.reservedOutputTokens(),
+          base.availableInputTokens(),
+          base.systemPromptTokens(),
+          base.coreMemoryTokens(),
+          base.toolSchemasTokens(),
+          base.currentTaskTokens(),
+          base.framingTokens(),
+          base.summaryTokens(),
+          base.historyTokens(),
+          base.totalEstimatedInputTokens(),
+          base.trimmedUnitCount(),
+          base.referencedToolResultCount(),
+          true,
+          base.overflowTokens(),
+          adjustableSources(
+              mandatory.systemTokens(),
+              mandatory.memoryTokens(),
+              mandatory.toolTokens(),
+              mandatory.currentTaskTokens(),
+              window));
+    }
+  }
+
+  private static int estimate(BudgetContext context, String text) {
+    return context.estimator().estimateText(context.providerName(), context.modelName(), text);
+  }
+
+  private static BudgetBreakdown emptyBreakdown(BudgetContext context) {
+    return emptyBreakdown(
+        context.providerName(), context.modelName(), context.window(), context.estimator());
+  }
+
+  private static BudgetBreakdown exceededBreakdown(
+      BudgetContext context, MandatorySections mandatory) {
+    return exceededBreakdown(
+        context.providerName(),
+        context.modelName(),
+        context.window(),
+        context.estimator(),
+        mandatory.systemTokens(),
+        mandatory.memoryTokens(),
+        mandatory.toolTokens(),
+        mandatory.currentTaskTokens(),
+        mandatory.tokens());
+  }
+
+  /** 必需段（系统指令 / 核心记忆 / 工具定义 / 当前任务 / 结构余量）及其估算 token。 */
+  private record MandatorySections(
+      String systemPrompt,
+      String memory,
+      int systemTokens,
+      int memoryTokens,
+      int toolTokens,
+      int currentTaskTokens,
+      int tokens) {}
+
+  private MandatorySections mandatorySections(
+      BudgetContext context, List<SableTool> availableTools) {
+    String systemPrompt =
+        contextLoader.systemPrompt(context.profile())
+            + LINE_BREAK
+            + TIME_PREFIX
+            + LocalDateTime.now(zone).format(TIME_FORMAT);
+    String memory =
+        (memoryProvider == null) ? null : memoryProvider.memorySection(context.profile());
+    if (memory != null && memory.isBlank()) {
+      memory = null;
+    }
+    int systemTokens = estimate(context, systemPrompt);
+    int memoryTokens = estimate(context, memory);
+    int toolTokens =
+        context
+            .estimator()
+            .estimateToolSchemas(context.providerName(), context.modelName(), availableTools);
+    int currentTaskTokens =
+        estimate(context, currentTaskText(context.messages(), context.lastUserIndex()));
+    int total =
+        systemTokens + memoryTokens + toolTokens + currentTaskTokens + FRAMING_RESERVE_TOKENS;
+    return new MandatorySections(
+        systemPrompt, memory, systemTokens, memoryTokens, toolTokens, currentTaskTokens, total);
+  }
+
+  /** 当前轮（最后一个用户消息起）渲染结果。 */
+  private record TurnRender(List<RenderedUnit> units, int tokens) {}
+
+  private TurnRender renderCurrentTurn(
+      BudgetContext context, int flexible, List<ToolResultRef> refs) {
+    List<RenderedUnit> rendered = new ArrayList<>();
+    if (context.currentUnitIndex() < 0) {
+      return new TurnRender(rendered, 0);
+    }
+    int tokens = 0;
+    for (int index = context.currentUnitIndex(); index < context.units().size(); index++) {
+      HistoryUnit unit = context.units().get(index);
+      RenderedUnit one =
+          renderUnit(
+              context,
+              unit,
+              Math.max(flexible, MIN_COMPACT_REF_TOKENS * unit.messages().size()),
+              refs);
+      rendered.add(one);
+      tokens += one.tokens();
+    }
+    return new TurnRender(rendered, tokens);
+  }
+
+  /** 近期历史选择结果：选中的单元与实际裁剪掉的单元数。 */
+  private record HistorySelection(List<RenderedUnit> units, int trimmedCount) {}
+
+  private HistorySelection selectRecentHistory(
+      BudgetContext context, int historyStart, int historyBudget, List<ToolResultRef> refs) {
+    List<RenderedUnit> chosen = new ArrayList<>();
+    int currentUnitIndex = context.currentUnitIndex();
+    if (currentUnitIndex <= historyStart) {
+      return new HistorySelection(chosen, 0);
+    }
+    List<HistoryUnit> earlier = context.units().subList(historyStart, currentUnitIndex);
+    int budget = Math.max(0, historyBudget);
+    int used = 0;
+    for (int index = earlier.size() - 1; index >= 0; index--) {
+      RenderedUnit rendered =
+          renderUnit(context, earlier.get(index), Math.max(0, budget - used), refs);
+      if (rendered.tokens() > budget - used) {
+        break;
+      }
+      chosen.add(0, rendered);
+      used += rendered.tokens();
+    }
+    return new HistorySelection(chosen, earlier.size() - chosen.size());
+  }
+
+  private static String assembleContent(
+      BudgetContext context,
+      MandatorySections mandatory,
+      AppliedSummary summary,
+      List<RenderedUnit> history,
+      List<RenderedUnit> currentTurn) {
+    StringBuilder content = new StringBuilder(mandatory.systemPrompt());
+    if (mandatory.memory() != null) {
+      content.append(SECTION_SEPARATOR).append(mandatory.memory().strip());
+    }
+    if (summary.text() != null) {
+      content.append(SECTION_SEPARATOR).append(summary.text().strip());
+    }
+    for (RenderedUnit rendered : history) {
+      content.append(SECTION_SEPARATOR).append(rendered.text());
+    }
+    if (context.lastUserIndex() >= 0) {
+      content.append(SECTION_SEPARATOR).append(CURRENT_TASK_MARKER);
+    }
+    for (RenderedUnit rendered : currentTurn) {
+      content.append(SECTION_SEPARATOR).append(rendered.text());
+    }
+    return content.toString();
+  }
+
+  /**
+   * 记录真实用量（供 {@code ReActLoop} 在收到 {@code Usage.promptTokens} 后调用）。
+   *
+   * @param profile 本次运行配置（provider / model 的来源）
+   * @param rawHeuristicTokens 本轮 {@link PromptBuildResult#rawHeuristicPromptTokens()}
+   * @param actualPromptTokens 上游真实输入 token
+   */
+  public void recordActualUsage(Profile profile, int rawHeuristicTokens, int actualPromptTokens) {
+    if (tokenEstimator == null) {
+      return;
+    }
+    tokenEstimator.recordActualUsage(
+        providerName(profile), modelName(profile), rawHeuristicTokens, actualPromptTokens);
+  }
+
+  // ---------- 历史单元渲染 ----------
+
+  /**
+   * 把单个历史单元渲染成文本；单条工具结果若超过单结果额度，替换为受控片段 + 引用。
+   *
+   * @param availableTokens 该单元可用的估算预算（仅用于计算单结果额度）
+   */
+  private RenderedUnit renderUnit(
+      BudgetContext context, HistoryUnit unit, int availableTokens, List<ToolResultRef> refs) {
+    StringBuilder out = new StringBuilder();
+    int tokens = 0;
+    for (SessionMessage message : unit.messages()) {
+      String rendered;
+      if (message.role() == MessageRole.TOOL) {
+        int perResultLimit =
+            Math.max(
+                MIN_COMPACT_REF_TOKENS,
+                Math.min(
+                    context.policy().perToolResultMaxTokens(),
+                    (int)
+                        Math.floor(
+                            Math.max(0, availableTokens)
+                                * context.policy().perToolResultMaxShare())));
+        int messageTokens = estimate(context, render(message));
+        if (messageTokens > perResultLimit) {
+          ToolResultRef ref = registerRef(context, message);
+          refs.add(ref);
+          rendered =
+              "Tool["
+                  + text(message.toolName())
+                  + "]: "
+                  + ToolResultRefSnippetFormatter.format(
+                      ref,
+                      text(message.content()),
+                      context.policy().snippetHeadChars(),
+                      context.policy().snippetTailChars());
+        } else {
+          rendered = render(message);
+        }
+      } else {
+        rendered = render(message);
+      }
+      int renderedTokens = estimate(context, rendered) + RENDER_OVERHEAD_TOKENS;
+      if (out.length() > 0) {
+        out.append(LINE_BREAK);
+      }
+      out.append(rendered);
+      tokens += renderedTokens;
+    }
+    return new RenderedUnit(out.toString(), tokens);
+  }
+
+  private ToolResultRef registerRef(BudgetContext context, SessionMessage message) {
+    List<SessionMessage> messages = context.messages();
+    int messageIndex = indexOf(messages, message);
+    String originalContent = text(message.content());
+    int originalTokens = estimate(context, originalContent);
+    String sha = sha256(originalContent);
+    Instant now = Instant.now();
+    Instant expiresAt = now.plus(context.policy().refCacheTtl());
+    ToolResultRef draft =
+        new ToolResultRef(
+            ToolResultRefIds.newRefId(),
+            context.session().id(),
+            RunContext.currentRunId(),
+            null,
+            null,
+            Math.max(messageIndex, 0),
+            text(message.toolName()),
+            originalContent.length(),
+            originalTokens,
+            "",
+            sha,
+            "INLINE_CACHE",
+            null,
+            ToolResultRefStatus.AVAILABLE,
+            now,
+            expiresAt);
+    if (refStore == null || messageIndex < 0) {
+      return draft;
+    }
+    try {
+      return refStore.getOrCreate(
+          new ToolResultRefStore.CreateToolResultRefCommand(
+              context.session().id(),
+              draft.runId(),
+              null,
+              null,
+              messageIndex,
+              draft.toolName(),
+              originalContent,
+              originalTokens,
+              ToolResultRefSnippetFormatter.compact(draft),
+              expiresAt));
+    } catch (RuntimeException storeFailure) {
+      // 引用登记失败不应阻断本轮对话：退回纯内存片段，原始历史仍在 sessions.messages_json 可查。
+      return draft;
+    }
+  }
+
+  private static int indexOf(List<SessionMessage> messages, SessionMessage target) {
+    for (int i = 0; i < messages.size(); i++) {
+      SessionMessage current = messages.get(i);
+      if (current == target) {
+        return i;
+      }
+    }
+    // 会话被刷新过（replayHistory）后元素引用可能已换，退化为等值匹配。
+    for (int i = 0; i < messages.size(); i++) {
+      if (messages.get(i).equals(target)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  // ---------- 摘要 ----------
+
+  private AppliedSummary applySummary(BudgetContext context, int availableForHistory) {
+    if (summaryStore == null || context.currentUnitIndex() < 0) {
+      return AppliedSummary.NONE;
+    }
+    ActiveSummary active = resolveActiveSummary(context);
+    SessionSummary valid = active.summary();
+    int coveredUnits = active.coveredUnitCount();
+    SummarySection section = usableSection(context, valid, availableForHistory);
+    String summarySection = section.text();
+    int summaryTokens = section.tokens();
+
+    if (!shouldRegenerate(context, coveredUnits)) {
+      return new AppliedSummary(summarySection, summaryTokens, coveredUnits, valid);
+    }
+    int targetUnit = context.currentUnitIndex() - context.policy().keepRecentUnits();
+    int targetIndex = targetUnit > coveredUnits ? context.units().get(targetUnit).startIndex() : -1;
+    if (targetIndex <= 0) {
+      return new AppliedSummary(summarySection, summaryTokens, coveredUnits, valid);
+    }
+    int coverStart = coveredUnits == 0 ? 0 : context.units().get(coveredUnits).startIndex();
+    List<SessionMessage> toCover = context.messages().subList(coverStart, targetIndex);
+    int uncoveredTokens = estimate(context, renderAll(toCover));
+    int triggerThreshold =
+        (int) Math.floor(Math.max(availableForHistory, 1) * context.policy().summaryTriggerRatio());
+    if (uncoveredTokens < triggerThreshold) {
+      return new AppliedSummary(summarySection, summaryTokens, coveredUnits, valid);
+    }
+    SummaryRegeneration regeneration =
+        regenerateSummary(
+            context, valid, toCover, targetIndex, availableForHistory, summarySection);
+    summarySection = regeneration.section();
+    summaryTokens = summarySection == null ? 0 : estimate(context, summarySection);
+    if (regeneration.applied() != null) {
+      valid = regeneration.applied();
+    }
+    return new AppliedSummary(summarySection, summaryTokens, targetUnit, valid);
+  }
+
+  /** 通过有效性校验的 ACTIVE 摘要及其覆盖到的完整历史单元数。 */
+  private record ActiveSummary(SessionSummary summary, int coveredUnitCount) {}
+
+  private ActiveSummary resolveActiveSummary(BudgetContext context) {
+    Optional<SessionSummary> active = summaryStore.findLatestActive(context.session().id());
+    if (active.isEmpty()) {
+      return new ActiveSummary(null, 0);
+    }
+    SessionSummary candidate = active.get();
+    if (isValid(candidate, context.session(), context.messages(), context.lastUserIndex())) {
+      return new ActiveSummary(
+          candidate, unitIndexAtOrBefore(context.units(), candidate.coveredUntilIndex()));
+    }
+    try {
+      summaryStore.markInvalidated(candidate.id(), "history_version_or_digest_mismatch");
+    } catch (RuntimeException markFailure) {
+      // 失效标记失败不阻断：本轮退回无摘要路径即可，下一次仍会再次尝试标记。
+    }
+    return new ActiveSummary(null, 0);
+  }
+
+  /** 本轮可用的摘要段落与估算 token（装不下时为 null / 0）。 */
+  private record SummarySection(String text, int tokens) {}
+
+  private static SummarySection usableSection(
+      BudgetContext context, SessionSummary valid, int availableForHistory) {
+    if (valid == null || valid.summaryText() == null || valid.summaryText().isBlank()) {
+      return new SummarySection(null, 0);
+    }
+    String candidateSection =
+        String.format(SUMMARY_HEADING, valid.coveredUntilIndex())
+            + LINE_BREAK
+            + valid.summaryText();
+    int candidateTokens = estimate(context, candidateSection);
+    return candidateTokens <= availableForHistory
+        ? new SummarySection(candidateSection, candidateTokens)
+        : new SummarySection(null, 0);
+  }
+
+  private boolean shouldRegenerate(BudgetContext context, int coveredUnits) {
+    if (!context.policy().summaryEnabled() || summarizer == null) {
+      return false;
+    }
+    return context.currentUnitIndex() - coveredUnits
+        >= Math.max(context.policy().minUnitsToSummarize(), context.policy().keepRecentUnits() + 1);
+  }
+
+  /**
+   * 触发一次摘要生成并落库；返回本轮可用的摘要段落与实际生效的摘要记录（新摘要装不下时退回旧摘要段落）。
+   *
+   * <p>生成、落库、失败审计的任何异常都不得改变原始会话历史或中断本轮对话。
+   */
+  private SummaryRegeneration regenerateSummary(
+      BudgetContext context,
+      SessionSummary previousActive,
+      List<SessionMessage> toCover,
+      int targetIndex,
+      int availableForHistory,
+      String previousSection) {
+    Session session = context.session();
+    String digest = HistoryUnit.digest(context.messages(), targetIndex);
+    String runId = RunContext.currentRunId();
+    SessionSummarizer.SummaryGenerationResult result;
+    try {
+      result =
+          summarizer.summarize(
+              session,
+              context.profile(),
+              previousActive,
+              toCover,
+              targetIndex,
+              context.policy().summaryMaxTokens());
+    } catch (RuntimeException generationFailure) {
+      result =
+          new SessionSummarizer.SummaryGenerationResult(
+              false, null, 0, null, safeMessage(generationFailure.getMessage()));
+    }
+    if (!result.success()) {
+      try {
+        summaryStore.recordFailure(
+            new SessionSummaryStore.RecordSummaryFailureCommand(
+                session.id(),
+                session.historyVersion(),
+                targetIndex,
+                digest,
+                runId,
+                result.llmCallId(),
+                result.errorMessage()));
+      } catch (RuntimeException recordFailure) {
+        // 失败审计写不进去不能影响用户对话。
+      }
+      return new SummaryRegeneration(previousSection, null);
+    }
+    try {
+      SessionSummary saved =
+          summaryStore.saveActive(
+              new SessionSummaryStore.SaveActiveSummaryCommand(
+                  session.id(),
+                  session.historyVersion(),
+                  targetIndex,
+                  digest,
+                  result.summaryText(),
+                  result.summaryTokens(),
+                  runId,
+                  result.llmCallId()));
+      String candidate =
+          String.format(SUMMARY_HEADING, saved.coveredUntilIndex())
+              + LINE_BREAK
+              + saved.summaryText();
+      int candidateTokens = estimate(context, candidate);
+      if (candidateTokens <= availableForHistory) {
+        return new SummaryRegeneration(candidate, saved);
+      }
+      // 新摘要已落库并成为 ACTIVE，但本轮预算装不下：只在本轮退回旧段落，后续轮次会重新读取新 ACTIVE。
+      return new SummaryRegeneration(previousSection, saved);
+    } catch (RuntimeException saveFailure) {
+      // 摘要落库失败等同摘要失败：沿用旧摘要或有界裁剪，不改写原文。
+      return new SummaryRegeneration(previousSection, null);
+    }
+  }
+
+  /** 摘要有效条件：覆盖边界合法、未越过当前用户任务、历史版本不超前、覆盖区指纹一致且边界对齐完整历史单元。 */
+  private static boolean isValid(
+      SessionSummary summary, Session session, List<SessionMessage> messages, int lastUserIndex) {
+    int coveredUntil = summary.coveredUntilIndex();
+    if (coveredUntil <= 0 || coveredUntil > messages.size()) {
+      return false;
+    }
+    if (lastUserIndex >= 0 && coveredUntil > lastUserIndex + 1) {
+      return false;
+    }
+    if (summary.historyVersion() > session.historyVersion()) {
+      return false;
+    }
+    if (coveredUntil < messages.size() && messages.get(coveredUntil).role() == MessageRole.TOOL) {
+      // 覆盖上界落在 ASSISTANT(toolCalls) 与其 TOOL 结果之间：不是完整单元边界，拒绝使用。
+      return false;
+    }
+    return HistoryUnit.digest(messages, coveredUntil).equals(summary.coveredDigest());
+  }
+
+  // ---------- 辅助 ----------
+
+  private static String renderAll(List<SessionMessage> messages) {
+    StringBuilder out = new StringBuilder();
+    for (SessionMessage message : messages) {
+      if (out.length() > 0) {
+        out.append(LINE_BREAK);
+      }
+      out.append(render(message));
+    }
+    return out.toString();
+  }
+
+  private static String currentTaskText(List<SessionMessage> messages, int lastUserIndex) {
+    if (lastUserIndex < 0) {
+      return "";
+    }
+    return CURRENT_TASK_MARKER + LINE_BREAK + render(messages.get(lastUserIndex));
+  }
+
+  private static BudgetBreakdown emptyBreakdown(
+      String providerName,
+      String modelName,
+      ContextBudgetPolicy.EffectiveWindow window,
+      TokenEstimator estimator) {
+    return new BudgetBreakdown(
+        providerName,
+        modelName,
+        window.modelDeclared(),
+        estimator.isCalibrated(providerName, modelName),
+        window.windowTokens(),
+        window.reservedOutputTokens(),
+        window.availableInputTokens(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        true,
+        Math.max(0, window.reservedOutputTokens() - window.windowTokens()),
+        List.of("reservedOutput"));
+  }
+
+  private static BudgetBreakdown exceededBreakdown(
+      String providerName,
+      String modelName,
+      ContextBudgetPolicy.EffectiveWindow window,
+      TokenEstimator estimator,
+      int systemTokens,
+      int memoryTokens,
+      int toolTokens,
+      int currentTaskTokens,
+      int mandatory) {
+    int overflow = mandatory + window.reservedOutputTokens() - window.windowTokens();
+    return new BudgetBreakdown(
+        providerName,
+        modelName,
+        window.modelDeclared() || estimator.isCalibrated(providerName, modelName),
+        estimator.isCalibrated(providerName, modelName),
+        window.windowTokens(),
+        window.reservedOutputTokens(),
+        window.availableInputTokens(),
+        systemTokens,
+        memoryTokens,
+        toolTokens,
+        currentTaskTokens,
+        FRAMING_RESERVE_TOKENS,
+        0,
+        0,
+        mandatory,
+        0,
+        0,
+        true,
+        Math.max(0, overflow),
+        adjustableSources(systemTokens, memoryTokens, toolTokens, currentTaskTokens, window));
+  }
+
+  private static BudgetExceededException budgetExceeded(BudgetBreakdown breakdown) {
+    return new BudgetExceededException(
+        breakdown, breakdown.adjustableSources(), breakdown.describeOverflow());
+  }
+
+  private static List<String> adjustableSources(
+      int systemTokens,
+      int memoryTokens,
+      int toolTokens,
+      int currentTaskTokens,
+      ContextBudgetPolicy.EffectiveWindow window) {
+    List<SourceToken> sources = new ArrayList<>();
+    sources.add(new SourceToken("currentTask", currentTaskTokens));
+    sources.add(new SourceToken("systemPrompt", systemTokens));
+    sources.add(new SourceToken("coreMemory", memoryTokens));
+    sources.add(new SourceToken("toolSchemas", toolTokens));
+    sources.add(new SourceToken("reservedOutput", window.reservedOutputTokens()));
+    return sources.stream()
+        .filter(source -> source.tokens() > 0)
+        .sorted(Comparator.comparingInt(SourceToken::tokens).reversed())
+        .map(SourceToken::name)
+        .toList();
+  }
+
+  private static String providerName(Profile profile) {
+    return profile.provider() == null ? null : profile.provider().name();
+  }
+
+  private static String modelName(Profile profile) {
+    return profile.provider() == null ? null : profile.provider().model();
+  }
+
+  private static int unitIndexContaining(List<HistoryUnit> units, int messageIndex) {
+    if (messageIndex < 0) {
+      return -1;
+    }
+    for (int i = 0; i < units.size(); i++) {
+      HistoryUnit unit = units.get(i);
+      if (messageIndex >= unit.startIndex() && messageIndex < unit.endIndex()) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /** {@code coveredUntilIndex} 之前最后一个完整单元的下一个下标（即已覆盖的单元数）。 */
+  private static int unitIndexAtOrBefore(List<HistoryUnit> units, int coveredUntilIndex) {
+    int count = 0;
+    for (HistoryUnit unit : units) {
+      if (unit.endIndex() <= coveredUntilIndex) {
+        count++;
+      } else {
+        break;
+      }
+    }
+    return count;
+  }
+
+  private static int lastUserIndex(List<SessionMessage> messages) {
+    for (int index = messages.size() - 1; index >= 0; index--) {
+      if (messages.get(index).role() == MessageRole.USER) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
   /**
    * 取最近 {@code limit} 条消息，并保证当前轮的用户消息不被工具结果挤出窗口。
    *
-   * <p>只有当前轮的工具调用多到把 USER 消息挤出窗口时才会额外补回一条：此时窗口内不会再包含更早的 USER（整轮只有开头一条）， 因此补回的就是当前任务，边界标记不会指错。
+   * <p>只有当前轮的工具调用多到把 USER 消息挤出窗口时才会额外补回一条：此时窗口内不会再包含更早的 USER（整轮只有开头一条），因此补回的就是当前任务，边界标记不会指错。
    */
   private static List<SessionMessage> historyFor(List<SessionMessage> messages, int limit) {
     List<SessionMessage> window = tail(messages, limit);
@@ -149,15 +1024,6 @@ public final class PromptBuilder {
     withCurrentUser.add(messages.get(currentUser));
     withCurrentUser.addAll(window);
     return List.copyOf(withCurrentUser);
-  }
-
-  private static int lastUserIndex(List<SessionMessage> messages) {
-    for (int index = messages.size() - 1; index >= 0; index--) {
-      if (messages.get(index).role() == MessageRole.USER) {
-        return index;
-      }
-    }
-    return -1;
   }
 
   /** 没有用户消息时不标边界（返回 -1），避免把 assistant/tool 消息误标成任务起点。 */
@@ -203,4 +1069,43 @@ public final class PromptBuilder {
   private static String text(String value) {
     return (value == null) ? "" : value;
   }
+
+  private static String safeMessage(String message) {
+    if (message == null || message.isBlank()) {
+      return "摘要调用失败";
+    }
+    String cleaned = message.replaceAll("[\r\n]", "_");
+    return cleaned.length() > 1000 ? cleaned.substring(0, 1000) : cleaned;
+  }
+
+  private static String sha256(String content) {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      byte[] hash = digest.digest(text(content).getBytes(StandardCharsets.UTF_8));
+      StringBuilder hex = new StringBuilder(hash.length * 2);
+      for (byte value : hash) {
+        hex.append(Character.forDigit((value >> 4) & 0xF, 16));
+        hex.append(Character.forDigit(value & 0xF, 16));
+      }
+      return hex.toString();
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 不可用", e);
+    }
+  }
+
+  /** 已渲染单元及其估算 token。 */
+  private record RenderedUnit(String text, int tokens) {}
+
+  /** 采用的摘要段落、占用 token、已覆盖单元数与实际摘要记录。 */
+  private record AppliedSummary(
+      String text, int tokens, int coveredUnitCount, SessionSummary applied) {
+
+    private static final AppliedSummary NONE = new AppliedSummary(null, 0, 0, null);
+  }
+
+  /** 一次摘要再生成的结果：本轮实际采用的段落与已生效的摘要记录（失败/落库失败为 null）。 */
+  private record SummaryRegeneration(String section, SessionSummary applied) {}
+
+  /** 可调整来源及其 token 占用。 */
+  private record SourceToken(String name, int tokens) {}
 }

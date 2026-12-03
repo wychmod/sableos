@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.sableos.core.profile.Profile;
+import com.sableos.core.prompt.PromptBuildResult;
 import com.sableos.core.prompt.PromptBuilder;
 import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ProviderResponse;
@@ -32,6 +33,8 @@ class ReActLoopTest {
 
   private static final String SESSION_ID = "s-1";
   private static final ProviderRequest ASSEMBLED = new ProviderRequest("assembled", List.of());
+  private static final PromptBuildResult ASSEMBLED_RESULT =
+      new PromptBuildResult(ASSEMBLED, null, 42, List.of(), null);
 
   @Mock PromptBuilder promptBuilder;
 
@@ -39,7 +42,8 @@ class ReActLoopTest {
 
   @BeforeEach
   void stubPromptBuilder() {
-    when(promptBuilder.build(any(), any())).thenReturn(ASSEMBLED);
+    // 019：循环改走预算组装入口；原始启发式 token 供真实用量回传。
+    when(promptBuilder.buildWithBudget(any(), any())).thenReturn(ASSEMBLED_RESULT);
   }
 
   private static Profile profile(Integer maxIterations, Integer maxHistoryTurns) {

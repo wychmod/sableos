@@ -46,4 +46,19 @@ public class StorageTestApplication {
   public JpaNotifyChannelStore notifyChannelStore(NotifyChannelRepository repository) {
     return new JpaNotifyChannelStore(repository);
   }
+
+  /** 019：工具结果引用存储（原文回退读取口复用 {@link JpaSessionManager}）。 */
+  @Bean
+  public com.sableos.storage.prompt.JpaToolResultRefStore toolResultRefStore(
+      com.sableos.storage.prompt.ToolResultRefRepository repository,
+      JpaSessionManager sessionManager) {
+    return new com.sableos.storage.prompt.JpaToolResultRefStore(repository, sessionManager);
+  }
+
+  /** 019：版本化会话摘要存储。 */
+  @Bean
+  public com.sableos.storage.prompt.JpaSessionSummaryStore sessionSummaryStore(
+      com.sableos.storage.prompt.SessionSummaryRepository repository) {
+    return new com.sableos.storage.prompt.JpaSessionSummaryStore(repository);
+  }
 }

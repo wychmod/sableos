@@ -122,7 +122,8 @@ public class ToolConfiguration {
       SearchProvider searchProvider,
       McpClientService mcpClientService,
       MemoryTools memoryTools,
-      NotifyChannelStore notifyChannelStore) {
+      NotifyChannelStore notifyChannelStore,
+      com.sableos.core.prompt.ToolResultRefStore toolResultRefStore) {
     ToolRegistry registry = new ToolRegistry();
     registry.registerAnnotated(new FileTools(sandbox));
     registry.registerAnnotated(new ShellTools(sandbox));
@@ -133,6 +134,8 @@ public class ToolConfiguration {
     registry.registerAnnotated(new WebFetchTools(sandbox, restClient));
     // 任务清单按当前会话放内存，不落库；工具自己拒绝缺失的会话 / Profile。
     registry.registerAnnotated(new TodoTools(new InMemoryTodoStore()));
+    // 019：按当前会话读取被预算压缩的大工具结果原文（只读、会话硬锁定）。
+    registry.registerAnnotated(new com.sableos.tool.builtin.ToolResultRefTools(toolResultRefStore));
     // 28 节：notify 每次执行从全局注册表解析渠道，改渠道无需重启 Agent。
     registry.register(
         new NotifyTools(sandbox, new WebhookNotifyAdapter(restClient), notifyChannelStore));

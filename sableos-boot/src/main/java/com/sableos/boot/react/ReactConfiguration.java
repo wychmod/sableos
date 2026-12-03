@@ -57,19 +57,38 @@ public class ReactConfiguration {
     return new ContextLoader(root.resolve("agents"), root, root.resolve("skills"));
   }
 
+  /**
+   * 019：注入预算策略、估算器、引用 / 摘要存储与摘要器。后四个均由 {@code ContextBudgetConfiguration} 提供；无 provider 的轻量上下文里
+   * 摘要器可缺席（按可空注入），预算与引用照常生效。
+   */
   @Bean
   public PromptBuilder promptBuilder(
       ContextLoader contextLoader,
       ToolCatalog toolCatalog,
       MemoryProvider memoryProvider,
-      @Value("${sableos.timezone:}") String timezone) {
+      @Value("${sableos.timezone:}") String timezone,
+      com.sableos.core.prompt.ContextBudgetPolicy contextBudgetPolicy,
+      com.sableos.core.prompt.TokenEstimator tokenEstimator,
+      com.sableos.core.prompt.ToolResultRefStore toolResultRefStore,
+      com.sableos.core.prompt.SessionSummaryStore sessionSummaryStore,
+      org.springframework.beans.factory.ObjectProvider<com.sableos.core.prompt.SessionSummarizer>
+          sessionSummarizer) {
     // 未配置时回落 JVM 默认时区（兼容现有部署）；配置了就按 IANA 名解析。
     // 不用 TimeZone.getTimeZone——它对非法 ID 静默回落 GMT，配错时区却毫无提示（同 AgentScheduler 的踩坑记录）。
     ZoneId zone =
         (timezone == null || timezone.isBlank())
             ? ZoneId.systemDefault()
             : ZoneId.of(timezone.trim());
-    return new PromptBuilder(contextLoader, toolCatalog, memoryProvider, zone);
+    return new PromptBuilder(
+        contextLoader,
+        toolCatalog,
+        memoryProvider,
+        zone,
+        contextBudgetPolicy,
+        tokenEstimator,
+        toolResultRefStore,
+        sessionSummaryStore,
+        sessionSummarizer.getIfAvailable());
   }
 
   @Bean
