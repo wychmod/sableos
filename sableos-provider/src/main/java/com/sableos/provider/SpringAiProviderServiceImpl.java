@@ -6,8 +6,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sableos.core.profile.Profile;
+import com.sableos.core.provider.ChatMessage;
+import com.sableos.core.provider.FinishReason;
 import com.sableos.core.provider.LlmCallAuditEntry;
 import com.sableos.core.provider.LlmCallAuditor;
+import com.sableos.core.provider.ModelCapability;
+import com.sableos.core.provider.ModelCapabilityRegistry;
+import com.sableos.core.provider.ModelCapabilityViolationException;
 import com.sableos.core.provider.ProviderFailureException;
 import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ProviderResponse;
@@ -35,7 +40,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
-import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
@@ -58,21 +63,44 @@ public class SpringAiProviderServiceImpl implements ProviderService {
   private static final Logger LOG = LoggerFactory.getLogger(SpringAiProviderServiceImpl.class);
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final int HTTP_ERROR_STATUS = 400;
+  private static final String JSON_PROMPT_TOKENS = "prompt_tokens";
+  private static final String JSON_COMPLETION_TOKENS = "completion_tokens";
+  private static final String JSON_TOTAL_TOKENS = "total_tokens";
+  private static final String JSON_PROMPT_TOKENS_DETAILS = "prompt_tokens_details";
+  private static final String JSON_CACHED_TOKENS = "cached_tokens";
+  private static final String JSON_CACHE_CREATION_INPUT_TOKENS = "cache_creation_input_tokens";
 
   private final Map<String, ChatModel> models;
   private final ProvidersProperties properties;
   private final ToolSchemaAdapter toolSchemaAdapter;
   private final LlmCallAuditor auditor;
+  private final ModelCapabilityRegistry capabilityRegistry;
+  private final SpringAiMessageMapper messageMapper = new SpringAiMessageMapper();
 
   public SpringAiProviderServiceImpl(
       Map<String, ChatModel> models,
       ProvidersProperties properties,
       ToolSchemaAdapter toolSchemaAdapter,
       LlmCallAuditor auditor) {
+    this(
+        models,
+        properties,
+        toolSchemaAdapter,
+        auditor,
+        new ConfiguredModelCapabilityRegistry(properties));
+  }
+
+  public SpringAiProviderServiceImpl(
+      Map<String, ChatModel> models,
+      ProvidersProperties properties,
+      ToolSchemaAdapter toolSchemaAdapter,
+      LlmCallAuditor auditor,
+      ModelCapabilityRegistry capabilityRegistry) {
     this.models = Map.copyOf(models);
     this.properties = properties;
     this.toolSchemaAdapter = toolSchemaAdapter;
     this.auditor = auditor;
+    this.capabilityRegistry = capabilityRegistry;
   }
 
   @Override
@@ -83,18 +111,20 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       throw new ProviderNotFoundException(ref.name());
     }
 
+    requireCapability(ref, request);
     long startedAtNanos = System.nanoTime();
     List<ToolCallback> tools = toolSchemaAdapter.toSpringAiTools(request.availableTools());
     ChatOptions options = buildOptions(ref, tools);
 
     ChatResponse response;
     try {
-      response = model.call(new Prompt(List.of(new UserMessage(request.content())), options));
+      List<Message> messages = messageMapper.toSpringAiMessages(request);
+      response = model.call(new Prompt(messages, options));
     } catch (RuntimeException callError) {
       long durationMs = elapsedMs(startedAtNanos);
       try {
-        auditor.record(
-            sessionId, ref.name(), ref.model(), null, false, callError.getMessage(), durationMs);
+        recordAudit(
+            sessionId, ref, null, FinishReason.ERROR, false, callError.getMessage(), durationMs);
       } catch (RuntimeException auditError) {
         LOG.error(
             "失败路径审计写入失败：sessionId={} error={}", safe(sessionId), safe(auditError.getMessage()));
@@ -106,15 +136,44 @@ public class SpringAiProviderServiceImpl implements ProviderService {
 
     long durationMs = elapsedMs(startedAtNanos);
     Usage usage = mapUsage(response);
+    FinishReason finishReason = finishReasonOf(response, null);
     try {
-      auditor.record(sessionId, ref.name(), ref.model(), usage, true, null, durationMs);
+      recordAudit(sessionId, ref, usage, finishReason, true, null, durationMs);
     } catch (RuntimeException auditError) {
       LOG.error(
           "成功路径审计写入失败（fail-open，不影响业务结果）：sessionId={} error={}",
           safe(sessionId),
           safe(auditError.getMessage()));
     }
-    return mapResponse(response, usage);
+    return mapResponse(response, usage, finishReason);
+  }
+
+  /** 首次发往上游前的能力门禁：带工具或带原生工具消息而模型不支持时，上游调用数为 0。 */
+  private void requireCapability(Profile.ProviderRef ref, ProviderRequest request) {
+    ModelCapability capability = capabilityRegistry.resolve(ref.name(), ref.model());
+    if (capability.supportsNativeToolCalling()) {
+      return;
+    }
+    boolean needsNativeTools = !request.availableTools().isEmpty();
+    if (!needsNativeTools && request.hasStructuredMessages()) {
+      for (ChatMessage message : request.messages()) {
+        if (message.role() == ChatMessage.Role.TOOL_RESULT || !message.toolCalls().isEmpty()) {
+          needsNativeTools = true;
+          break;
+        }
+      }
+    }
+    if (needsNativeTools) {
+      throw new ModelCapabilityViolationException(
+          ref.name(),
+          ref.model(),
+          "nativeToolCalling",
+          "模型 "
+              + ref.model()
+              + "（provider "
+              + ref.name()
+              + "）不支持原生工具调用；请在 sableos.providers[].models 显式声明 supports-native-tool-calling，或移除本次工具请求。");
+    }
   }
 
   @Override
@@ -140,6 +199,13 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       return ProviderService.super.chatStream(
           sessionId, profile, request, deltaConsumer, cancellationToken);
     }
+    ModelCapability capability = capabilityRegistry.resolve(ref.name(), ref.model());
+    if (!capability.supportsStreamingText()) {
+      // 018 Edge Case：无真实增量能力的模型退回同步调用，整段交付一次，绝不拆假增量。
+      return ProviderService.super.chatStream(
+          sessionId, profile, request, deltaConsumer, cancellationToken);
+    }
+    requireCapability(ref, request);
     return streamOpenAi(sessionId, ref, request, deltaConsumer, cancellationToken);
   }
 
@@ -154,18 +220,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       StreamDeltaConsumer deltaConsumer,
       CancellationToken cancellationToken) {
     long startedAtNanos = System.nanoTime();
-    ProvidersProperties.Provider config = providerConfig(ref.name());
-    String baseUrl = ProviderChatModelFactory.normalizeBaseUrl(config.baseUrl());
-    List<ToolCallback> tools = toolSchemaAdapter.toSpringAiTools(request.availableTools());
-    HttpRequest httpRequest =
-        HttpRequest.newBuilder(URI.create(baseUrl + "/v1/chat/completions"))
-            .version(HttpClient.Version.HTTP_1_1)
-            .timeout(Duration.ofSeconds(120))
-            .header("Authorization", "Bearer " + config.apiKey())
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .POST(HttpRequest.BodyPublishers.ofString(streamBody(ref, request, tools)))
-            .build();
+    HttpRequest httpRequest = streamHttpRequest(ref, request);
     HttpClient client =
         HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
@@ -202,9 +257,10 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     StringBuilder text = new StringBuilder();
     Map<Integer, AssistantMessage.ToolCall> toolCalls = new LinkedHashMap<>();
     Usage[] usage = new Usage[1];
+    String[] rawFinishReason = new String[1];
     try (BufferedReader reader =
         new BufferedReader(new InputStreamReader(httpResponse.body(), StandardCharsets.UTF_8))) {
-      readSse(reader, deltaConsumer, cancellationToken, text, toolCalls, usage);
+      readSse(reader, deltaConsumer, cancellationToken, text, toolCalls, usage, rawFinishReason);
     } catch (RunCancelledException | RunTimedOutException stopped) {
       audit(sessionId, ref, null, false, stopped.getMessage(), startedAtNanos);
       throw stopped;
@@ -225,8 +281,26 @@ public class SpringAiProviderServiceImpl implements ProviderService {
         }
       }
     }
-    audit(sessionId, ref, usage[0], true, null, startedAtNanos);
-    return new ProviderResponse(text.toString(), toToolCalls(toolCalls), usage[0]);
+    List<ToolCallRequest> calls = toToolCalls(toolCalls);
+    FinishReason finishReason =
+        FinishReasonNormalizer.normalize(rawFinishReason[0], !calls.isEmpty());
+    audit(sessionId, ref, usage[0], finishReason, true, null, startedAtNanos);
+    return new ProviderResponse(text.toString(), calls, usage[0], finishReason);
+  }
+
+  /** 构造流式请求（端点、鉴权头与请求体在独立方法里组装，保持主流程可读）。 */
+  private HttpRequest streamHttpRequest(Profile.ProviderRef ref, ProviderRequest request) {
+    ProvidersProperties.Provider config = providerConfig(ref.name());
+    String baseUrl = ProviderChatModelFactory.normalizeBaseUrl(config.baseUrl());
+    List<ToolCallback> tools = toolSchemaAdapter.toSpringAiTools(request.availableTools());
+    return HttpRequest.newBuilder(URI.create(baseUrl + "/v1/chat/completions"))
+        .version(HttpClient.Version.HTTP_1_1)
+        .timeout(Duration.ofSeconds(120))
+        .header("Authorization", "Bearer " + config.apiKey())
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream")
+        .POST(HttpRequest.BodyPublishers.ofString(streamBody(ref, request, tools)))
+        .build();
   }
 
   private static void readSse(
@@ -235,7 +309,8 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       CancellationToken cancellationToken,
       StringBuilder text,
       Map<Integer, AssistantMessage.ToolCall> toolCalls,
-      Usage[] usage)
+      Usage[] usage,
+      String[] finishReason)
       throws java.io.IOException {
     String line;
     while ((line = reader.readLine()) != null) {
@@ -264,6 +339,10 @@ public class SpringAiProviderServiceImpl implements ProviderService {
           }
         }
         mergeToolCallNodes(toolCalls, delta.path("tool_calls"));
+        JsonNode reason = choice.path("finish_reason");
+        if (!reason.isMissingNode() && !reason.isNull() && !reason.asText().isBlank()) {
+          finishReason[0] = reason.asText();
+        }
       }
       usage[0] = usageFrom(chunk, usage[0]);
     }
@@ -279,7 +358,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       root.put("temperature", ref.temperature());
     }
     ArrayNode messages = root.putArray("messages");
-    messages.addObject().put("role", "user").put("content", request.content());
+    appendWireMessages(messages, request);
     if (!tools.isEmpty()) {
       ArrayNode toolNodes = root.putArray("tools");
       for (ToolCallback tool : tools) {
@@ -344,9 +423,70 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       return current;
     }
     return new Usage(
-        usage.path("prompt_tokens").isNumber() ? usage.path("prompt_tokens").asInt() : null,
-        usage.path("completion_tokens").isNumber() ? usage.path("completion_tokens").asInt() : null,
-        usage.path("total_tokens").isNumber() ? usage.path("total_tokens").asInt() : null);
+        intOrNull(usage, JSON_PROMPT_TOKENS),
+        intOrNull(usage, JSON_COMPLETION_TOKENS),
+        intOrNull(usage, JSON_TOTAL_TOKENS),
+        cachedReadTokens(usage),
+        intOrNull(usage, JSON_CACHE_CREATION_INPUT_TOKENS));
+  }
+
+  private static Integer intOrNull(JsonNode node, String field) {
+    return node.path(field).isNumber() ? node.path(field).asInt() : null;
+  }
+
+  private static Integer cachedReadTokens(JsonNode usage) {
+    JsonNode details = usage.path(JSON_PROMPT_TOKENS_DETAILS);
+    if (details.isMissingNode() || details.isNull()) {
+      return null;
+    }
+    return intOrNull(details, JSON_CACHED_TOKENS);
+  }
+
+  /** 把结构化消息追加为上游 wire JSON；无结构化消息时保持单条 user 文本。 */
+  private static void appendWireMessages(ArrayNode messages, ProviderRequest request) {
+    if (!request.hasStructuredMessages()) {
+      messages.addObject().put("role", "user").put("content", request.content());
+      return;
+    }
+    for (ChatMessage message : request.messages()) {
+      appendWireMessage(messages, message);
+    }
+  }
+
+  private static void appendWireMessage(ArrayNode messages, ChatMessage message) {
+    if (message.role() == ChatMessage.Role.ASSISTANT) {
+      appendWireAssistant(messages, message);
+      return;
+    }
+    ObjectNode node = messages.addObject();
+    if (message.role() == ChatMessage.Role.TOOL_RESULT) {
+      node.put("role", "tool")
+          .put("tool_call_id", message.toolCallId())
+          .put("name", message.toolName())
+          .put("content", nullSafe(message.content()));
+      return;
+    }
+    node.put("role", message.role() == ChatMessage.Role.SYSTEM ? "system" : "user")
+        .put("content", nullSafe(message.content()));
+  }
+
+  private static void appendWireAssistant(ArrayNode messages, ChatMessage message) {
+    ObjectNode node = messages.addObject().put("role", "assistant");
+    node.put(
+        "content", message.toolCalls().isEmpty() ? nullSafe(message.content()) : message.content());
+    if (!message.toolCalls().isEmpty()) {
+      ArrayNode calls = node.putArray("tool_calls");
+      for (ToolCallRequest call : message.toolCalls()) {
+        ObjectNode entry = calls.addObject().put("id", call.id()).put("type", "function");
+        ObjectNode function = entry.putObject("function");
+        function.put("name", call.name());
+        function.put("arguments", nullSafe(call.argumentsJson()));
+      }
+    }
+  }
+
+  private static String nullSafe(String value) {
+    return value == null ? "" : value;
   }
 
   private void audit(
@@ -356,7 +496,29 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       boolean success,
       String errorMessage,
       long startedAtNanos) {
-    long durationMs = elapsedMs(startedAtNanos);
+    recordAudit(sessionId, ref, usage, null, success, errorMessage, elapsedMs(startedAtNanos));
+  }
+
+  private void audit(
+      String sessionId,
+      Profile.ProviderRef ref,
+      Usage usage,
+      FinishReason finishReason,
+      boolean success,
+      String errorMessage,
+      long startedAtNanos) {
+    recordAudit(
+        sessionId, ref, usage, finishReason, success, errorMessage, elapsedMs(startedAtNanos));
+  }
+
+  private void recordAudit(
+      String sessionId,
+      Profile.ProviderRef ref,
+      Usage usage,
+      FinishReason finishReason,
+      boolean success,
+      String errorMessage,
+      long durationMs) {
     String runId = RunContext.currentRunId();
     try {
       auditor.record(
@@ -367,6 +529,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
               ref.name(),
               ref.model(),
               usage,
+              finishReason,
               success,
               errorMessage,
               durationMs));
@@ -477,14 +640,23 @@ public class SpringAiProviderServiceImpl implements ProviderService {
     if (response == null) {
       return null;
     }
-    org.springframework.ai.chat.metadata.Usage usage = response.getMetadata().getUsage();
-    if (usage == null) {
-      return null;
-    }
-    return new Usage(usage.getPromptTokens(), usage.getCompletionTokens(), usage.getTotalTokens());
+    return UsageExtractor.extract(response.getMetadata().getUsage());
   }
 
-  private static ProviderResponse mapResponse(ChatResponse response, Usage usage) {
+  private static FinishReason finishReasonOf(ChatResponse response, Boolean hasToolCalls) {
+    if (response == null) {
+      return FinishReason.UNKNOWN;
+    }
+    boolean calls =
+        hasToolCalls != null
+            ? hasToolCalls
+            : !response.getResult().getOutput().getToolCalls().isEmpty();
+    return FinishReasonNormalizer.normalize(
+        response.getResult().getMetadata().getFinishReason(), calls);
+  }
+
+  private static ProviderResponse mapResponse(
+      ChatResponse response, Usage usage, FinishReason finishReason) {
     AssistantMessage message = response.getResult().getOutput();
     List<ToolCallRequest> toolCalls =
         message.getToolCalls().stream()
@@ -492,7 +664,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
                 toolCall ->
                     new ToolCallRequest(toolCall.id(), toolCall.name(), toolCall.arguments()))
             .toList();
-    return new ProviderResponse(message.getText(), toolCalls, usage);
+    return new ProviderResponse(message.getText(), toolCalls, usage, finishReason);
   }
 
   private static long elapsedMs(long startedAtNanos) {

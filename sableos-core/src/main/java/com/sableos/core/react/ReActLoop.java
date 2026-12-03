@@ -94,7 +94,7 @@ public final class ReActLoop {
         ToolCallRequest identified = identify(call, turn, index);
         index++;
         ToolResult result = toolExecutor.execute(session.id(), identified);
-        session.appendToolResult(identified.name(), result);
+        session.appendToolResult(identified.id(), identified.name(), result);
       }
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);

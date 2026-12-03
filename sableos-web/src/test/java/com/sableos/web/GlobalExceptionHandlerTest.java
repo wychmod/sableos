@@ -134,6 +134,16 @@ class GlobalExceptionHandlerTest {
   }
 
   @Test
+  @DisplayName("模型能力不足_映射400且点名provider与model")
+  void capabilityViolationMaps400() throws Exception {
+    mvc.perform(get("/throw/capability"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value(400))
+        .andExpect(jsonPath("$.message", containsString("text-only")))
+        .andExpect(jsonPath("$.message", containsString("原生工具调用")));
+  }
+
+  @Test
   @DisplayName("未捕获异常_映射500且不泄露内部细节")
   void unhandledMaps500WithoutLeakingDetails() throws Exception {
     mvc.perform(get("/throw/boom"))
@@ -260,6 +270,12 @@ class GlobalExceptionHandlerTest {
                   "currentTask", "systemPrompt", "coreMemory", "toolSchemas", "reservedOutput"));
       throw new com.sableos.core.prompt.BudgetExceededException(
           breakdown, breakdown.adjustableSources(), breakdown.describeOverflow());
+    }
+
+    @GetMapping("/throw/capability")
+    void capability() {
+      throw new com.sableos.core.provider.ModelCapabilityViolationException(
+          "deepseek", "text-only", "nativeToolCalling", "模型 text-only 不支持原生工具调用");
     }
 
     @GetMapping("/throw/no-route")

@@ -57,6 +57,14 @@ public class GlobalExceptionHandler {
     return badRequest(ex.getMessage());
   }
 
+  /** 400 — 所选模型不支持本次调用必需能力（020）：在发往上游前拦截，message 点名 provider / model / 能力。 */
+  @ExceptionHandler(com.sableos.core.provider.ModelCapabilityViolationException.class)
+  public ResponseEntity<ApiResponse<Void>> handleCapabilityViolation(
+      com.sableos.core.provider.ModelCapabilityViolationException ex) {
+    LOG.warn("Model capability violation: {}", sanitize(ex.getMessage()));
+    return badRequest(ex.getMessage());
+  }
+
   /** 400 — 业务层可归因于请求的参数错误（缺参、格式非法、超长、provider 未注册等）。 */
   @ExceptionHandler(IllegalArgumentException.class)
   public ResponseEntity<ApiResponse<Void>> handleBadRequest(IllegalArgumentException ex) {

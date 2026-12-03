@@ -3,6 +3,7 @@ package com.sableos.core.prompt;
 import com.sableos.core.context.ContextLoader;
 import com.sableos.core.memory.MemoryProvider;
 import com.sableos.core.profile.Profile;
+import com.sableos.core.provider.ChatMessage;
 import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ToolCallRequest;
 import com.sableos.core.run.RunContext;
@@ -276,7 +277,10 @@ public final class PromptBuilder {
 
     // 与上游 promptTokens 同口径：正文 + 本次注入的工具定义（Major 4，避免工具多时系统性高估校准系数）。
     int raw = context.estimator().estimateRawPromptTokens(finalContent, availableTools);
-    ProviderRequest request = new ProviderRequest(finalContent, availableTools);
+    // 020：同时给出结构化消息（角色与工具配对完整）；content 保留作为拍平估算与兼容回退。
+    List<ChatMessage> structured =
+        assembleMessages(mandatory, summary, history.units(), currentTurn.units());
+    ProviderRequest request = new ProviderRequest(finalContent, structured, availableTools);
     return new PromptBuildResult(request, breakdown, raw, refs, summary.applied());
   }
 
@@ -549,7 +553,7 @@ public final class PromptBuilder {
       }
     }
     refs.addAll(savedRefs);
-    return new RenderedUnit(text, unit.tokens(), List.of());
+    return new RenderedUnit(text, unit.messages(), unit.tokens(), List.of());
   }
 
   private static String assembleContent(
@@ -606,17 +610,22 @@ public final class PromptBuilder {
     StringBuilder out = new StringBuilder();
     int tokens = 0;
     List<PendingRef> pendingRefs = new ArrayList<>();
+    List<String> renderedParts = new ArrayList<>();
+    List<String> contentParts = new ArrayList<>();
     for (SessionMessage message : unit.messages()) {
       String rendered;
+      String structuredContent;
       if (message.role() == MessageRole.TOOL) {
         int perResultLimit = perResultLimit(context, availableTokens);
         String original = render(message);
+        structuredContent = text(message.content());
         if (estimate(context, original) > perResultLimit) {
           PendingRef pending = draftRef(context, message);
           String snippet =
               snippetWithin(context, pending.draft(), text(message.content()), availableTokens);
           if (estimate(context, snippet) < estimate(context, original)) {
             pendingRefs.add(pending);
+            structuredContent = snippet;
             rendered = "Tool[" + text(message.toolName()) + "]: " + snippet;
           } else {
             // 片段不比原文更省，压缩没有意义：保留原文，也不登记引用。
@@ -627,15 +636,103 @@ public final class PromptBuilder {
         }
       } else {
         rendered = render(message);
+        structuredContent = message.content();
       }
       int renderedTokens = estimate(context, rendered) + RENDER_OVERHEAD_TOKENS;
       if (out.length() > 0) {
         out.append(LINE_BREAK);
       }
       out.append(rendered);
+      renderedParts.add(rendered);
+      contentParts.add(structuredContent);
       tokens += renderedTokens;
     }
-    return new RenderedUnit(out.toString(), tokens, pendingRefs);
+    List<ChatMessage> messages = toChatMessages(unit, renderedParts, contentParts);
+    return new RenderedUnit(out.toString(), messages, tokens, pendingRefs);
+  }
+
+  /**
+   * 把一个历史单元翻译为原生消息（020 FR-001 / FR-003）：配对完整时保留角色与调用 ID；任一条件不满足时 <b>绝不伪造
+   * toolCallId</b>，整组降级为一条只读兼容文本（保留用户内容、助手文本与工具事实）。
+   */
+  private static List<ChatMessage> toChatMessages(
+      HistoryUnit unit, List<String> renderedParts, List<String> contentParts) {
+    List<SessionMessage> messages = unit.messages();
+    if (unit.kind() != HistoryUnit.Kind.TOOL_PAIR_GROUP) {
+      SessionMessage message = messages.get(0);
+      return switch (message.role()) {
+        case USER -> List.of(ChatMessage.user(text(message.content())));
+        case ASSISTANT -> List.of(ChatMessage.assistant(message.content(), List.of()));
+        case TOOL -> List.of(ChatMessage.assistant(compatText(renderedParts), List.of()));
+      };
+    }
+    SessionMessage assistant = messages.get(0);
+    List<SessionMessage> toolMessages = messages.subList(1, messages.size());
+    if (!pairingComplete(assistant, toolMessages)) {
+      return List.of(ChatMessage.assistant(compatText(renderedParts), List.of()));
+    }
+    List<ChatMessage> result = new ArrayList<>(messages.size());
+    result.add(ChatMessage.assistant(assistant.content(), assistant.toolCalls()));
+    for (SessionMessage tool : toolMessages) {
+      result.add(ChatMessage.toolResult(tool.toolCallId(), tool.toolName(), text(tool.content())));
+    }
+    return List.copyOf(result);
+  }
+
+  /** 配对完整性：ID 非空白且唯一、数量相等、每条结果精确匹配一个未配对的调用、工具名非空白。 */
+  private static boolean pairingComplete(
+      SessionMessage assistant, List<SessionMessage> toolMessages) {
+    if (assistant.toolCalls().isEmpty() || assistant.toolCalls().size() != toolMessages.size()) {
+      return false;
+    }
+    java.util.Set<String> pendingIds = new java.util.HashSet<>();
+    for (ToolCallRequest call : assistant.toolCalls()) {
+      if (call.id() == null || call.id().isBlank() || !pendingIds.add(call.id())) {
+        return false;
+      }
+    }
+    for (SessionMessage tool : toolMessages) {
+      if (tool.toolCallId() == null
+          || tool.toolCallId().isBlank()
+          || tool.toolName() == null
+          || tool.toolName().isBlank()) {
+        return false;
+      }
+      if (!pendingIds.remove(tool.toolCallId())) {
+        return false;
+      }
+    }
+    return pendingIds.isEmpty();
+  }
+
+  /** 旧会话兼容表达：保留全部既有事实，并明确标注不是可配对的调用记录。 */
+  private static String compatText(List<String> renderedParts) {
+    return "[历史记录（旧会话兼容表达，非原生工具配对）]" + LINE_BREAK + String.join(LINE_BREAK, renderedParts);
+  }
+
+  /** 把必需段、摘要、历史与当前轮组装为结构化消息（system 段承载系统提示、记忆、摘要与任务边界）。 */
+  private static List<ChatMessage> assembleMessages(
+      MandatorySections mandatory,
+      AppliedSummary summary,
+      List<RenderedUnit> history,
+      List<RenderedUnit> currentTurn) {
+    StringBuilder system = new StringBuilder(mandatory.systemPrompt());
+    if (mandatory.memory() != null) {
+      system.append(SECTION_SEPARATOR).append(mandatory.memory().strip());
+    }
+    if (summary.text() != null) {
+      system.append(SECTION_SEPARATOR).append(summary.text().strip());
+    }
+    system.append(SECTION_SEPARATOR).append(CURRENT_TASK_MARKER);
+    List<ChatMessage> messages = new ArrayList<>();
+    messages.add(ChatMessage.system(system.toString()));
+    for (RenderedUnit unit : history) {
+      messages.addAll(unit.messages());
+    }
+    for (RenderedUnit unit : currentTurn) {
+      messages.addAll(unit.messages());
+    }
+    return List.copyOf(messages);
   }
 
   /** 单条工具结果允许内联的上限：min(策略单结果上限, 剩余预算 × 单结果最大占比)，不低于紧凑引用头成本。 */
@@ -1188,8 +1285,9 @@ public final class PromptBuilder {
     }
   }
 
-  /** 已渲染单元及其估算 token；{@code pendingRefs} 是待提交（尚未落库）的引用。 */
-  private record RenderedUnit(String text, int tokens, List<PendingRef> pendingRefs) {}
+  /** 已渲染单元：拍平文本、结构化消息、估算 token 与待提交引用。 */
+  private record RenderedUnit(
+      String text, List<ChatMessage> messages, int tokens, List<PendingRef> pendingRefs) {}
 
   /** 采用的摘要段落、占用 token、已覆盖单元数与实际摘要记录。 */
   private record AppliedSummary(

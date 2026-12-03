@@ -20,6 +20,13 @@
       <artifactId>sableos-core</artifactId>
     </dependency>
 
+    <!-- 仅供 ProvidersProperties.Provider.models() 的带理由 SpotBugs 定点抑制使用，编译期依赖 -->
+    <dependency>
+      <groupId>com.github.spotbugs</groupId>
+      <artifactId>spotbugs-annotations</artifactId>
+      <scope>provided</scope>
+    </dependency>
+
     <!-- OpenAI 兼容协议栈（deepseek / kimi 等 OpenAI 兼容端点走这条）。
          用 raw jar 显式构造 ChatModel，不用 starter 的自动装配（宪法原则 IV：显式映射）。 -->
     <dependency>

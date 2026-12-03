@@ -4,11 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.contains;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -18,6 +13,7 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sableos.core.profile.Profile;
+import com.sableos.core.provider.LlmCallAuditEntry;
 import com.sableos.core.provider.LlmCallAuditor;
 import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ProviderResponse;
@@ -31,6 +27,7 @@ import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
@@ -143,15 +140,14 @@ class ProviderServiceTest {
             () -> service.chat("s-1", profileUsing("deepseek"), request("你好"))); // 异常继续上抛
 
     assertThat(thrown).hasMessageContaining("connect timeout");
-    verify(audit)
-        .record(
-            eq("s-1"),
-            eq("deepseek"),
-            any(),
-            isNull(),
-            eq(false),
-            contains("timeout"),
-            anyLong()); // 但审计先落了：success=false + 原因
+    ArgumentCaptor<LlmCallAuditEntry> captor = ArgumentCaptor.forClass(LlmCallAuditEntry.class);
+    verify(audit).record(captor.capture());
+    LlmCallAuditEntry entry = captor.getValue();
+    assertThat(entry.sessionId()).isEqualTo("s-1");
+    assertThat(entry.provider()).isEqualTo("deepseek");
+    assertThat(entry.usage()).isNull();
+    assertThat(entry.success()).isFalse();
+    assertThat(entry.errorMessage()).contains("timeout"); // 但审计先落了：success=false + 原因
   }
 
   @Test
@@ -164,17 +160,15 @@ class ProviderServiceTest {
     ProviderResponse response = service.chat("s-1", profileUsing("deepseek"), request("你好"));
 
     assertThat(response.usage()).isEqualTo(new Usage(11, 22, 33));
-    ArgumentCaptor<Usage> usageCaptor = ArgumentCaptor.forClass(Usage.class);
-    verify(audit)
-        .record(
-            eq("s-1"),
-            eq("deepseek"),
-            eq("deepseek-model"),
-            usageCaptor.capture(),
-            eq(true),
-            isNull(),
-            anyLong());
-    assertThat(usageCaptor.getValue()).isEqualTo(new Usage(11, 22, 33));
+    ArgumentCaptor<LlmCallAuditEntry> captor = ArgumentCaptor.forClass(LlmCallAuditEntry.class);
+    verify(audit).record(captor.capture());
+    LlmCallAuditEntry entry = captor.getValue();
+    assertThat(entry.sessionId()).isEqualTo("s-1");
+    assertThat(entry.provider()).isEqualTo("deepseek");
+    assertThat(entry.model()).isEqualTo("deepseek-model");
+    assertThat(entry.usage()).isEqualTo(new Usage(11, 22, 33));
+    assertThat(entry.success()).isTrue();
+    assertThat(entry.errorMessage()).isNull();
   }
 
   @Test
@@ -185,15 +179,12 @@ class ProviderServiceTest {
     ProviderService service = serviceWith(Map.of("deepseek", chatModel), Set.of("deepseek"));
     doThrow(new IllegalStateException("audit down"))
         .when(audit)
-        .record(
-            anyString(), anyString(), anyString(), any(Usage.class), eq(true), isNull(), anyLong());
+        .record(ArgumentMatchers.<LlmCallAuditEntry>any());
 
     ProviderResponse response = service.chat("s-1", profileUsing("deepseek"), request("你好"));
 
     assertThat(response.content()).isEqualTo("ok");
-    verify(audit)
-        .record(
-            anyString(), anyString(), anyString(), any(Usage.class), eq(true), isNull(), anyLong());
+    verify(audit).record(ArgumentMatchers.<LlmCallAuditEntry>any());
   }
 
   @Test

@@ -1,9 +1,12 @@
 package com.sableos.provider;
 
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 /**
  * 全局 provider 清单（{@code sableos.providers}；契约见 contracts/provider-config.md）。
@@ -58,14 +61,85 @@ public record ProvidersProperties(List<Provider> providers) {
         throw new IllegalArgumentException(where + " 为 openai 型，必须提供 base-url");
       }
     }
+    for (Provider provider : providers) {
+      validateModels(provider);
+    }
   }
 
-  /** 单条 provider 声明。 */
-  public record Provider(String name, String type, String apiKey, String baseUrl) {
+  /** 校验 {@code models} 段：模型名非空、窗口与输出为正整数且输出小于窗口。 */
+  private static void validateModels(Provider provider) {
+    for (Map.Entry<String, ModelConfig> entry : provider.models().entrySet()) {
+      String model = entry.getKey();
+      ModelConfig config = entry.getValue();
+      if (model == null || model.isBlank()) {
+        throw new IllegalArgumentException("provider '" + provider.name() + "' 的 models 中存在空模型名");
+      }
+      if (config == null) {
+        continue;
+      }
+      if (config.contextWindowTokens() != null && config.contextWindowTokens() <= 0) {
+        throw new IllegalArgumentException(
+            "provider '" + provider.name() + "' 模型 '" + model + "' 的 context-window-tokens 必须大于 0");
+      }
+      if (config.maxOutputTokens() != null && config.maxOutputTokens() <= 0) {
+        throw new IllegalArgumentException(
+            "provider '" + provider.name() + "' 模型 '" + model + "' 的 max-output-tokens 必须大于 0");
+      }
+      if (config.contextWindowTokens() != null
+          && config.maxOutputTokens() != null
+          && config.maxOutputTokens() >= config.contextWindowTokens()) {
+        throw new IllegalArgumentException(
+            "provider '"
+                + provider.name()
+                + "' 模型 '"
+                + model
+                + "' 的 max-output-tokens 必须小于 context-window-tokens");
+      }
+    }
+  }
+
+  /**
+   * 单条 provider 声明。
+   *
+   * @param models 020 起可选的按模型能力覆写；省略时全部走内置基线或保守兜底
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP",
+      justification =
+          "确认误报：构造器把 models 折成 LinkedHashMap 副本（仅纳入自身），Spring Boot 配置绑定需要读访问器；"
+              + "不可变性与 @ConfigurationProperties 的访问语义一致。撤销条件：改为保存并返回外部可变 Map。")
+  public record Provider(
+      String name, String type, String apiKey, String baseUrl, Map<String, ModelConfig> models) {
+
+    @ConstructorBinding
+    public Provider {
+      models = (models == null) ? Map.of() : new LinkedHashMap<>(models);
+    }
+
+    /** 兼容旧 4 参构造（无能力覆写）。 */
+    public Provider(String name, String type, String apiKey, String baseUrl) {
+      this(name, type, apiKey, baseUrl, Map.of());
+    }
 
     /** 有效协议类型：缺省 openai。 */
     public String effectiveType() {
       return (type == null || type.isBlank()) ? TYPE_OPENAI : type.trim();
     }
   }
+
+  /**
+   * 单个模型的能力覆写（每个字段可空，null 表示继承内置基线或保守兜底）。
+   *
+   * @param contextWindowTokens 上下文窗口；{@code > 0}
+   * @param maxOutputTokens 最大输出；{@code > 0} 且小于窗口
+   * @param supportsStreamingText 是否支持正文增量
+   * @param supportsNativeToolCalling 是否支持原生结构化工具往返
+   * @param supportsCacheUsage 是否可能回传缓存用量
+   */
+  public record ModelConfig(
+      Integer contextWindowTokens,
+      Integer maxOutputTokens,
+      Boolean supportsStreamingText,
+      Boolean supportsNativeToolCalling,
+      Boolean supportsCacheUsage) {}
 }
