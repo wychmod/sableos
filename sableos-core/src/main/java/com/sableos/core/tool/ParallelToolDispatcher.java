@@ -117,14 +117,22 @@ public final class ParallelToolDispatcher {
           return true;
         }
         Instant deadline = context.deadlineAt();
-        return deadline != null && !effectiveClock.instant().isBefore(deadline);
+        if (deadline != null && !effectiveClock.instant().isBefore(deadline)) {
+          // 截止时间由门禁自行判定，必须同步取消运行令牌：AgentService 只有看到 token 已取消
+          // 才会把本次运行收敛为 TIMED_OUT，否则会被当作正常完成落库。
+          if (token != null) {
+            token.cancel(CancellationToken.Cause.TIMED_OUT);
+          }
+          return true;
+        }
+        return false;
       }
 
       @Override
       public String haltReason() {
         CancellationToken token = context.cancellationToken();
         if (token != null && token.isCancelled()) {
-          return "运行已取消";
+          return token.cause() == CancellationToken.Cause.TIMED_OUT ? "已超过运行截止时间" : "运行已取消";
         }
         return "已超过运行截止时间";
       }
@@ -136,7 +144,7 @@ public final class ParallelToolDispatcher {
    *
    * @param sessionId 会话标识
    * @param profile 当前 Agent 配置（保持签名对齐，执行期由 ToolExecutor 读取上下文）
-   * @param grant 本次运行授权（保留参数以便后续按调用收窄）
+   * @param grant 本次运行授权的上限；执行期只缩不扩（与 RunContext / Profile 派生授权求交）
    * @param calls 本轮模型返回的调用列表（原序）
    * @param gate 取消 / 截止门禁；null 时按当前 {@link RunContext} 派生
    * @return 原序结果与提前中止标记
@@ -170,15 +178,21 @@ public final class ParallelToolDispatcher {
           continue;
         }
         if (step instanceof ToolBatchPlan.ParallelBatch batch) {
-          BatchOutcome batchOutcome = runBatch(sessionId, batch, snapshot, effectiveGate, workers);
+          BatchOutcome batchOutcome =
+              runBatch(sessionId, batch, snapshot, effectiveGate, workers, grant);
           results.addAll(batchOutcome.results());
           skipped += batchOutcome.skipped();
-          // 循环顶部已对 halted 提前 continue，此处必为 false
           halted = batchOutcome.halted();
         } else {
           ToolBatchPlan.IndexedCall call = ((ToolBatchPlan.SerialStep) step).call();
-          ToolResult result = toolExecutor.execute(sessionId, call.request());
+          ToolResult result = toolExecutor.execute(sessionId, call.request(), grant);
           results.add(new DispatchedCallResult(call.originalIndex(), call.request(), result));
+        }
+        if (!halted && effectiveGate.isHalted()) {
+          // 门禁可能在最后一个 step 执行期间才触发：此刻必须补标 haltedEarly，
+          // 否则 ReActLoop 会继续发起下一轮模型调用，违反「超时/取消后不再发起后续调用」。
+          halted = true;
+          LOG.info("工具派发在 step 结束后中止：reason={}", safe(effectiveGate.haltReason()));
         }
       }
     }
@@ -193,7 +207,8 @@ public final class ParallelToolDispatcher {
       ToolBatchPlan.ParallelBatch batch,
       RuntimeContextSnapshot snapshot,
       ExecutionGate gate,
-      ExecutorService workers) {
+      ExecutorService workers,
+      ToolGrant grant) {
     Semaphore permits = new Semaphore(maxConcurrency);
     List<Future<ToolResult>> futures = new ArrayList<>(batch.size());
     List<ToolBatchPlan.IndexedCall> started = new ArrayList<>(batch.size());
@@ -213,7 +228,8 @@ public final class ParallelToolDispatcher {
         continue;
       }
       ToolBatchPlan.IndexedCall submitted = call;
-      futures.add(workers.submit(() -> runWorker(sessionId, submitted, snapshot, gate, permits)));
+      futures.add(
+          workers.submit(() -> runWorker(sessionId, submitted, snapshot, gate, permits, grant)));
       started.add(call);
     }
     List<DispatchedCallResult> results = new ArrayList<>(futures.size());
@@ -237,6 +253,10 @@ public final class ParallelToolDispatcher {
         skipped++;
       }
     }
+    if (gate.isHalted()) {
+      // 覆盖「提交后第三道检查返回 null」的路径：门禁已中止时必须把 halted 传播出去。
+      halted = true;
+    }
     return new BatchOutcome(results, halted, skipped);
   }
 
@@ -250,12 +270,13 @@ public final class ParallelToolDispatcher {
       ToolBatchPlan.IndexedCall call,
       RuntimeContextSnapshot snapshot,
       ExecutionGate gate,
-      Semaphore permits) {
+      Semaphore permits,
+      ToolGrant grant) {
     try (RuntimeContextSnapshot.Scope ignored = snapshot.openInCurrentThread()) {
       if (gate.isHalted()) {
         return null;
       }
-      return toolExecutor.execute(sessionId, call.request());
+      return toolExecutor.execute(sessionId, call.request(), grant);
     } finally {
       permits.release();
     }

@@ -88,6 +88,19 @@ class DiscoveryToolsTest {
   }
 
   @Test
+  @DisplayName("会话发现容量满时不再宣告新工具可见")
+  void capacityCapDoesNotPromiseInvisibleTools() {
+    for (int i = 0; i < SessionToolDiscoveryState.MAX_DISCOVERED_PER_SESSION; i++) {
+      state.markDiscovered(SESSION, List.of("filler-" + i));
+    }
+
+    String reply = tools.discoverTools("billing", null);
+
+    assertThat(reply).isEqualTo("本会话已发现工具数达到上限，未能再加入新的工具定义");
+    assertThat(state.discoveredTools(SESSION)).doesNotContain("billing_query");
+  }
+
+  @Test
   @DisplayName("limit 超过上限按 20 截断；默认 10")
   void limitClamped() {
     String reply = tools.discoverTools("billing", 999);

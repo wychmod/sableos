@@ -1,5 +1,6 @@
 package com.sableos.core.run;
 
+import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.tool.ToolGrant;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -107,7 +108,10 @@ public final class RunContext {
 
   /** 021：原子收窄本次运行授权。传入 {@code narrower} 返回的新授权必须仍是旧授权的子集语义由调用方保证； 这里用 CAS 防止两个并发收窄互相覆盖。 */
   public ToolGrant narrowToolGrant(java.util.function.UnaryOperator<ToolGrant> narrower) {
-    return toolGrant.updateAndGet(current -> current == null ? null : narrower.apply(current));
+    return toolGrant.updateAndGet(
+        current ->
+            narrower.apply(
+                current != null ? current : ToolGrant.fromProfile(ProfileContext.current())));
   }
 
   /** 当前运行；没有上下文时返回 null。 */

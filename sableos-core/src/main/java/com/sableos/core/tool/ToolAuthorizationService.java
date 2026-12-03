@@ -128,8 +128,8 @@ public interface ToolAuthorizationService {
       }
       EffectiveToolScope scope = resolveScope(profile, grant);
       if (!scope.discoveryEnabled()) {
-        // 未启用发现：保持 019 之前的口径（按 Profile 声明顺序，仅过滤注册表存在性）。
-        return catalog.findAll(profile.tools());
+        // 未启用发现：保持 Profile 声明顺序，但仍按运行授权交集 + 可用性过滤。
+        return catalog.findAll(scope.eagerExecutableTools());
       }
       java.util.LinkedHashSet<String> visible =
           new java.util.LinkedHashSet<>(scope.eagerExecutableTools());

@@ -125,6 +125,28 @@ class ToolAuthorizationServiceTest {
   }
 
   @Test
+  @DisplayName("未启用发现：可见工具仍按运行授权收窄并过滤不可用项")
+  void visibleToolsLegacyRespectsGrantAndAvailability() {
+    Profile profile = profile(List.of("t_a", "t_b"));
+    ToolGrant narrowed = new ToolGrant(Set.of("t_a"), Set.of(), Set.of(), Set.of());
+
+    List<SableTool> visible =
+        service.visibleToolsForPrompt(profile, narrowed, new SessionToolDiscoveryState(), SESSION);
+
+    assertThat(visible).extracting(SableTool::getName).containsExactly("t_a");
+
+    StubCatalog disabled = new StubCatalog();
+    disabled.available = false;
+    ToolAuthorizationService withDisabled =
+        new ToolAuthorizationService.ToolAuthorizationServiceImpl(disabled);
+
+    assertThat(
+            withDisabled.visibleToolsForPrompt(
+                profile, ToolGrant.fromProfile(profile), new SessionToolDiscoveryState(), SESSION))
+        .isEmpty();
+  }
+
+  @Test
   @DisplayName("启用发现：首轮仅常用 + discover_tools，延迟工具发现后才按声明序追加")
   void visibleToolsDiscovery() {
     Profile profile = discoveryProfile();

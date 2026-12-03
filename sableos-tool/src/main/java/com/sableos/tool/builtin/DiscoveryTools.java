@@ -40,6 +40,8 @@ public class DiscoveryTools {
 
   private static final String FOUND_HEADER = "以下工具定义将在下一轮可见：";
 
+  private static final String CAPACITY_REPLY = "本会话已发现工具数达到上限，未能再加入新的工具定义";
+
   /** 查询分词分隔符（空白）。 */
   private static final String KEYWORD_SEPARATOR = "\\s+";
 
@@ -86,7 +88,18 @@ public class DiscoveryTools {
       names.add(tool.getName());
     }
     discoveryState.markDiscovered(sessionId, names);
-    return render(matched);
+    // 容量上限可能只接纳了部分命中；只宣告真正已进入会话可见集的定义，避免承诺下一轮不可见的工具。
+    Set<String> visibleNames = discoveryState.discoveredTools(sessionId);
+    List<SableTool> visible = new ArrayList<>(matched.size());
+    for (SableTool tool : matched) {
+      if (visibleNames.contains(tool.getName())) {
+        visible.add(tool);
+      }
+    }
+    if (visible.isEmpty()) {
+      return CAPACITY_REPLY;
+    }
+    return render(visible);
   }
 
   /** 按空白分词，大小写不敏感；名称或描述命中任一关键词即算匹配。全词命中优先，其余按原声明顺序。 */

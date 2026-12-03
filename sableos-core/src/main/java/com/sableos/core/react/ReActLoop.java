@@ -140,12 +140,7 @@ public final class ReActLoop {
       return false;
     }
     ParallelToolDispatcher.DispatchOutcome outcome =
-        dispatcher.dispatch(
-            session.id(),
-            profile,
-            ToolGrant.effectiveFor(profile),
-            calls,
-            ParallelToolDispatcher.gateFor(RunContext.current(), null));
+        dispatcher.dispatch(session.id(), profile, ToolGrant.effectiveFor(profile), calls, null);
     for (ParallelToolDispatcher.DispatchedCallResult executed : outcome.results()) {
       session.appendToolResult(
           executed.request().id(), executed.request().name(), executed.result());

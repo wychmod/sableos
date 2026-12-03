@@ -64,6 +64,22 @@ public record ToolGrant(
         revokedTools);
   }
 
+  /**
+   * 与另一份授权求交，返回不强于当前授权的副本（执行入口的硬上限）。
+   *
+   * <p>直调、委派、可发现目录取交集；撤销集合取并集。传入 null 时返回自身。
+   */
+  public ToolGrant restrictTo(ToolGrant constraint) {
+    if (constraint == null) {
+      return this;
+    }
+    return new ToolGrant(
+        intersect(directTools, constraint.directTools()),
+        intersect(delegatableTools, constraint.delegatableTools()),
+        intersect(discoverableCatalog, constraint.discoverableCatalog()),
+        union(revokedTools, constraint.revokedTools()));
+  }
+
   /** 运行期撤销一个工具，返回新授权（不可变，可安全被并发读取）。 */
   public ToolGrant revoke(String toolName) {
     if (toolName == null || toolName.isBlank() || revokedTools.contains(toolName)) {
@@ -77,6 +93,12 @@ public record ToolGrant(
   private static Set<String> intersect(Set<String> left, Set<String> right) {
     Set<String> result = new LinkedHashSet<>(left);
     result.retainAll(right);
+    return result;
+  }
+
+  private static Set<String> union(Set<String> left, Set<String> right) {
+    Set<String> result = new LinkedHashSet<>(left);
+    result.addAll(right);
     return result;
   }
 }

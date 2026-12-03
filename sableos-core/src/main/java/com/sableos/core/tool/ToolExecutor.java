@@ -83,6 +83,18 @@ public final class ToolExecutor {
    * @return 成功/失败两态结果（失败带原因）；任何路径都不抛异常
    */
   public ToolResult execute(String sessionId, ToolCallRequest call) {
+    return execute(sessionId, call, null);
+  }
+
+  /**
+   * 执行一次模型要求的工具调用，并以 {@code grantOverride} 作为本次调用的授权上限。
+   *
+   * @param sessionId 会话标识（审计落 {@code tool_invocations.session_id}）
+   * @param call 模型给出的工具调用请求
+   * @param grantOverride 本次派发声明的授权；null 时按 RunContext / Profile 派生。只缩不扩，不会放宽既有授权。
+   * @return 成功/失败两态结果（失败带原因）；任何路径都不抛异常
+   */
+  public ToolResult execute(String sessionId, ToolCallRequest call, ToolGrant grantOverride) {
     long start = System.currentTimeMillis();
     String toolCallId = call.id() == null || call.id().isBlank() ? fallbackId(call) : call.id();
     SensitiveDataSanitizer.ToolArgumentSummary arguments =
@@ -90,7 +102,7 @@ public final class ToolExecutor {
     emitStarted(toolCallId, call.name(), arguments);
 
     SableTool tool = toolCatalog.find(call.name());
-    ToolAuthorizationDecision decision = authorize(call.name());
+    ToolAuthorizationDecision decision = authorize(call.name(), grantOverride);
     if (!decision.allowed()) {
       // 授权拒绝：工具 execute() 零调用，审计 execution_mode=DENIED（FR-001 / FR-002）。
       ToolResult result = ToolResult.failure(decision.message(), false);
@@ -146,7 +158,7 @@ public final class ToolExecutor {
   }
 
   /** 021：执行前授权裁决。没有授权服务或没有当前 Profile（纯单测 / 轻量上下文）时放行，保持既有行为。 */
-  private ToolAuthorizationDecision authorize(String toolName) {
+  private ToolAuthorizationDecision authorize(String toolName, ToolGrant grantOverride) {
     if (authorizationService == null) {
       return ToolAuthorizationDecision.allow();
     }
@@ -154,8 +166,11 @@ public final class ToolExecutor {
     if (profile == null) {
       return ToolAuthorizationDecision.allow();
     }
-    return authorizationService.authorizeExecution(
-        profile, ToolGrant.effectiveFor(profile), toolName);
+    ToolGrant effective = ToolGrant.effectiveFor(profile);
+    if (grantOverride != null) {
+      effective = effective.restrictTo(grantOverride);
+    }
+    return authorizationService.authorizeExecution(profile, effective, toolName);
   }
 
   /**

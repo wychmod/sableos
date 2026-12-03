@@ -30,8 +30,13 @@ import com.sableos.core.tool.ToolExecutor;
 import com.sableos.core.tool.ToolInvocationAuditor;
 import com.sableos.core.tool.ToolResult;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -118,11 +123,79 @@ class ParallelDispatcherWiringTest {
     assertThat(session.messages().stream().filter(m -> m.role() == MessageRole.TOOL)).hasSize(1);
   }
 
+  @Test
+  @DisplayName("截止时间在最后一个工具步骤执行期间到达：不再发起下一轮模型并标记 TIMED_OUT")
+  void deadlineDuringLastToolStepStopsNextTurn() {
+    stubPrompt();
+    MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+    catalog.register(
+        new EchoTool(
+            "w_slow",
+            ToolExecutionAttributes.WRITE_SERIAL,
+            "r1",
+            () -> clock.advance(Duration.ofSeconds(11))));
+    Session session = new Session("s-3", "ops", "cli", "u-1");
+    List<ToolCallRequest> calls = List.of(new ToolCallRequest("c-1", "w_slow", "{}"));
+    when(providerService.chatStream(
+            anyString(), any(), any(), any(), nullable(CancellationToken.class)))
+        .thenReturn(new ProviderResponse("", calls, null));
+
+    CancellationToken token = new CancellationToken();
+    RunContext run =
+        new RunContext(
+            "run-3", null, "s-3", "cli", null, clock.instant().plusSeconds(10), token, null);
+    String reply;
+    try (RunContext.Scope ignored = RunContext.open(run)) {
+      reply = loop(clock).run(session, "开始", profile());
+    }
+
+    assertThat(reply).isEmpty();
+    assertThat(token.isCancelled()).isTrue();
+    assertThat(token.cause()).isEqualTo(CancellationToken.Cause.TIMED_OUT);
+    verify(providerService, times(1))
+        .chatStream(anyString(), any(), any(), any(), nullable(CancellationToken.class));
+    assertThat(session.messages().stream().filter(m -> m.role() == MessageRole.TOOL)).hasSize(1);
+  }
+
+  /** 可推进时钟：让「截止时间恰好落在最后一个工具 step 执行期间」成为确定性场景。 */
+  private static final class MutableClock extends Clock {
+
+    private final AtomicReference<Instant> now;
+    private final ZoneId zone;
+
+    private MutableClock(Instant start, ZoneId zone) {
+      this.now = new AtomicReference<>(start);
+      this.zone = zone;
+    }
+
+    private void advance(Duration duration) {
+      now.updateAndGet(value -> value.plus(duration));
+    }
+
+    @Override
+    public ZoneId getZone() {
+      return zone;
+    }
+
+    @Override
+    public Clock withZone(ZoneId newZone) {
+      return new MutableClock(now.get(), newZone);
+    }
+
+    @Override
+    public Instant instant() {
+      return now.get();
+    }
+  }
+
   /** 真实执行器 + 真实调度器（无桩），验证循环接线与门禁收尾。 */
   private ReActLoop loop() {
+    return loop(Clock.systemUTC());
+  }
+
+  private ReActLoop loop(Clock clock) {
     ToolExecutor executor = new ToolExecutor(catalog, auditor);
-    ParallelToolDispatcher dispatcher =
-        new ParallelToolDispatcher(executor, catalog, 2, Clock.systemUTC());
+    ParallelToolDispatcher dispatcher = new ParallelToolDispatcher(executor, catalog, 2, clock);
     return new ReActLoop(providerService, promptBuilder, executor, dispatcher);
   }
 
