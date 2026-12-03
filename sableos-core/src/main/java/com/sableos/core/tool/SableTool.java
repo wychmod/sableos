@@ -20,6 +20,16 @@ public interface SableTool {
   /** 入参的 JSON Schema 文本。 */
   String getInputSchema();
 
+  /**
+   * 执行属性（021）：只读性 / 可并行性 / 副作用类别。
+   *
+   * <p>默认保守为 {@link ToolExecutionAttributes#DEFAULT_UNKNOWN}（串行屏障）；受信任的内置工具显式声明。 MCP
+   * 与自定义插件在可信配置显式声明前一律串行。
+   */
+  default ToolExecutionAttributes executionAttributes() {
+    return ToolExecutionAttributes.DEFAULT_UNKNOWN;
+  }
+
   /** 执行工具并返回结果。 */
   ToolResult execute(JsonNode input);
 }

@@ -121,7 +121,7 @@ public class AgentLoader {
     if (knownTools.isEmpty()) {
       return;
     }
-    for (String tool : profile.tools()) {
+    for (String tool : profile.allDeclaredTools()) {
       if (!knownTools.contains(tool)) {
         LOG.warn("Agent 引用了未注册的能力，仍完成登记：name={} tool={}", safe(profile.name()), safe(tool));
       }
@@ -193,17 +193,46 @@ public class AgentLoader {
                 intValue(settingsMap.get("max_iterations")),
                 intValue(settingsMap.get("max_history_turns")));
 
+    List<String> tools = asTextList(frontmatter.get("tools"));
+    Profile.ToolDiscoveryConfig toolDiscovery =
+        parseToolDiscovery(frontmatter.get("tool_discovery"), tools);
+
     return new Profile(
         name,
         asText(frontmatter.get("description")),
         identity,
         new Profile.ProviderRef(providerName, model, doubleValue(providerMap.get("temperature"))),
-        asTextList(frontmatter.get("tools")),
+        tools,
         asTextList(frontmatter.get("mcp_servers")),
         asTextList(frontmatter.get("channels")),
         parseSchedules(frontmatter.get("schedules")),
         asTextList(frontmatter.get("bootstrap")),
-        settings);
+        settings,
+        toolDiscovery);
+  }
+
+  /** {@code tool_discovery} 段键名（PMD 常量规则；全类只此两处拼写）。 */
+  private static final String KEY_TOOL_DISCOVERY_ENABLED = "enabled";
+
+  private static final String KEY_TOOL_DISCOVERY_DEFERRED = "deferred_tools";
+
+  /**
+   * 021：解析可选 {@code tool_discovery} 段。缺省 / {@code enabled: false} 时忽略延迟目录，保持既有工具顺序与可见性； {@code
+   * enabled: true} 时延迟目录去重保序，并与常用工具取差集（常用优先，避免同一 schema 发两次）。
+   */
+  private static Profile.ToolDiscoveryConfig parseToolDiscovery(Object value, List<String> tools) {
+    Map<String, Object> discoveryMap = asMap(value);
+    if (discoveryMap == null
+        || !Boolean.TRUE.equals(discoveryMap.get(KEY_TOOL_DISCOVERY_ENABLED))) {
+      return Profile.ToolDiscoveryConfig.DISABLED;
+    }
+    List<String> deferred = new ArrayList<>();
+    for (String name : asTextList(discoveryMap.get(KEY_TOOL_DISCOVERY_DEFERRED))) {
+      if (!deferred.contains(name) && !tools.contains(name)) {
+        deferred.add(name);
+      }
+    }
+    return Profile.ToolDiscoveryConfig.enabled(deferred);
   }
 
   private static Map<String, Object> parseFrontmatter(String markdown) {

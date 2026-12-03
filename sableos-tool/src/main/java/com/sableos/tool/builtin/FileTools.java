@@ -1,5 +1,7 @@
 package com.sableos.tool.builtin;
 
+import com.sableos.core.tool.SideEffectClass;
+import com.sableos.core.tool.ToolAttributes;
 import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.SandboxAction;
@@ -53,6 +55,10 @@ public class FileTools {
   }
 
   @Tool(name = "read_file", description = "读取文本文件的指定行范围，返回带行号的内容")
+  @ToolAttributes(
+      readOnly = true,
+      parallelizable = true,
+      sideEffectClass = SideEffectClass.READ_ONLY)
   public String readFile(
       @ToolParam(description = "文件路径") String path,
       @ToolParam(required = false, description = "起始行号，从 1 开始，默认 1") Integer offset,
@@ -157,6 +163,7 @@ public class FileTools {
   }
 
   @Tool(name = "write_file", description = "把内容写入指定路径的文件（覆盖写）")
+  @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String writeFile(
       @ToolParam(description = "要写入的文件路径") String path,
       @ToolParam(description = "要写入的内容") String content) {
@@ -171,6 +178,10 @@ public class FileTools {
   }
 
   @Tool(name = "list_dir", description = "列出指定目录下的文件和子目录名")
+  @ToolAttributes(
+      readOnly = true,
+      parallelizable = true,
+      sideEffectClass = SideEffectClass.READ_ONLY)
   public String listDir(@ToolParam(description = "要列出的目录路径") String path) {
     sandbox.enforce(new SandboxAction(ActionType.FILE_READ, path));
     Path dir = Path.of(path);
@@ -188,6 +199,7 @@ public class FileTools {
   }
 
   @Tool(name = "edit_file", description = "把文件中一段唯一出现的旧文本替换为新文本（局部编辑，不整文件覆盖）")
+  @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String editFile(
       @ToolParam(description = "要编辑的文件路径") String path,
       @ToolParam(description = "要被替换的原文本（必须在文件中唯一出现）") String oldString,
@@ -221,6 +233,7 @@ public class FileTools {
   public record Edit(String oldString, String newString, Boolean replaceAll) {}
 
   @Tool(name = "multi_edit", description = "在一个文件内按顺序应用多处精确替换，全部成功才写入")
+  @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String multiEdit(
       @ToolParam(description = "文件路径") String path,
       @ToolParam(description = "编辑列表，按顺序应用") List<Edit> edits) {
@@ -233,6 +246,10 @@ public class FileTools {
   }
 
   @Tool(name = "grep", description = "在指定路径下按正则搜索文件内容，返回匹配的 文件:行号:内容")
+  @ToolAttributes(
+      readOnly = true,
+      parallelizable = true,
+      sideEffectClass = SideEffectClass.READ_ONLY)
   public String grep(
       @ToolParam(description = "要搜索的正则表达式") String pattern,
       @ToolParam(description = "搜索根路径（文件或目录）") String path) {
@@ -257,6 +274,10 @@ public class FileTools {
   }
 
   @Tool(name = "glob", description = "在指定目录下按 glob 通配（如 **/*.java）查找文件路径")
+  @ToolAttributes(
+      readOnly = true,
+      parallelizable = true,
+      sideEffectClass = SideEffectClass.READ_ONLY)
   public String glob(
       @ToolParam(description = "glob 通配模式，如 **/*.yaml") String pattern,
       @ToolParam(description = "查找根目录") String path) {

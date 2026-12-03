@@ -71,6 +71,8 @@ public class ReactConfiguration {
       com.sableos.core.prompt.TokenEstimator tokenEstimator,
       com.sableos.core.prompt.ToolResultRefStore toolResultRefStore,
       com.sableos.core.prompt.SessionSummaryStore sessionSummaryStore,
+      com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
+      com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState,
       org.springframework.beans.factory.ObjectProvider<com.sableos.core.prompt.SessionSummarizer>
           sessionSummarizer) {
     // 未配置时回落 JVM 默认时区（兼容现有部署）；配置了就按 IANA 名解析。
@@ -88,21 +90,40 @@ public class ReactConfiguration {
         tokenEstimator,
         toolResultRefStore,
         sessionSummaryStore,
-        sessionSummarizer.getIfAvailable());
+        sessionSummarizer.getIfAvailable(),
+        toolAuthorizationService,
+        sessionToolDiscoveryState);
   }
 
+  /** 021：执行期授权交集。有 Profile 的正式路径每次执行前实时求值；纯工具单测直接 new 两参构造器不受影响。 */
   @Bean
   public ToolExecutor toolExecutor(
       ToolCatalog toolCatalog,
       ToolInvocationAuditor toolInvocationAuditor,
-      SensitiveDataSanitizer sensitiveDataSanitizer) {
-    return new ToolExecutor(toolCatalog, toolInvocationAuditor, sensitiveDataSanitizer);
+      SensitiveDataSanitizer sensitiveDataSanitizer,
+      com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService) {
+    return new ToolExecutor(
+        toolCatalog, toolInvocationAuditor, sensitiveDataSanitizer, toolAuthorizationService);
+  }
+
+  /** 021：单轮工具并行调度器（连续只读有界并发 + 写屏障 + 原序回填 + 取消门禁）。 */
+  @Bean
+  public com.sableos.core.tool.ParallelToolDispatcher parallelToolDispatcher(
+      ToolExecutor toolExecutor,
+      ToolCatalog toolCatalog,
+      com.sableos.boot.tool.ToolParallelProperties parallelProperties,
+      java.time.Clock clock) {
+    return new com.sableos.core.tool.ParallelToolDispatcher(
+        toolExecutor, toolCatalog, parallelProperties.getMaxConcurrency(), clock);
   }
 
   @Bean
   public ReActLoop reActLoop(
-      ProviderService providerService, PromptBuilder promptBuilder, ToolExecutor toolExecutor) {
-    return new ReActLoop(providerService, promptBuilder, toolExecutor);
+      ProviderService providerService,
+      PromptBuilder promptBuilder,
+      ToolExecutor toolExecutor,
+      com.sableos.core.tool.ParallelToolDispatcher parallelToolDispatcher) {
+    return new ReActLoop(providerService, promptBuilder, toolExecutor, parallelToolDispatcher);
   }
 
   @Bean

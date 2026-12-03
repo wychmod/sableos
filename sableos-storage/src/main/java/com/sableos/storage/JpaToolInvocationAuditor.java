@@ -63,6 +63,31 @@ public class JpaToolInvocationAuditor implements ToolInvocationAuditor {
         entry.durationMs());
   }
 
+  @Override
+  public void record(
+      String sessionId,
+      String runId,
+      String toolCallId,
+      String toolName,
+      String inputJson,
+      String resultJson,
+      boolean success,
+      String errorMessage,
+      ToolExecutionMode executionMode,
+      long durationMs) {
+    save(
+        sessionId,
+        runId != null ? runId : RunContext.currentRunId(),
+        toolCallId,
+        executionMode == null ? ToolExecutionMode.REAL : executionMode,
+        toolName,
+        inputJson,
+        resultJson,
+        success,
+        errorMessage,
+        durationMs);
+  }
+
   private void save(
       String sessionId,
       String runId,

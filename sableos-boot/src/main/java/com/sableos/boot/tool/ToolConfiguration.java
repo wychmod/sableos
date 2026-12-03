@@ -52,9 +52,29 @@ import org.springframework.web.context.WebApplicationContext;
 @EnableConfigurationProperties({
   FileSandboxProperties.class,
   ShellSandboxProperties.class,
-  HttpSandboxProperties.class
+  HttpSandboxProperties.class,
+  ToolParallelProperties.class
 })
 public class ToolConfiguration {
+
+  /** 021：单会话按需发现状态。内存态、按 sessionId 隔离，仅控制模型可见定义，不赋执行权。 */
+  @Bean
+  public com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState() {
+    return new com.sableos.core.tool.SessionToolDiscoveryState();
+  }
+
+  /**
+   * 021：执行期授权交集。目录由 {@code ToolRegistry} 提供；本 bean 同时供 PromptBuilder 过滤可见工具。
+   *
+   * <p>{@code @Lazy}：{@code ToolRegistry} 装配时要注册 {@code discover_tools}（依赖本 bean），两者构成构造期环——
+   * 延迟注入代理即打破，运行期调用时目录早已就绪。
+   */
+  @Bean
+  public com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService(
+      @org.springframework.context.annotation.Lazy com.sableos.core.tool.ToolCatalog toolCatalog) {
+    return new com.sableos.core.tool.ToolAuthorizationService.ToolAuthorizationServiceImpl(
+        toolCatalog);
+  }
 
   /**
    * 连接 / 读取超时：单次 HTTP 动作的上限，缺省 10s / 30s，可用 {@code sableos.http.*-timeout} 覆盖。
@@ -123,7 +143,9 @@ public class ToolConfiguration {
       McpClientService mcpClientService,
       MemoryTools memoryTools,
       NotifyChannelStore notifyChannelStore,
-      com.sableos.core.prompt.ToolResultRefStore toolResultRefStore) {
+      com.sableos.core.prompt.ToolResultRefStore toolResultRefStore,
+      com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
+      com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState) {
     ToolRegistry registry = new ToolRegistry();
     registry.registerAnnotated(new FileTools(sandbox));
     registry.registerAnnotated(new ShellTools(sandbox));
@@ -136,6 +158,10 @@ public class ToolConfiguration {
     registry.registerAnnotated(new TodoTools(new InMemoryTodoStore()));
     // 019：按当前会话读取被预算压缩的大工具结果原文（只读、会话硬锁定）。
     registry.registerAnnotated(new com.sableos.tool.builtin.ToolResultRefTools(toolResultRefStore));
+    // 021：按需发现工具，候选集永远经授权过滤；未启用发现的 Profile 不会把它发给模型。
+    registry.registerAnnotated(
+        new com.sableos.tool.builtin.DiscoveryTools(
+            toolAuthorizationService, sessionToolDiscoveryState));
     // 28 节：notify 每次执行从全局注册表解析渠道，改渠道无需重启 Agent。
     registry.register(
         new NotifyTools(sandbox, new WebhookNotifyAdapter(restClient), notifyChannelStore));

@@ -1,6 +1,8 @@
 package com.sableos.core.tool;
 
 import com.sableos.core.profile.Profile;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -16,4 +18,28 @@ public interface ToolCatalog {
 
   /** 按工具名解析；未解析到返回 null（由 {@code ToolExecutor} 转「未注册」失败结果）。 */
   SableTool find(String name);
+
+  /**
+   * 工具当前是否可用（021）：已注册且未禁用 / 未因依赖失联被摘除。
+   *
+   * <p>默认实现等价于「已注册」；{@code ToolRegistry} 覆盖为同时检查运行期禁用集合。
+   */
+  default boolean isAvailable(String name) {
+    return find(name) != null;
+  }
+
+  /** 按名集合过滤（021，保序，忽略未注册项），供授权与发现服务复用。 */
+  default List<SableTool> findAll(Collection<String> names) {
+    if (names == null || names.isEmpty()) {
+      return List.of();
+    }
+    List<SableTool> result = new ArrayList<>(names.size());
+    for (String name : names) {
+      SableTool tool = find(name);
+      if (tool != null) {
+        result.add(tool);
+      }
+    }
+    return List.copyOf(result);
+  }
 }

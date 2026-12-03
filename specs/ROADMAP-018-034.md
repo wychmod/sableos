@@ -1,6 +1,6 @@
 # SableOS 018–034 串行开发待办
 
-> 当前进度 **3 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
+> 当前进度 **4 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
 
 ## 1. 开发顺序
 
@@ -17,7 +17,7 @@
 - [x] **03 · 020 模型接入、消息表达与用量增强** — 前置 018、019 · **V10**
 
   跑通 Mock、OpenAI 兼容和 DashScope 三路的结构化工具往返，验收旧会话续接、能力预检和缓存用量记账。回归 018 的流式行为和 019 的工具调用配对。新协议按本项计划的条件准入。[实施计划](020-provider-message-capabilities/plan.md) · [验收指南](020-provider-message-capabilities/quickstart.md)
-- [ ] **04 · 021 工具按需发现、授权与只读并行** — 前置 018、019、020 · 复用 V8
+- [x] **04 · 021 工具按需发现、授权与只读并行** — 前置 018、019、020 · 复用 V8
 
   演示会话内发现、执行前重新授权、安全只读任务并发和写入屏障。验收越权、取消及预算耗尽时的行为与审计。[实施计划](021-tool-discovery-concurrency/plan.md) · [验收指南](021-tool-discovery-concurrency/quickstart.md)
 

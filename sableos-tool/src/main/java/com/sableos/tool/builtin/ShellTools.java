@@ -1,5 +1,7 @@
 package com.sableos.tool.builtin;
 
+import com.sableos.core.tool.SideEffectClass;
+import com.sableos.core.tool.ToolAttributes;
 import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.SandboxAction;
@@ -48,6 +50,7 @@ public class ShellTools {
   }
 
   @Tool(name = "shell", description = "执行一个已获许可的可执行文件，返回标准输出")
+  @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   @SuppressFBWarnings(
       value = "COMMAND_INJECTION",
       justification =

@@ -17,13 +17,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 工具执行与审计的唯一收敛处（FR-002 / FR-010）：按名解析 → 白名单校验位 → 解析入参 → 执行 → 成败两态写审计。
+ * 工具执行与审计的唯一收敛处（FR-002 / FR-010）：授权交集 → 按名解析 → 白名单校验位 → 解析入参 → 执行 → 成败两态写审计。
  *
  * <p>执行权唯一在此——Provider 层绝不调用 {@link SableTool#execute}；{@link com.sableos.core.react.ReActLoop}
  * 只调本类。
  *
+ * <p><b>021 授权交集</b>：有 {@link ToolAuthorizationService} 且能取到当前 {@link Profile} 时，每次正式执行前实时求值 {@code
+ * Profile 声明 ∩ 运行授权 ∩ 可用性}；拒绝时工具 {@code execute()} 零调用，落 {@code execution_mode=DENIED} 审计（带 {@code
+ * [DENIED:<reason>]} 原因码）。无授权服务 / 无 Profile 的既有路径 （17/20/24 节单测）保持原行为，授权由装配层在 {@code
+ * ReactConfiguration} 注入。
+ *
  * <p><b>任何路径都返回 {@link ToolResult}，不向上抛</b>（FR-009「异常不得被吞掉」= 原因必须留痕于结果与审计、不静默丢弃； research
- * D-07）：未注册、入参非法、工具执行异常一律收敛为失败结果回填，循环据此继续、由轮数上限兜底（FR-008）。
+ * D-07）：未注册、未授权、入参非法、工具执行异常一律收敛为失败结果回填，循环据此继续、由轮数上限兜底（FR-008）。
  */
 public final class ToolExecutor {
 
@@ -39,6 +44,7 @@ public final class ToolExecutor {
   private final ToolCatalog toolCatalog;
   private final ToolInvocationAuditor auditor;
   private final SensitiveDataSanitizer sanitizer;
+  private final ToolAuthorizationService authorizationService;
 
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
@@ -46,10 +52,27 @@ public final class ToolExecutor {
 
   public ToolExecutor(
       ToolCatalog toolCatalog, ToolInvocationAuditor auditor, SensitiveDataSanitizer sanitizer) {
+    this(toolCatalog, auditor, sanitizer, null);
+  }
+
+  /**
+   * 021 生产装配：带授权服务的执行器。授权服务为 null 时退回纯解析行为（既有单测零破坏）。
+   *
+   * @param toolCatalog 工具目录
+   * @param auditor 审计写入
+   * @param sanitizer 敏感参数脱敏器
+   * @param authorizationService 执行前授权裁决；null 表示不做授权（仅限无 Profile 的轻量上下文）
+   */
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
         sanitizer == null ? new SensitiveDataSanitizer(java.util.List.of()) : sanitizer;
+    this.authorizationService = authorizationService;
   }
 
   /**
@@ -60,6 +83,18 @@ public final class ToolExecutor {
    * @return 成功/失败两态结果（失败带原因）；任何路径都不抛异常
    */
   public ToolResult execute(String sessionId, ToolCallRequest call) {
+    return execute(sessionId, call, null);
+  }
+
+  /**
+   * 执行一次模型要求的工具调用，并以 {@code grantOverride} 作为本次调用的授权上限。
+   *
+   * @param sessionId 会话标识（审计落 {@code tool_invocations.session_id}）
+   * @param call 模型给出的工具调用请求
+   * @param grantOverride 本次派发声明的授权；null 时按 RunContext / Profile 派生。只缩不扩，不会放宽既有授权。
+   * @return 成功/失败两态结果（失败带原因）；任何路径都不抛异常
+   */
+  public ToolResult execute(String sessionId, ToolCallRequest call, ToolGrant grantOverride) {
     long start = System.currentTimeMillis();
     String toolCallId = call.id() == null || call.id().isBlank() ? fallbackId(call) : call.id();
     SensitiveDataSanitizer.ToolArgumentSummary arguments =
@@ -67,9 +102,26 @@ public final class ToolExecutor {
     emitStarted(toolCallId, call.name(), arguments);
 
     SableTool tool = toolCatalog.find(call.name());
+    ToolAuthorizationDecision decision = authorize(call.name(), grantOverride);
+    if (!decision.allowed()) {
+      // 授权拒绝：工具 execute() 零调用，审计 execution_mode=DENIED（FR-001 / FR-002）。
+      ToolResult result = ToolResult.failure(decision.message(), false);
+      audit(
+          sessionId,
+          call,
+          toolCallId,
+          result,
+          call.argumentsJson(),
+          start,
+          ToolExecutionMode.DENIED);
+      emitFinished(toolCallId, call.name(), result, start);
+      logOutcome(call.name(), result, start);
+      return result;
+    }
     if (tool == null) {
       ToolResult result = ToolResult.failure(UNKNOWN_TOOL_PREFIX + call.name(), false);
-      audit(sessionId, call, toolCallId, result, call.argumentsJson(), start);
+      audit(
+          sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
       emitFinished(toolCallId, call.name(), result, start);
       return result;
     }
@@ -82,24 +134,43 @@ public final class ToolExecutor {
       input = parseArguments(call.argumentsJson());
     } catch (JsonProcessingException e) {
       ToolResult result = ToolResult.failure(PARSE_FAILURE_PREFIX + e.getOriginalMessage(), true);
-      audit(sessionId, call, toolCallId, result, call.argumentsJson(), start);
+      audit(
+          sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
       emitFinished(toolCallId, call.name(), result, start);
       return result;
     }
 
     try {
       ToolResult result = withAgentContext(() -> tool.execute(input));
-      audit(sessionId, call, toolCallId, result, call.argumentsJson(), start);
+      audit(
+          sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
       emitFinished(toolCallId, call.name(), result, start);
       logOutcome(call.name(), result, start);
       return result;
     } catch (RuntimeException e) {
       ToolResult result = ToolResult.failure(EXECUTION_FAILURE_PREFIX + e.getMessage(), true);
-      audit(sessionId, call, toolCallId, result, call.argumentsJson(), start);
+      audit(
+          sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
       emitFinished(toolCallId, call.name(), result, start);
       logOutcome(call.name(), result, start);
       return result;
     }
+  }
+
+  /** 021：执行前授权裁决。没有授权服务或没有当前 Profile（纯单测 / 轻量上下文）时放行，保持既有行为。 */
+  private ToolAuthorizationDecision authorize(String toolName, ToolGrant grantOverride) {
+    if (authorizationService == null) {
+      return ToolAuthorizationDecision.allow();
+    }
+    Profile profile = ProfileContext.current();
+    if (profile == null) {
+      return ToolAuthorizationDecision.allow();
+    }
+    ToolGrant effective = ToolGrant.effectiveFor(profile);
+    if (grantOverride != null) {
+      effective = effective.restrictTo(grantOverride);
+    }
+    return authorizationService.authorizeExecution(profile, effective, toolName);
   }
 
   /**
@@ -154,28 +225,20 @@ public final class ToolExecutor {
       String toolCallId,
       ToolResult result,
       String inputJson,
-      long start) {
+      long start,
+      ToolExecutionMode executionMode) {
     String resultJson = result.success() ? result.content() : null;
     String errorMessage = result.success() ? null : result.errorMessage();
     long durationMs = System.currentTimeMillis() - start;
     RunContext context = RunContext.current();
-    if (context == null) {
-      auditor.record(
-          sessionId,
-          call.name(),
-          inputJson,
-          resultJson,
-          result.success(),
-          errorMessage,
-          durationMs);
-      return;
-    }
+    String runId = (context == null) ? null : context.runId();
+    // 021：始终走十参契约，DENIED / REAL 与 tool_call_id 才能落到 018 V8 的三列；无运行上下文时 runId 为 null。
     auditor.record(
         new ToolInvocationAuditEntry(
             sessionId,
-            context.runId(),
+            runId,
             toolCallId,
-            ToolExecutionMode.REAL,
+            executionMode,
             call.name(),
             inputJson,
             resultJson,

@@ -11,9 +11,12 @@ import com.sableos.core.provider.Usage;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunEventType;
 import com.sableos.core.session.Session;
+import com.sableos.core.tool.ParallelToolDispatcher;
 import com.sableos.core.tool.ToolExecutor;
+import com.sableos.core.tool.ToolGrant;
 import com.sableos.core.tool.ToolResult;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +28,9 @@ import org.slf4j.LoggerFactory;
  * <p>迭代上限取 {@code profile.settings().maxIterations()}（默认 10）；工具调用的执行权唯一在 {@link
  * ToolExecutor}；上下文组装走 {@link PromptBuilder#buildWithBudget(Session,
  * Profile)}（019），由预算层负责大结果收缩与历史裁剪，本循环不做任何文本压缩。
+ *
+ * <p><b>021 并行调度</b>：单轮工具调用交给 {@link ParallelToolDispatcher}——连续只读批在有界虚拟线程上并发， 写 / 外发 /
+ * 未知类别保持串行屏障，结果按模型原请求顺序回填。取消或截止时间到达时不再启动排队调用，本循环立即收尾。
  *
  * <p><b>预算不足</b>：{@link BudgetExceededException} 绝不在此吞掉——向上抛给 {@code AgentService} 与 018 {@code
  * RunCoordinator}，由后者落唯一 {@code FAILED} 终态并把可调整来源原样透出（FR-004）。抛出前本循环未调用过 Provider。
@@ -42,12 +48,31 @@ public final class ReActLoop {
   private final ProviderService providerService;
   private final PromptBuilder promptBuilder;
   private final ToolExecutor toolExecutor;
+  private final ParallelToolDispatcher dispatcher;
 
+  /** 021 前的装配：无并行调度器时单轮工具顺序执行（既有行为）。 */
   public ReActLoop(
       ProviderService providerService, PromptBuilder promptBuilder, ToolExecutor toolExecutor) {
+    this(providerService, promptBuilder, toolExecutor, null);
+  }
+
+  /**
+   * 021 完整装配：带并行调度器。dispatcher 为 null 时退回逐项顺序执行，供未启用并发的轻量上下文使用。
+   *
+   * @param providerService 模型调用
+   * @param promptBuilder 上下文组装
+   * @param toolExecutor 工具执行唯一出口
+   * @param dispatcher 单轮工具并行调度器（可空）
+   */
+  public ReActLoop(
+      ProviderService providerService,
+      PromptBuilder promptBuilder,
+      ToolExecutor toolExecutor,
+      ParallelToolDispatcher dispatcher) {
     this.providerService = providerService;
     this.promptBuilder = promptBuilder;
     this.toolExecutor = toolExecutor;
+    this.dispatcher = dispatcher;
   }
 
   /**
@@ -84,21 +109,46 @@ public final class ReActLoop {
           safe(profile.name()),
           turn,
           response.toolCalls().size());
-      int index = 0;
-      for (ToolCallRequest call : response.toolCalls()) {
-        checkpoint();
-        RunContext turnContext = RunContext.current();
-        if (turnContext != null) {
-          turnContext.turn(turn);
-        }
-        ToolCallRequest identified = identify(call, turn, index);
-        index++;
-        ToolResult result = toolExecutor.execute(session.id(), identified);
-        session.appendToolResult(identified.id(), identified.name(), result);
+      RunContext turnContext = RunContext.current();
+      if (turnContext != null) {
+        turnContext.turn(turn);
+      }
+      List<ToolCallRequest> identified = identifyAll(response.toolCalls(), turn);
+      boolean halted = executeTools(session, profile, identified);
+      if (halted) {
+        // 021：取消 / 截止时间到达后不再发起下一轮模型调用，终态由 018 RunCoordinator 收敛。
+        LOG.info("ReAct 因取消或截止提前收尾：profile={} 第 {} 轮", safe(profile.name()), turn);
+        return "";
       }
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
     return MAX_ITERATIONS_REPLY;
+  }
+
+  /**
+   * 执行本轮全部工具调用并回填会话。
+   *
+   * @return 是否因取消 / 截止提前中止（true 时不得再发起下一轮模型调用）
+   */
+  private boolean executeTools(Session session, Profile profile, List<ToolCallRequest> calls) {
+    if (dispatcher == null) {
+      for (ToolCallRequest call : calls) {
+        checkpoint();
+        ToolResult result = toolExecutor.execute(session.id(), call);
+        session.appendToolResult(call.id(), call.name(), result);
+      }
+      return false;
+    }
+    ParallelToolDispatcher.DispatchOutcome outcome =
+        dispatcher.dispatch(session.id(), profile, ToolGrant.effectiveFor(profile), calls, null);
+    for (ParallelToolDispatcher.DispatchedCallResult executed : outcome.results()) {
+      session.appendToolResult(
+          executed.request().id(), executed.request().name(), executed.result());
+    }
+    if (outcome.skippedCount() > 0) {
+      LOG.info("ReAct 工具派发中止：已执行={} 未启动={}", outcome.results().size(), outcome.skippedCount());
+    }
+    return outcome.haltedEarly();
   }
 
   /**
@@ -152,5 +202,14 @@ public final class ReActLoop {
     String prefix = (runId == null || runId.isBlank()) ? "local" : runId;
     return new ToolCallRequest(
         "call-" + prefix + "-" + turn + "-" + index, call.name(), call.argumentsJson());
+  }
+
+  /** 为本轮所有调用补齐唯一 ID（模型未给时按轮次与下标派生），保持原序。 */
+  private static List<ToolCallRequest> identifyAll(List<ToolCallRequest> calls, int turn) {
+    List<ToolCallRequest> identified = new java.util.ArrayList<>(calls.size());
+    for (int index = 0; index < calls.size(); index++) {
+      identified.add(identify(calls.get(index), turn, index));
+    }
+    return identified;
   }
 }

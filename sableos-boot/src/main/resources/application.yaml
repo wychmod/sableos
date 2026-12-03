@@ -129,6 +129,13 @@ sableos:
     connect-timeout: 10s
     read-timeout: 30s
 
+  # --- 单轮只读工具并发（021）---
+  # 同一轮内连续且经验证只读的工具最多几个虚拟线程并行；写 / 外发 / 未知类别永远是串行屏障。
+  # 必须 ≥ 1（1 = 全串行），非法值启动期快速失败。
+  tool:
+    parallel:
+      max-concurrency: ${SABLEOS_TOOL_MAX_CONCURRENCY:4}
+
   # --- 一句话生成 Agent（第 30 节）---
   # 生成走既有 ProviderService.chat（落 llm_calls 审计），因此需要一个真实的 provider + model。
   # provider 缺省取 sableos.providers 清单的首项（按名大小写无关排序）；显式配置则以此为准。

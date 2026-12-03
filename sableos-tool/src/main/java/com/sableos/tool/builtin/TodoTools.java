@@ -2,6 +2,8 @@ package com.sableos.tool.builtin;
 
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
+import com.sableos.core.tool.SideEffectClass;
+import com.sableos.core.tool.ToolAttributes;
 import com.sableos.core.trace.TraceContext;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.ArrayList;
@@ -34,6 +36,7 @@ public class TodoTools {
   }
 
   @Tool(name = "todo_write", description = "创建或更新当前会话的任务清单（每次传全量列表）")
+  @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String todoWrite(@ToolParam(description = "任务列表，整体替换旧清单") List<TodoItem> todos) {
     String sessionId = currentSessionId();
     validate(todos);

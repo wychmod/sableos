@@ -1,5 +1,7 @@
 package com.sableos.tool.builtin;
 
+import com.sableos.core.tool.SideEffectClass;
+import com.sableos.core.tool.ToolAttributes;
 import com.sableos.tool.ToolFailureException;
 import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.Sandbox;
@@ -119,6 +121,10 @@ public class WebFetchTools {
   }
 
   @Tool(name = "web_fetch", description = "抓取网页并返回正文（HTML 转 Markdown），用于阅读搜索结果")
+  @ToolAttributes(
+      readOnly = true,
+      parallelizable = true,
+      sideEffectClass = SideEffectClass.READ_ONLY)
   public String webFetch(
       @ToolParam(description = "http/https URL") String url,
       @ToolParam(required = false, description = "最大返回字符数，默认 20000，上限 100000") Integer maxChars) {

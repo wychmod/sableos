@@ -11,6 +11,7 @@ import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.core.session.SessionMessage;
+import com.sableos.core.tool.SessionToolDiscoveryState;
 import com.sableos.web.api.dto.CreateSessionRequest;
 import com.sableos.web.api.dto.MessageView;
 import com.sableos.web.api.dto.ReplyView;
@@ -50,6 +51,7 @@ public class SessionApiController {
   private final AgentCallExecutor agentCallExecutor;
   private final AccessAuthorizer authorizer;
   private final boolean enforced;
+  private final SessionToolDiscoveryState toolDiscoveryState;
 
   public SessionApiController(
       SessionManager sessionManager,
@@ -75,13 +77,30 @@ public class SessionApiController {
       ProfileRegistry profileRegistry,
       AgentCallExecutor agentCallExecutor,
       AccessAuthorizer authorizer,
+      SecurityProperties securityProperties,
+      SessionToolDiscoveryState toolDiscoveryState) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentCallExecutor,
+        authorizer,
+        securityProperties.enforced(),
+        toolDiscoveryState);
+  }
+
+  public SessionApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentCallExecutor agentCallExecutor,
+      AccessAuthorizer authorizer,
       SecurityProperties securityProperties) {
     this(
         sessionManager,
         profileRegistry,
         agentCallExecutor,
         authorizer,
-        securityProperties.enforced());
+        securityProperties.enforced(),
+        null);
   }
 
   SessionApiController(
@@ -90,11 +109,22 @@ public class SessionApiController {
       AgentCallExecutor agentCallExecutor,
       AccessAuthorizer authorizer,
       boolean enforced) {
+    this(sessionManager, profileRegistry, agentCallExecutor, authorizer, enforced, null);
+  }
+
+  SessionApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentCallExecutor agentCallExecutor,
+      AccessAuthorizer authorizer,
+      boolean enforced,
+      SessionToolDiscoveryState toolDiscoveryState) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentCallExecutor = agentCallExecutor;
     this.authorizer = authorizer;
     this.enforced = enforced;
+    this.toolDiscoveryState = toolDiscoveryState;
   }
 
   /** 建会话：默认接着活动的粘性会话；{@code newConversation=true} 时另开一条空历史。 */
@@ -162,6 +192,9 @@ public class SessionApiController {
     requireSession(id, SessionAction.ARCHIVE);
     if (!sessionManager.archive(id)) {
       throw new ResourceNotFoundException("会话不存在: " + id);
+    }
+    if (toolDiscoveryState != null) {
+      toolDiscoveryState.clear(id);
     }
     return ApiResponse.ok(null);
   }
