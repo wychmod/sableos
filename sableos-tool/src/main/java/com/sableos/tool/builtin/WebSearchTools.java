@@ -1,5 +1,7 @@
 package com.sableos.tool.builtin;
 
+import com.sableos.core.tool.SideEffectClass;
+import com.sableos.core.tool.ToolAttributes;
 import com.sableos.tool.web.SearchProvider;
 import com.sableos.tool.web.SearchProvider.SearchResult;
 import java.util.List;
@@ -23,6 +25,10 @@ public class WebSearchTools {
   }
 
   @Tool(name = "web_search", description = "用搜索引擎检索网页，返回标题、链接和摘要列表")
+  @ToolAttributes(
+      readOnly = true,
+      parallelizable = true,
+      sideEffectClass = SideEffectClass.READ_ONLY)
   public String webSearch(@ToolParam(description = "搜索关键词") String query) {
     List<SearchResult> results = provider.search(query);
     if (results == null || results.isEmpty()) {

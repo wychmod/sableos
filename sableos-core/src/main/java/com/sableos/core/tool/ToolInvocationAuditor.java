@@ -40,4 +40,23 @@ public interface ToolInvocationAuditor {
         entry.errorMessage(),
         entry.durationMs());
   }
+
+  /**
+   * 018/021 完整十参契约（关联 runId / toolCallId / executionMode）。默认回退到七参契约，旧实现零破坏。
+   *
+   * <p>021 的授权拒绝必须携带 {@link ToolExecutionMode#DENIED}，存储实现须覆写本方法把三列落库。
+   */
+  default void record(
+      String sessionId,
+      String runId,
+      String toolCallId,
+      String toolName,
+      String inputJson,
+      String resultJson,
+      boolean success,
+      String errorMessage,
+      ToolExecutionMode executionMode,
+      long durationMs) {
+    record(sessionId, toolName, inputJson, resultJson, success, errorMessage, durationMs);
+  }
 }

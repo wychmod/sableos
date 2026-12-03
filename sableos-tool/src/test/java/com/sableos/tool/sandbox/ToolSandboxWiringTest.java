@@ -66,12 +66,14 @@ class ToolSandboxWiringTest {
               + "顺序由 WebFetchToolsTest 钉住",
           "com.sableos.tool.builtin.ToolResultRefTools.readToolResult(java.lang.String, java.lang.Integer, java.lang.Integer)",
           "只经 ToolResultRefStore 读当前会话已生成的工具结果记录，不产生文件、进程或网络动作，"
-              + "没有涉外目标可供校验；安全边界由会话归属硬锁定（只认 TraceContext.sessionId()）保证");
+              + "没有涉外目标可供校验；安全边界由会话归属硬锁定（只认 TraceContext.sessionId()）保证",
+          "com.sableos.tool.builtin.DiscoveryTools.discoverTools(java.lang.String, java.lang.Integer)",
+          "只检索内存中的已授权工具目录并更新当前会话的发现状态，不产生文件、进程或网络动作，没有涉外目标可供校验");
 
   /**
    * 扫描到的 {@code @Tool} 方法数下限。低于它说明包名或注解换过、规则正在空转（"零目标通过"），比断言失败更危险。 新增工具不必改此数；若某次重构让计数下降，须先确认不是漏注册。
    */
-  private static final int MIN_EXPECTED_TOOL_METHODS = 12;
+  private static final int MIN_EXPECTED_TOOL_METHODS = 13;
 
   private static JavaClasses builtinClasses;
 

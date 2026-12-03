@@ -85,6 +85,12 @@ public final class PromptBuilder {
   private final SessionSummaryStore summaryStore;
   private final SessionSummarizer summarizer;
 
+  /** 021：可见工具过滤（授权交集 + 会话发现状态）。null 时退回 {@code toolCatalog.toolsFor(profile)}（既有行为）。 */
+  private final com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService;
+
+  /** 021：按需发现状态（会话隔离）；仅在启用发现且过滤服务存在时参与可见集计算。 */
+  private final com.sableos.core.tool.SessionToolDiscoveryState toolDiscoveryState;
+
   /**
    * 向后兼容构造器：固定条数截断路径，不做预算与摘要。
    *
@@ -160,6 +166,45 @@ public final class PromptBuilder {
       ToolResultRefStore refStore,
       SessionSummaryStore summaryStore,
       SessionSummarizer summarizer) {
+    this(
+        contextLoader,
+        toolCatalog,
+        memoryProvider,
+        zone,
+        policy,
+        tokenEstimator,
+        refStore,
+        summaryStore,
+        summarizer,
+        null,
+        null);
+  }
+
+  /**
+   * 021 完整装配：额外注入授权过滤与会话发现状态。
+   *
+   * <p>两者均可为 null——null 时退回 {@code toolCatalog.toolsFor(profile)}，未启用发现的既有行为完全不变。
+   *
+   * @param toolAuthorizationService 可见工具过滤（可空）
+   * @param toolDiscoveryState 单会话发现状态（可空）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：新增两个参数与既有协作者同性质（注入的只读服务与内存状态表），本类不返回它们，"
+              + "也不暴露其内部集合。撤销条件：新增暴露这些字段的 getter 或 public 字段。")
+  public PromptBuilder(
+      ContextLoader contextLoader,
+      ToolCatalog toolCatalog,
+      MemoryProvider memoryProvider,
+      ZoneId zone,
+      ContextBudgetPolicy policy,
+      TokenEstimator tokenEstimator,
+      ToolResultRefStore refStore,
+      SessionSummaryStore summaryStore,
+      SessionSummarizer summarizer,
+      com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
+      com.sableos.core.tool.SessionToolDiscoveryState toolDiscoveryState) {
     this.contextLoader = contextLoader;
     this.toolCatalog = toolCatalog;
     this.memoryProvider = memoryProvider;
@@ -172,6 +217,8 @@ public final class PromptBuilder {
     this.refStore = refStore;
     this.summaryStore = summaryStore;
     this.summarizer = summarizer;
+    this.toolAuthorizationService = toolAuthorizationService;
+    this.toolDiscoveryState = toolDiscoveryState;
   }
 
   /** 本实例的 token 估算器；未装配时为 null（调用方据此跳过用量回传）。 */
@@ -209,8 +256,23 @@ public final class PromptBuilder {
       content.append(SECTION_SEPARATOR).append(render(history.get(index)));
     }
 
-    List<SableTool> availableTools = toolCatalog.toolsFor(profile);
+    List<SableTool> availableTools = visibleTools(session, profile);
     return new ProviderRequest(content.toString(), availableTools);
+  }
+
+  /**
+   * 021：本轮发给模型的可见工具。未注入授权服务时退回 {@code toolCatalog.toolsFor(profile)}（17–20 节行为）； 启用发现的 Profile
+   * 追加「当前会话已发现且仍获授权」的延迟工具，其余情况按 Profile 原序过滤。
+   */
+  private List<SableTool> visibleTools(Session session, Profile profile) {
+    if (toolAuthorizationService == null) {
+      return toolCatalog.toolsFor(profile);
+    }
+    return toolAuthorizationService.visibleToolsForPrompt(
+        profile,
+        com.sableos.core.tool.ToolGrant.effectiveFor(profile),
+        toolDiscoveryState,
+        session.id());
   }
 
   /** 预算驱动组装（使用装配时注入的策略）。 */
@@ -240,7 +302,7 @@ public final class PromptBuilder {
       throw budgetExceeded(emptyBreakdown(context));
     }
 
-    List<SableTool> availableTools = toolCatalog.toolsFor(profile);
+    List<SableTool> availableTools = visibleTools(session, profile);
     MandatorySections mandatory = mandatorySections(context, availableTools);
     if (mandatory.tokens() + context.window().reservedOutputTokens()
         > context.window().windowTokens()) {
