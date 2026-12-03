@@ -27,4 +27,20 @@ public interface LlmCallAuditor {
       boolean success,
       String errorMessage,
       long durationMs);
+
+  /**
+   * 带运行关联的审计。默认仍走七参方法，旧实现不用改。
+   *
+   * @param entry 审计条目
+   */
+  default void record(LlmCallAuditEntry entry) {
+    record(
+        entry.sessionId(),
+        entry.provider(),
+        entry.model(),
+        entry.usage(),
+        entry.success(),
+        entry.errorMessage(),
+        entry.durationMs());
+  }
 }

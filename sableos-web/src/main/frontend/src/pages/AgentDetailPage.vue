@@ -7,19 +7,23 @@ import ErrorState from '../components/ErrorState.vue'
 import FileTreeNode from '../components/FileTreeNode.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
-import { normalizeError, type ApiError } from '../api/client'
+import { normalizeError, bearerToken, type ApiError } from '../api/client'
 import {
+  cancelRun,
   deleteAgent,
   generateAgentFiles,
   getAgent,
   getAgentMemory,
   getAgentSession,
+  getRunStatus,
   getWorkspaceFile,
   saveAgentFiles,
   sendAgentSessionMessage,
+  streamAgentSessionRun,
   updateAgent,
   writeWorkspaceFile,
 } from '../api/endpoints'
+import RunProgressPanel, { type ToolProgress } from '../components/RunProgressPanel.vue'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import { t } from '../i18n'
 import type { AgentDetailView, FileNode, SessionView } from '../types/api'
@@ -197,10 +201,17 @@ const sessionLoading = ref(false)
 const sessionError = shallowRef<ApiError | null>(null)
 const sessionInput = ref('')
 const sessionSending = ref(false)
+const liveText = ref('')
+const liveTools = ref<ToolProgress[]>([])
+const liveStatus = ref('')
+const livePartial = ref(false)
+const liveRunId = ref('')
+const cancelling = ref(false)
 
 async function loadSession(): Promise<void> {
   sessionLoading.value = true
   sessionError.value = null
+  resetLiveProgress()
   try {
     session.value = await getAgentSession(agentName.value)
   } catch (error) {
@@ -208,6 +219,14 @@ async function loadSession(): Promise<void> {
   } finally {
     sessionLoading.value = false
   }
+}
+
+function resetLiveProgress(): void {
+  liveText.value = ''
+  liveTools.value = []
+  liveStatus.value = ''
+  livePartial.value = false
+  liveRunId.value = ''
 }
 
 async function sendSession(): Promise<void> {
@@ -218,14 +237,83 @@ async function sendSession(): Promise<void> {
     return
   }
   sessionSending.value = true
+  resetLiveProgress()
   try {
-    await sendAgentSessionMessage(agentName.value, content)
+    if (bearerToken()) {
+      await streamAgentSessionRun(agentName.value, content, (event) => {
+        if (
+          event.type !== 'RUN_TERMINAL' &&
+          event.type !== 'RUN_ACCEPTED' &&
+          event.type !== 'TEXT_DELTA' &&
+          event.type !== 'TOOL_STARTED' &&
+          event.type !== 'TOOL_FINISHED'
+        ) {
+          return
+        }
+        liveRunId.value = event.runId
+        if (event.type === 'TEXT_DELTA' && typeof event.payload.text === 'string') {
+          liveText.value += event.payload.text
+        }
+        if (event.type === 'TOOL_STARTED') {
+          liveTools.value = [
+            ...liveTools.value,
+            {
+              toolCallId: String(event.payload.toolCallId ?? ''),
+              toolName: String(event.payload.toolName ?? ''),
+              state: 'running',
+              success: null,
+              summary: String(event.payload.argumentPreview ?? ''),
+              durationMs: null,
+            },
+          ]
+        }
+        if (event.type === 'TOOL_FINISHED') {
+          const id = String(event.payload.toolCallId ?? '')
+          liveTools.value = liveTools.value.map((tool) =>
+            tool.toolCallId === id
+              ? {
+                  ...tool,
+                  state: 'done',
+                  success: event.payload.success === true,
+                  summary: String(event.payload.summary ?? ''),
+                  durationMs:
+                    typeof event.payload.durationMs === 'number' ? event.payload.durationMs : null,
+                }
+              : tool,
+          )
+        }
+        if (event.type === 'RUN_TERMINAL') {
+          liveStatus.value = String(event.payload.status ?? '')
+          livePartial.value = event.payload.partialOutputIncomplete === true
+        } else if (!liveStatus.value) {
+          liveStatus.value = 'RUNNING'
+        }
+      })
+      if (liveRunId.value && liveStatus.value !== 'COMPLETED') {
+        const status = await getRunStatus(liveRunId.value)
+        liveStatus.value = status.status
+      }
+    } else {
+      await sendAgentSessionMessage(agentName.value, content)
+    }
     sessionInput.value = ''
     await loadSession()
   } catch (error) {
     reportError(normalizeError(error), { toast: true })
   } finally {
     sessionSending.value = false
+  }
+}
+
+async function cancelLiveRun(): Promise<void> {
+  if (!liveRunId.value || cancelling.value) return
+  cancelling.value = true
+  try {
+    await cancelRun(liveRunId.value)
+  } catch (error) {
+    reportError(normalizeError(error), { toast: true })
+  } finally {
+    cancelling.value = false
   }
 }
 
@@ -501,6 +589,15 @@ onMounted(() => {
             </li>
             <li v-if="!session.messages.length" class="message message--empty">{{ t('还没有消息，发一句试试。') }}</li>
           </ol>
+          <RunProgressPanel
+            v-if="sessionSending || liveStatus"
+            :text="liveText"
+            :tools="liveTools"
+            :status="liveStatus"
+            :partial="livePartial"
+            :cancelling="cancelling"
+            @cancel="cancelLiveRun"
+          />
           <div class="form-field">
             <label class="form-label" for="session-input">{{ t('发消息') }}</label>
             <textarea

@@ -1,7 +1,9 @@
 package com.sableos.storage;
 
+import com.sableos.core.provider.LlmCallAuditEntry;
 import com.sableos.core.provider.LlmCallAuditor;
 import com.sableos.core.provider.Usage;
+import com.sableos.core.run.RunContext;
 import com.sableos.core.trace.TraceContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,8 +34,40 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
       boolean success,
       String errorMessage,
       long durationMs) {
+    String runId = RunContext.currentRunId();
+    Integer attempt = runId == null ? null : 1;
+    save(sessionId, runId, attempt, provider, model, usage, success, errorMessage, durationMs);
+  }
+
+  @Override
+  public void record(LlmCallAuditEntry entry) {
+    String runId = entry.runId() != null ? entry.runId() : RunContext.currentRunId();
+    save(
+        entry.sessionId(),
+        runId,
+        entry.attemptIndex(),
+        entry.provider(),
+        entry.model(),
+        entry.usage(),
+        entry.success(),
+        entry.errorMessage(),
+        entry.durationMs());
+  }
+
+  private void save(
+      String sessionId,
+      String runId,
+      Integer attemptIndex,
+      String provider,
+      String model,
+      Usage usage,
+      boolean success,
+      String errorMessage,
+      long durationMs) {
     LlmCall call = new LlmCall();
     call.setSessionId(sessionId);
+    call.setRunId(runId);
+    call.setAttemptIndex(attemptIndex);
     call.setProvider(provider);
     call.setModel(model);
     if (usage != null) {

@@ -1,5 +1,8 @@
 package com.sableos.storage;
 
+import com.sableos.core.run.RunContext;
+import com.sableos.core.tool.ToolExecutionMode;
+import com.sableos.core.tool.ToolInvocationAuditEntry;
 import com.sableos.core.tool.ToolInvocationAuditor;
 import com.sableos.core.trace.TraceContext;
 import org.slf4j.Logger;
@@ -30,8 +33,54 @@ public class JpaToolInvocationAuditor implements ToolInvocationAuditor {
       boolean success,
       String errorMessage,
       long durationMs) {
+    String runId = RunContext.currentRunId();
+    save(
+        sessionId,
+        runId,
+        null,
+        runId == null ? null : ToolExecutionMode.REAL,
+        toolName,
+        inputJson,
+        resultJson,
+        success,
+        errorMessage,
+        durationMs);
+  }
+
+  @Override
+  public void record(ToolInvocationAuditEntry entry) {
+    String runId = entry.runId() != null ? entry.runId() : RunContext.currentRunId();
+    save(
+        entry.sessionId(),
+        runId,
+        entry.toolCallId(),
+        entry.executionMode() == null ? ToolExecutionMode.REAL : entry.executionMode(),
+        entry.toolName(),
+        entry.inputJson(),
+        entry.resultJson(),
+        entry.success(),
+        entry.errorMessage(),
+        entry.durationMs());
+  }
+
+  private void save(
+      String sessionId,
+      String runId,
+      String toolCallId,
+      ToolExecutionMode executionMode,
+      String toolName,
+      String inputJson,
+      String resultJson,
+      boolean success,
+      String errorMessage,
+      long durationMs) {
     ToolInvocation invocation = new ToolInvocation();
     invocation.setSessionId(sessionId);
+    invocation.setRunId(runId);
+    invocation.setToolCallId(toolCallId);
+    if (executionMode != null) {
+      invocation.setExecutionMode(executionMode.name());
+    }
     invocation.setToolName(toolName);
     invocation.setInputJson(inputJson);
     invocation.setResultJson(resultJson);

@@ -516,6 +516,10 @@
             <include>**/*IT.java</include>
           </includes>
           <excludedGroups>${excludedGroups}</excludedGroups>
+          <failIfNoSpecifiedTests>false</failIfNoSpecifiedTests>
+          <systemPropertyVariables>
+            <sableos.security.mode>unauthenticated-local</sableos.security.mode>
+          </systemPropertyVariables>
           <!-- Mockito 5 的 inline mock maker 在测试期动态挂载 byte-buddy agent，JDK 21 默认
                打印 4 行「dynamic agent loading」警告（未来 JDK 将直接禁止）。显式开启后只保留
                Mockito 自己打印的 self-attaching 提示（那是 Mockito 的行为，不受此开关影响）。 -->

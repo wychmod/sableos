@@ -1,0 +1,218 @@
+package com.sableos.core.run;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.sableos.core.security.SensitiveDataSanitizer;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+
+class RunCoordinatorTest {
+
+  @Test
+  void singleTerminalWinsAndRepeatCancelIsIdempotent() throws Exception {
+    MemoryStore store = new MemoryStore();
+    List<RunEvent> events = new CopyOnWriteArrayList<>();
+    RunEventBus bus = new RunEventBus(8);
+    MutableClock clock = new MutableClock(Instant.parse("2026-12-03T00:00:00Z"));
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            store,
+            bus,
+            clock,
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    String runId =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                "s", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null));
+    bus.subscribe(
+        runId,
+        new RunEventSubscriber() {
+          @Override
+          public boolean offer(RunEvent event) {
+            events.add(event);
+            return true;
+          }
+
+          @Override
+          public void closeOnOverflow() {}
+
+          @Override
+          public void close() {}
+        });
+    coordinator.publishAccepted(runId);
+    CountDownLatch started = new CountDownLatch(1);
+    Thread worker =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try (RunContext.Scope ignored = RunContext.open(coordinator.context(runId))) {
+                    coordinator.bindWorker(runId, Thread.currentThread());
+                    coordinator.markRunning(runId);
+                    started.countDown();
+                    try {
+                      Thread.sleep(5_000);
+                    } catch (InterruptedException interrupted) {
+                      Thread.currentThread().interrupt();
+                    }
+                  }
+                });
+    assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
+    RunCoordinator.CancelOutcome first = coordinator.cancel(runId);
+    RunCoordinator.CancelOutcome second = coordinator.cancel(runId);
+    worker.join(2_000);
+    assertThat(first.cancelAccepted()).isTrue();
+    assertThat(first.alreadyTerminal()).isFalse();
+    assertThat(first.record().status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(second.alreadyTerminal()).isTrue();
+    assertThat(second.record().status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(events.stream().filter(event -> event.type() == RunEventType.RUN_TERMINAL))
+        .hasSize(1);
+    coordinator.close();
+  }
+
+  @Test
+  void queueTimeCountsTowardDeadline() {
+    MemoryStore store = new MemoryStore();
+    MutableClock clock = new MutableClock(Instant.parse("2026-12-03T00:00:00Z"));
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            store,
+            new RunEventBus(8),
+            clock,
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    String runId =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                "s", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null));
+    coordinator.publishAccepted(runId);
+    clock.advance(Duration.ofSeconds(25));
+    assertThat(coordinator.markRunning(runId)).isTrue();
+    clock.advance(Duration.ofSeconds(35));
+    coordinator.sweepExpiredRuns();
+    RunRecord record = coordinator.find(runId).orElseThrow();
+    assertThat(record.status()).isEqualTo(RunStatus.TIMED_OUT);
+    assertThat(record.terminalReason()).isEqualTo("DEADLINE_EXCEEDED");
+    coordinator.sweepExpiredRuns();
+    assertThat(store.terminalWrites.get()).isEqualTo(1);
+    coordinator.close();
+  }
+
+  private static final class MemoryStore implements RunStore {
+    private RunRecord record;
+    private final AtomicInteger terminalWrites = new AtomicInteger();
+
+    @Override
+    public void insert(RunRecord next) {
+      record = next;
+    }
+
+    @Override
+    public Optional<RunRecord> findById(String runId) {
+      return record != null && record.runId().equals(runId)
+          ? Optional.of(record)
+          : Optional.empty();
+    }
+
+    @Override
+    public boolean markRunning(String runId, Instant startedAt) {
+      if (record == null || record.status() != RunStatus.ACCEPTED) {
+        return false;
+      }
+      record =
+          copy(
+              record,
+              RunStatus.RUNNING,
+              null,
+              startedAt,
+              record.finishedAt(),
+              record.lastSeq(),
+              false);
+      return true;
+    }
+
+    @Override
+    public boolean transitionToTerminal(
+        String runId,
+        RunStatus terminalStatus,
+        String terminalReason,
+        String errorMessage,
+        boolean partialOutputIncomplete,
+        long lastSeq,
+        Instant finishedAt) {
+      if (record == null || record.status().isTerminal()) {
+        return false;
+      }
+      record =
+          copy(
+              record,
+              terminalStatus,
+              terminalReason,
+              record.startedAt(),
+              finishedAt,
+              lastSeq,
+              partialOutputIncomplete);
+      terminalWrites.incrementAndGet();
+      return true;
+    }
+
+    @Override
+    public void noteProgress(String runId, long lastSeq, boolean partialOutputIncomplete) {
+      if (record != null && !record.status().isTerminal()) {
+        record =
+            copy(
+                record,
+                record.status(),
+                record.terminalReason(),
+                record.startedAt(),
+                null,
+                lastSeq,
+                partialOutputIncomplete);
+      }
+    }
+
+    @Override
+    public int reconcileOrphanedRuns(Instant now, String terminalReason, String errorMessage) {
+      return 0;
+    }
+
+    private static RunRecord copy(
+        RunRecord current,
+        RunStatus status,
+        String reason,
+        Instant startedAt,
+        Instant finishedAt,
+        long lastSeq,
+        boolean partial) {
+      return new RunRecord(
+          current.runId(),
+          current.sessionId(),
+          current.parentRunId(),
+          current.profileName(),
+          current.entryPoint(),
+          current.mode(),
+          current.ownerPrincipalId(),
+          current.traceId(),
+          status,
+          reason,
+          current.errorMessage(),
+          partial,
+          lastSeq,
+          current.acceptedAt(),
+          startedAt,
+          current.deadlineAt(),
+          finishedAt,
+          current.updatedAt());
+    }
+  }
+}

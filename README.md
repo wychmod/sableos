@@ -205,6 +205,25 @@ Skill 绑定通过 Agent 目录下 `skills/` 的相对软连接表达，不写�
 | 固定会话 | `GET /api/v1/agents/{name}/session`、`POST /api/v1/agents/{name}/session/messages` | 管理台与该 Agent 的固定会话 |
 | 工作区 | `GET /api/v1/workspace/tree`、`GET/POST /api/v1/workspace/file` | 目录树 / 读 / 写（只放行 `agents/` 与 `archive/`，越界 400） |
 
+第 18 节补齐运行与流式入口（6 个，不计入核心端点计数）：
+
+| 资源 | 端点 | 说明 |
+| --- | --- | --- |
+| 流式运行 | `POST /api/v1/sessions/{id}/runs/stream`、`POST /api/v1/agents/{name}/session/runs/stream` | `text/event-stream`，逐条交付 `RUN_ACCEPTED` / `TEXT_DELTA` / `TOOL_STARTED` / `TOOL_FINISHED` / `RUN_TERMINAL` |
+| 运行查询 | `GET /api/v1/runs/{runId}`、`GET /api/v1/runs/{runId}/events` | 状态查询 / 附着实时事件（已终态只补一条终态）；断线不取消运行 |
+| 运行审计 | `GET /api/v1/runs/{runId}/audit` | 按 `runId` 读模型与工具审计，历史空关联标 `runAssociationAvailable=false` |
+| 取消 | `POST /api/v1/runs/{runId}/cancel` | 幂等；重复取消返回当前终态，不产生第二条终态事件 |
+
+### 认证与默认安全模式
+
+第 18 节把运行与受保护会话接入最小可信身份。`sableos.security.mode` 默认 `enforced`，此时：
+
+- **必须**配置至少一个 `sableos.security.tokens[*]`（`id` + `token` + 可选 `type` / `roles` / `allowed-agents`），否则**没有任何调用方能通过认证**：`POST /api/v1/sessions`、`POST /api/v1/sessions/{id}/messages`、`/runs/**` 与 Agent 固定会话全部 401，管理台的「会话」页也无法发送消息。
+- 无认证本地工作区请显式设 `sableos.security.mode=unauthenticated-local`；此时未受保护会话沿用旧行为，新运行入口仍要求凭证。
+- 契约中的 Bearer Token 走常量时间比对；可选 HMAC 网关头（`X-Sableos-*`，±300 秒）与 mTLS，均不信任请求体 `userId`、`X-User-Id` 或来源 IP。
+- 固定控制台会话 `admin:console:<agent>` 是**认证共享资源**：属主写哨兵 `console`，任一已认证主体可读、可发起运行；运行仍按真实发起人隔离（B 不能查询或取消 A 发起的运行）。
+- **范围边界**：018 只把会话、运行与 Agent 固定会话接入认证。第 30 节的 Agent CRUD / 文件读写 / 生成草稿，以及 `008` 的沙箱白名单管理面**仍沿用「部署侧兜底」**（回环绑定或认证反向代理），不随 `enforced` 自动受保护——生产部署必须按 README 的绑定建议处理，不能只依赖 `sableos.security.mode`。
+
 除上述核心端点外，第 28 节另有两组管理面（不计入核心端点计数）：
 
 | 资源 | 端点 | 说明 |

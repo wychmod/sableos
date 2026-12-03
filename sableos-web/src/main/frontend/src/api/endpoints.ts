@@ -1,4 +1,5 @@
 import { API_BASE_V2, request } from './client'
+import { readEventStream } from './sse'
 import type {
   AgentDetailView,
   AgentView,
@@ -14,6 +15,7 @@ import type {
   SessionView,
   SystemInfo,
   ToolView,
+  RunEvent,
 } from '../types/api'
 
 const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`
@@ -33,6 +35,42 @@ export function sendSessionMessage(id: string, content: string): Promise<ReplyVi
     timeoutMs: 90_000,
   })
 }
+
+export function streamSessionRun(
+  id: string,
+  content: string,
+  onEvent: (event: RunEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return readEventStream(
+    `${sessionPath(id)}/runs/stream`,
+    { method: 'POST', body: { content }, signal },
+    { onEvent },
+  )
+}
+
+export function streamAgentSessionRun(
+  name: string,
+  content: string,
+  onEvent: (event: RunEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  return readEventStream(
+    `${agentPath(name)}/session/runs/stream`,
+    { method: 'POST', body: { content }, signal },
+    { onEvent },
+  )
+}
+
+export function cancelRun(runId: string): Promise<{ status: string }> {
+  return request(`${runPath(runId)}/cancel`, { method: 'POST', timeoutMs: 15_000 })
+}
+
+export function getRunStatus(runId: string): Promise<import('../types/api').RunStatusView> {
+  return request(`${runPath(runId)}`, { timeoutMs: 15_000 })
+}
+
+const runPath = (runId: string) => `/runs/${encodeURIComponent(runId)}`
 
 export function getSession(id: string): Promise<SessionView> {
   return request<SessionView>(sessionPath(id), {

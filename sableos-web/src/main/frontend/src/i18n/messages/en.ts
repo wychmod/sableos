@@ -7,6 +7,16 @@
 export const en: Record<string, string> = {
   // ---------------------------------------------------------------- 通用
   '刷新': 'Refresh',
+  '访问令牌': 'Access token',
+  'Bearer 令牌': 'Bearer token',
+  '已完成': 'Completed',
+  '超时': 'Timed out',
+  '已取消': 'Cancelled',
+  '运行中': 'Running',
+  '等待事件': 'Waiting',
+  '输出未完成': 'Output incomplete',
+  '正在取消': 'Cancelling',
+  '执行中': 'Running',
   '刷新中': 'Refreshing',
   '保存': 'Save',
   '保存中…': 'Saving…',

@@ -12,8 +12,10 @@ import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.reactive.JdkClientHttpConnector;
 import org.springframework.retry.support.RetryTemplate;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.WebClient;
 
 /**
  * provider name → ChatModel 的显式映射工厂（宪法原则 IV）：遍历清单逐条构造，绝不做类型扫描。
@@ -62,6 +64,7 @@ public class ProviderChatModelFactory {
             .apiKey(provider.apiKey())
             .baseUrl(baseUrl)
             .restClientBuilder(restClientBuilder())
+            .webClientBuilder(webClientBuilder())
             .build();
     return OpenAiChatModel.builder()
         .openAiApi(api)
@@ -98,5 +101,17 @@ public class ProviderChatModelFactory {
     JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
     requestFactory.setReadTimeout(READ_TIMEOUT);
     return RestClient.builder().requestFactory(requestFactory);
+  }
+
+  private static WebClient.Builder webClientBuilder() {
+    HttpClient httpClient =
+        HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(CONNECT_TIMEOUT)
+            .build();
+    JdkClientHttpConnector connector = new JdkClientHttpConnector(httpClient);
+    connector.setReadTimeout(READ_TIMEOUT);
+    return WebClient.builder().clientConnector(connector);
   }
 }

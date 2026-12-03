@@ -25,6 +25,15 @@ public class ToolInvocation {
   @Column(name = "session_id", nullable = false)
   private String sessionId;
 
+  @Column(name = "run_id")
+  private String runId;
+
+  @Column(name = "tool_call_id")
+  private String toolCallId;
+
+  @Column(name = "execution_mode")
+  private String executionMode;
+
   @Column(name = "tool_name", nullable = false)
   private String toolName;
 
@@ -69,6 +78,30 @@ public class ToolInvocation {
 
   public void setSessionId(String sessionId) {
     this.sessionId = sessionId;
+  }
+
+  public String getRunId() {
+    return runId;
+  }
+
+  public void setRunId(String runId) {
+    this.runId = runId;
+  }
+
+  public String getToolCallId() {
+    return toolCallId;
+  }
+
+  public void setToolCallId(String toolCallId) {
+    this.toolCallId = toolCallId;
+  }
+
+  public String getExecutionMode() {
+    return executionMode;
+  }
+
+  public void setExecutionMode(String executionMode) {
+    this.executionMode = executionMode;
   }
 
   public String getToolName() {

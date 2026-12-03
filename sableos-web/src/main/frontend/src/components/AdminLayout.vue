@@ -13,6 +13,7 @@ import {
 } from '../composables/useSystemStatus'
 import { pushToast, reportError } from '../composables/useUiFeedback'
 import { locale, t, toggleLocale } from '../i18n'
+import { bearerToken, setBearerToken } from '../api/client'
 import { formatClock } from '../utils/format'
 
 interface NavItem {
@@ -36,6 +37,7 @@ const sidebarOpen = ref(false)
 const refreshing = ref(false)
 const menuButton = ref<HTMLButtonElement | null>(null)
 const sidebar = ref<HTMLElement | null>(null)
+const tokenDraft = ref(bearerToken())
 
 const currentTitle = computed(() =>
   typeof route.meta.title === 'string' ? t(route.meta.title) : t('控制台'),
@@ -139,6 +141,17 @@ onMounted(() => {
       </div>
 
       <div class="topbar__actions">
+        <label class="token-field">
+          <span class="token-field__label">{{ t('访问令牌') }}</span>
+          <input
+            v-model="tokenDraft"
+            class="token-field__input"
+            type="password"
+            autocomplete="off"
+            :placeholder="t('Bearer 令牌')"
+            @change="setBearerToken(tokenDraft)"
+          />
+        </label>
         <button
           type="button"
           class="locale-toggle"
@@ -253,6 +266,17 @@ onMounted(() => {
   min-width: 0;
   align-items: center;
   gap: var(--space-3);
+}
+
+.token-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.token-field__input {
+  width: 9rem;
+  min-height: 28px;
 }
 
 .topbar__menu {

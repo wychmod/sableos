@@ -1,3 +1,24 @@
+export interface RunEvent {
+  eventId: string
+  runId: string
+  sessionId: string
+  traceId: string | null
+  seq: number
+  type: string
+  timestamp: string
+  payload: Record<string, unknown>
+}
+
+export interface RunStatusView {
+  runId: string
+  sessionId: string
+  status: string
+  terminal: boolean
+  terminalReason: string | null
+  errorMessage: string | null
+  partialOutputIncomplete: boolean
+}
+
 export interface ApiEnvelope<T> {
   code: number
   message: string

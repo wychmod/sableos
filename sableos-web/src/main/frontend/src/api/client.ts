@@ -1,6 +1,34 @@
 import { t } from '../i18n'
 import type { ApiEnvelope } from '../types/api'
 
+const TOKEN_KEY = 'sableos.admin.token'
+
+export function bearerToken(): string {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY)?.trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function setBearerToken(value: string): void {
+  try {
+    const next = value.trim()
+    if (next.length === 0) {
+      window.localStorage.removeItem(TOKEN_KEY)
+    } else {
+      window.localStorage.setItem(TOKEN_KEY, next)
+    }
+  } catch {
+    // 隐私模式写不进本地存储时，后续请求按未携带凭证处理
+  }
+}
+
+function authHeaders(): Record<string, string> {
+  const token = bearerToken()
+  return token.length > 0 ? { Authorization: `Bearer ${token}` } : {}
+}
+
 const configuredBase = import.meta.env.VITE_API_BASE?.trim()
 export const API_BASE = (configuredBase || '/api/v1').replace(/\/+$/, '')
 
@@ -64,7 +92,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }, timeoutMs)
 
   try {
-    const headers: Record<string, string> = {}
+    const headers: Record<string, string> = { ...authHeaders() }
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json'
     }

@@ -1,6 +1,7 @@
 package com.sableos.web.api;
 
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.run.RunCoordinator;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -35,7 +36,9 @@ class ApiConfiguration {
   @Bean
   AgentCallExecutor agentCallExecutor(
       AgentService agentService,
-      @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor agentCallTaskExecutor) {
-    return new AgentCallExecutor(agentService, agentCallTaskExecutor);
+      @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor agentCallTaskExecutor,
+      RunCoordinator runCoordinator) {
+    return new AgentCallExecutor(
+        agentService, agentCallTaskExecutor, AgentCallExecutor.DEFAULT_TIMEOUT, runCoordinator);
   }
 }

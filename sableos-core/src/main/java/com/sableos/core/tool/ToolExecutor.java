@@ -7,6 +7,11 @@ import com.sableos.core.agent.ToolExecutionContext;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.provider.ToolCallRequest;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunEventType;
+import com.sableos.core.security.SensitiveDataSanitizer;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,10 +38,18 @@ public final class ToolExecutor {
 
   private final ToolCatalog toolCatalog;
   private final ToolInvocationAuditor auditor;
+  private final SensitiveDataSanitizer sanitizer;
 
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
+    this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
+  }
+
+  public ToolExecutor(
+      ToolCatalog toolCatalog, ToolInvocationAuditor auditor, SensitiveDataSanitizer sanitizer) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
+    this.sanitizer =
+        sanitizer == null ? new SensitiveDataSanitizer(java.util.List.of()) : sanitizer;
   }
 
   /**
@@ -48,11 +61,16 @@ public final class ToolExecutor {
    */
   public ToolResult execute(String sessionId, ToolCallRequest call) {
     long start = System.currentTimeMillis();
+    String toolCallId = call.id() == null || call.id().isBlank() ? fallbackId(call) : call.id();
+    SensitiveDataSanitizer.ToolArgumentSummary arguments =
+        sanitizer.summarizeArguments(call.name(), call.argumentsJson());
+    emitStarted(toolCallId, call.name(), arguments);
 
     SableTool tool = toolCatalog.find(call.name());
     if (tool == null) {
       ToolResult result = ToolResult.failure(UNKNOWN_TOOL_PREFIX + call.name(), false);
-      audit(sessionId, call, result, call.argumentsJson(), start);
+      audit(sessionId, call, toolCallId, result, call.argumentsJson(), start);
+      emitFinished(toolCallId, call.name(), result, start);
       return result;
     }
 
@@ -64,18 +82,21 @@ public final class ToolExecutor {
       input = parseArguments(call.argumentsJson());
     } catch (JsonProcessingException e) {
       ToolResult result = ToolResult.failure(PARSE_FAILURE_PREFIX + e.getOriginalMessage(), true);
-      audit(sessionId, call, result, call.argumentsJson(), start);
+      audit(sessionId, call, toolCallId, result, call.argumentsJson(), start);
+      emitFinished(toolCallId, call.name(), result, start);
       return result;
     }
 
     try {
       ToolResult result = withAgentContext(() -> tool.execute(input));
-      audit(sessionId, call, result, call.argumentsJson(), start);
+      audit(sessionId, call, toolCallId, result, call.argumentsJson(), start);
+      emitFinished(toolCallId, call.name(), result, start);
       logOutcome(call.name(), result, start);
       return result;
     } catch (RuntimeException e) {
       ToolResult result = ToolResult.failure(EXECUTION_FAILURE_PREFIX + e.getMessage(), true);
-      audit(sessionId, call, result, call.argumentsJson(), start);
+      audit(sessionId, call, toolCallId, result, call.argumentsJson(), start);
+      emitFinished(toolCallId, call.name(), result, start);
       logOutcome(call.name(), result, start);
       return result;
     }
@@ -128,16 +149,79 @@ public final class ToolExecutor {
   }
 
   private void audit(
-      String sessionId, ToolCallRequest call, ToolResult result, String inputJson, long start) {
+      String sessionId,
+      ToolCallRequest call,
+      String toolCallId,
+      ToolResult result,
+      String inputJson,
+      long start) {
     String resultJson = result.success() ? result.content() : null;
     String errorMessage = result.success() ? null : result.errorMessage();
+    long durationMs = System.currentTimeMillis() - start;
+    RunContext context = RunContext.current();
+    if (context == null) {
+      auditor.record(
+          sessionId,
+          call.name(),
+          inputJson,
+          resultJson,
+          result.success(),
+          errorMessage,
+          durationMs);
+      return;
+    }
     auditor.record(
-        sessionId,
-        call.name(),
-        inputJson,
-        resultJson,
-        result.success(),
-        errorMessage,
-        System.currentTimeMillis() - start);
+        new ToolInvocationAuditEntry(
+            sessionId,
+            context.runId(),
+            toolCallId,
+            ToolExecutionMode.REAL,
+            call.name(),
+            inputJson,
+            resultJson,
+            result.success(),
+            errorMessage,
+            durationMs));
+  }
+
+  private void emitStarted(
+      String toolCallId, String toolName, SensitiveDataSanitizer.ToolArgumentSummary arguments) {
+    RunContext context = RunContext.current();
+    if (context == null || context.eventSink() == null) {
+      return;
+    }
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("toolCallId", toolCallId);
+    payload.put("toolName", toolName);
+    payload.put("turn", context.turn());
+    payload.put("argumentKeys", arguments.keys());
+    payload.put("argumentPreview", arguments.preview());
+    payload.put("redacted", arguments.redacted());
+    context.eventSink().emit(RunEventType.TOOL_STARTED, payload);
+  }
+
+  private void emitFinished(String toolCallId, String toolName, ToolResult result, long start) {
+    RunContext context = RunContext.current();
+    if (context == null || context.eventSink() == null) {
+      return;
+    }
+    SensitiveDataSanitizer.ToolResultSummary summary =
+        sanitizer.summarizeToolResult(toolName, result);
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("toolCallId", toolCallId);
+    payload.put("toolName", toolName);
+    payload.put("turn", context.turn());
+    payload.put("success", result.success());
+    payload.put("durationMs", System.currentTimeMillis() - start);
+    payload.put("summary", summary.summary());
+    payload.put("truncated", summary.truncated());
+    payload.put("redacted", summary.redacted());
+    context.eventSink().emit(RunEventType.TOOL_FINISHED, payload);
+  }
+
+  private static String fallbackId(ToolCallRequest call) {
+    String runId = RunContext.currentRunId();
+    String prefix = runId == null ? "local" : runId;
+    return "call-" + prefix + "-" + call.name();
   }
 }

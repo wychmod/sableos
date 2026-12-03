@@ -6,9 +6,13 @@ import com.sableos.core.provider.ProviderRequest;
 import com.sableos.core.provider.ProviderResponse;
 import com.sableos.core.provider.ProviderService;
 import com.sableos.core.provider.ToolCallRequest;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunEventType;
 import com.sableos.core.session.Session;
 import com.sableos.core.tool.ToolExecutor;
 import com.sableos.core.tool.ToolResult;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,21 +56,37 @@ public final class ReActLoop {
     session.appendUserMessage(userMessage);
     int maxIterations = profile.settings().maxIterations();
     for (int i = 0; i < maxIterations; i++) {
+      checkpoint();
+      int turn = i + 1;
       ProviderRequest request = promptBuilder.build(session, profile);
-      ProviderResponse response = providerService.chat(session.id(), profile, request);
+      ProviderResponse response =
+          providerService.chatStream(
+              session.id(),
+              profile,
+              request,
+              (text, streaming) -> emitText(turn, text, streaming),
+              token());
       session.appendAssistantMessage(response);
       if (response.toolCalls().isEmpty()) {
-        LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), i + 1);
+        LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), turn);
         return (response.content() == null) ? "" : response.content();
       }
       LOG.info(
           "ReAct 轮次：profile={} 第 {} 轮请求 {} 个工具",
           safe(profile.name()),
-          i + 1,
+          turn,
           response.toolCalls().size());
+      int index = 0;
       for (ToolCallRequest call : response.toolCalls()) {
-        ToolResult result = toolExecutor.execute(session.id(), call);
-        session.appendToolResult(call.name(), result);
+        checkpoint();
+        RunContext turnContext = RunContext.current();
+        if (turnContext != null) {
+          turnContext.turn(turn);
+        }
+        ToolCallRequest identified = identify(call, turn, index);
+        index++;
+        ToolResult result = toolExecutor.execute(session.id(), identified);
+        session.appendToolResult(identified.name(), result);
       }
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
@@ -76,5 +96,39 @@ public final class ReActLoop {
   /** CRLF 净化：Agent 名来自受信工作区文件，但仍按 AGENTS §5.3 的形态处理（Shape 固定，findsecbugs 只认 replaceAll 字面量）。 */
   private static String safe(String value) {
     return (value == null) ? null : value.replaceAll("[\r\n]", "_");
+  }
+
+  private static void checkpoint() {
+    RunContext context = RunContext.current();
+    if (context != null && context.cancellationToken() != null) {
+      context.cancellationToken().throwIfCancelled();
+    }
+  }
+
+  private static com.sableos.core.run.CancellationToken token() {
+    RunContext context = RunContext.current();
+    return context == null ? null : context.cancellationToken();
+  }
+
+  private static void emitText(int turn, String text, boolean streaming) {
+    RunContext context = RunContext.current();
+    if (context == null || context.eventSink() == null || text == null || text.isEmpty()) {
+      return;
+    }
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("text", text);
+    payload.put("turn", turn);
+    payload.put("streaming", streaming);
+    context.eventSink().emit(RunEventType.TEXT_DELTA, payload);
+  }
+
+  private static ToolCallRequest identify(ToolCallRequest call, int turn, int index) {
+    if (call.id() != null && !call.id().isBlank()) {
+      return call;
+    }
+    String runId = RunContext.currentRunId();
+    String prefix = (runId == null || runId.isBlank()) ? "local" : runId;
+    return new ToolCallRequest(
+        "call-" + prefix + "-" + turn + "-" + index, call.name(), call.argumentsJson());
   }
 }

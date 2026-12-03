@@ -1,7 +1,12 @@
 package com.sableos.web.api;
 
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunMode;
+import com.sableos.core.security.PrincipalContext;
 import com.sableos.core.session.Session;
+import com.sableos.core.trace.TraceContext;
 import com.sableos.web.error.AgentTimeoutException;
 import java.time.Duration;
 import java.util.Objects;
@@ -29,16 +34,26 @@ final class AgentCallExecutor {
   private final AgentService agentService;
   private final AsyncTaskExecutor executor;
   private final Duration timeout;
+  private final RunCoordinator runCoordinator;
 
   AgentCallExecutor(AgentService agentService, AsyncTaskExecutor executor) {
-    this(agentService, executor, DEFAULT_TIMEOUT);
+    this(agentService, executor, DEFAULT_TIMEOUT, null);
   }
 
   /** 测试可注入短超时，避免真等 60 秒。 */
   AgentCallExecutor(AgentService agentService, AsyncTaskExecutor executor, Duration timeout) {
+    this(agentService, executor, timeout, null);
+  }
+
+  AgentCallExecutor(
+      AgentService agentService,
+      AsyncTaskExecutor executor,
+      Duration timeout,
+      RunCoordinator runCoordinator) {
     this.agentService = Objects.requireNonNull(agentService, "agentService 不能为空");
     this.executor = Objects.requireNonNull(executor, "executor 不能为空");
     this.timeout = Objects.requireNonNull(timeout, "timeout 不能为空");
+    this.runCoordinator = runCoordinator;
   }
 
   /**
@@ -50,7 +65,39 @@ final class AgentCallExecutor {
    * @throws AgentTimeoutException 超过上限
    */
   String process(Session session, String userMessage) {
-    Future<String> future = executor.submit(() -> agentService.process(session, userMessage));
+    return process(session, userMessage, "web_sync");
+  }
+
+  String process(Session session, String userMessage, String entryPoint) {
+    if (runCoordinator == null) {
+      return await(executor.submit(() -> agentService.process(session, userMessage)));
+    }
+    var principal = PrincipalContext.current();
+    String owner = principal.isAuthenticated() ? principal.id() : null;
+    String runId =
+        runCoordinator.accept(
+            new RunCoordinator.Request(
+                session.id(),
+                session.profileName(),
+                entryPoint,
+                RunMode.NORMAL,
+                owner,
+                TraceContext.traceId(),
+                timeout,
+                null));
+    runCoordinator.publishAccepted(runId);
+    try (RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId))) {
+      Future<String> future = executor.submit(() -> agentService.process(session, userMessage));
+      try {
+        return await(future);
+      } catch (AgentTimeoutException timeoutError) {
+        runCoordinator.timeout(runId);
+        throw timeoutError;
+      }
+    }
+  }
+
+  private String await(Future<String> future) {
     try {
       return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
     } catch (TimeoutException e) {

@@ -3,6 +3,7 @@ package com.sableos.web.api;
 import static org.hamcrest.Matchers.hasSize;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -15,6 +16,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sableos.core.agent.AgentService;
 import com.sableos.core.profile.ProfileRegistry;
+import com.sableos.core.security.Principal;
+import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionManager.OpenIntent;
@@ -108,7 +111,9 @@ class SessionApiControllerTest {
   void createUsesWebChannelAndAnonymousUser() throws Exception {
     Session session = new Session("web:anonymous:default", "default", "web", "anonymous");
     when(profileRegistry.exists("default")).thenReturn(true);
-    when(sessionManager.open("web", "anonymous", "default", OpenIntent.USAGE)).thenReturn(session);
+    when(sessionManager.openOwned(
+            "web", "anonymous", "default", OpenIntent.USAGE, null, SessionVisibility.UNPROTECTED))
+        .thenReturn(session);
 
     mvc.perform(
             post("/api/v1/sessions")
@@ -119,7 +124,9 @@ class SessionApiControllerTest {
         .andExpect(jsonPath("$.data.channel").value("web"))
         .andExpect(jsonPath("$.data.userId").value("anonymous"));
 
-    verify(sessionManager).open("web", "anonymous", "default", OpenIntent.USAGE);
+    verify(sessionManager)
+        .openOwned(
+            "web", "anonymous", "default", OpenIntent.USAGE, null, SessionVisibility.UNPROTECTED);
   }
 
   @Test
@@ -127,7 +134,9 @@ class SessionApiControllerTest {
   void createWithNewConversationUsesNewIntent() throws Exception {
     Session session = new Session("web:anonymous:default:fresh", "default", "web", "anonymous");
     when(profileRegistry.exists("default")).thenReturn(true);
-    when(sessionManager.open("web", "anonymous", "default", OpenIntent.NEW)).thenReturn(session);
+    when(sessionManager.openOwned(
+            "web", "anonymous", "default", OpenIntent.NEW, null, SessionVisibility.UNPROTECTED))
+        .thenReturn(session);
 
     mvc.perform(
             post("/api/v1/sessions")
@@ -138,7 +147,9 @@ class SessionApiControllerTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.id").value("web:anonymous:default:fresh"));
 
-    verify(sessionManager).open("web", "anonymous", "default", OpenIntent.NEW);
+    verify(sessionManager)
+        .openOwned(
+            "web", "anonymous", "default", OpenIntent.NEW, null, SessionVisibility.UNPROTECTED);
   }
 
   @Test
@@ -186,7 +197,8 @@ class SessionApiControllerTest {
   void listReturnsSummariesWithoutMessages() throws Exception {
     Session session = newSession();
     session.appendUserMessage("你好");
-    when(sessionManager.listRecent(ApiConstraints.MAX_SESSION_LIST, null))
+    when(sessionManager.listRecentVisible(
+            ApiConstraints.MAX_SESSION_LIST, null, Principal.ANONYMOUS))
         .thenReturn(List.of(session));
 
     mvc.perform(get("/api/v1/sessions"))
@@ -211,7 +223,8 @@ class SessionApiControllerTest {
             Instant.now(),
             Instant.now(),
             null);
-    when(sessionManager.listRecent(ApiConstraints.MAX_SESSION_LIST, "archived"))
+    when(sessionManager.listRecentVisible(
+            ApiConstraints.MAX_SESSION_LIST, "archived", Principal.ANONYMOUS))
         .thenReturn(List.of(archived));
 
     mvc.perform(get("/api/v1/sessions").param("status", "archived"))
@@ -219,25 +232,29 @@ class SessionApiControllerTest {
         .andExpect(jsonPath("$.data", hasSize(1)))
         .andExpect(jsonPath("$.data[0].id").value("web:bob:default"));
 
-    verify(sessionManager).listRecent(ApiConstraints.MAX_SESSION_LIST, "archived");
+    verify(sessionManager)
+        .listRecentVisible(ApiConstraints.MAX_SESSION_LIST, "archived", Principal.ANONYMOUS);
   }
 
   @Test
   @DisplayName("会话列表_status为空白时按不过滤处理")
   void listBlankStatusMeansNoFilter() throws Exception {
-    when(sessionManager.listRecent(ApiConstraints.MAX_SESSION_LIST, null))
+    when(sessionManager.listRecentVisible(
+            ApiConstraints.MAX_SESSION_LIST, null, Principal.ANONYMOUS))
         .thenReturn(List.of(newSession()));
 
     mvc.perform(get("/api/v1/sessions").param("status", "  "))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data", hasSize(1)));
 
-    verify(sessionManager).listRecent(ApiConstraints.MAX_SESSION_LIST, null);
+    verify(sessionManager)
+        .listRecentVisible(eq(ApiConstraints.MAX_SESSION_LIST), isNull(), eq(Principal.ANONYMOUS));
   }
 
   @Test
   @DisplayName("归档_成功返回200并调用软归档")
   void archiveReturns200() throws Exception {
+    when(sessionManager.get(SESSION_ID)).thenReturn(Optional.of(newSession()));
     when(sessionManager.archive(SESSION_ID)).thenReturn(true);
 
     mvc.perform(delete("/api/v1/sessions/" + SESSION_ID))

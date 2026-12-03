@@ -1,6 +1,6 @@
 package com.sableos.boot.observability;
 
-import com.sableos.core.trace.TraceContext;
+import com.sableos.core.run.RuntimeContextSnapshot;
 import org.springframework.core.task.TaskDecorator;
 
 /**
@@ -17,6 +17,6 @@ public class TraceTaskDecorator implements TaskDecorator {
 
   @Override
   public Runnable decorate(Runnable runnable) {
-    return TraceContext.snapshot().wrapRunnable(runnable);
+    return RuntimeContextSnapshot.capture().wrapRunnable(runnable);
   }
 }

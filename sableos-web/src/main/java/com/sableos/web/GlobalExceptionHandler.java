@@ -13,6 +13,7 @@ import com.sableos.web.error.ResourceNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
@@ -24,11 +25,29 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
-/** 全局异常翻译：未捕获异常一律转成统一信封（契约见 AGENTS.md §5.1）， 状态码只覆盖核心阶段六个：400 / 404 / 409 / 500 / 503 / 504。 */
+/**
+ * 全局异常翻译：未捕获异常一律转成统一信封（契约见 AGENTS.md §5.1）， 状态码覆盖 400 / 401 / 403 / 404 / 409 / 500 / 503 / 504。
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+  /** 401 — 未认证。 */
+  @ExceptionHandler(com.sableos.core.security.UnauthenticatedException.class)
+  public ResponseEntity<ApiResponse<Void>> handleUnauthenticated(
+      com.sableos.core.security.UnauthenticatedException ex) {
+    LOG.warn("Unauthenticated: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.UNAUTHORIZED, "Authentication required");
+  }
+
+  /** 403 — 已认证但无权访问。 */
+  @ExceptionHandler(com.sableos.core.security.ForbiddenException.class)
+  public ResponseEntity<ApiResponse<Void>> handleForbidden(
+      com.sableos.core.security.ForbiddenException ex) {
+    LOG.warn("Forbidden: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.FORBIDDEN, "Access denied");
+  }
 
   /** 400 — 业务层可归因于请求的参数错误（缺参、格式非法、超长、provider 未注册等）。 */
   @ExceptionHandler(IllegalArgumentException.class)
@@ -159,8 +178,18 @@ public class GlobalExceptionHandler {
         HttpStatus.BAD_REQUEST, message == null || message.isBlank() ? "Bad request" : message);
   }
 
+  /**
+   * 错误响应固定在 {@code application/json} 上写入。
+   *
+   * <p><b>为什么必须显式声明 Content-Type</b>：{@code @ExceptionHandler} 的返回值最终由 MVC 的内容协商决定
+   * Content-Type。调用方只声明 {@code Accept: text/event-stream}（SSE 端点的正常用法）时，协商找不到可产出的 {@code
+   * text/event-stream} 媒体类型，会抛 {@code HttpMediaTypeNotAcceptableException}，最终变成 500 空体—— 握手前的
+   * 400/401/403/404 全部丢失。显式写 {@code application/json} 让错误信封与 Accept 无关。
+   */
   private static ResponseEntity<ApiResponse<Void>> error(HttpStatus status, String message) {
-    return ResponseEntity.status(status).body(ApiResponse.error(status.value(), message));
+    return ResponseEntity.status(status)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(ApiResponse.error(status.value(), message));
   }
 
   private static String readableClientMessage(Exception ex) {
