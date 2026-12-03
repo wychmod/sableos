@@ -104,4 +104,4 @@ provider 模块合计 2，boot 模块合计 12。Failures 0，Errors 0，Skipped
 
 ## 提交
 
-实现、测试、管理台构建产物和本报告在同一提交。哈希以 `git rev-parse HEAD` 为准，记录在合并请求说明中。
+实现、测试、管理台构建产物和本报告的主体在 `1b4bbde6e1ce11f5ba4cb665c5dc8906d8579582`。本段补上该哈希。
