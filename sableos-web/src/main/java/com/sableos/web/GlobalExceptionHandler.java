@@ -152,6 +152,33 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
+  /** 404 — 受控子工单不存在（023）。message 固定话术，不回显调用方输入。 */
+  @ExceptionHandler(com.sableos.core.delegation.WorkOrderNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleWorkOrderNotFound(
+      com.sableos.core.delegation.WorkOrderNotFoundException ex) {
+    LOG.warn("Work order not found: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.NOT_FOUND, ex.getMessage());
+  }
+
+  /**
+   * 409 / 429 — 委派被拒（023）：幂等键参数冲突、深度超限、越权目标 → 409；配额与并发槽位不足 → 429。
+   *
+   * <p>message 由服务层按原因码构造，不含调用方输入。
+   */
+  @ExceptionHandler(com.sableos.core.delegation.DelegationConflictException.class)
+  public ResponseEntity<ApiResponse<Void>> handleDelegationConflict(
+      com.sableos.core.delegation.DelegationConflictException ex) {
+    LOG.warn(
+        "Delegation rejected: reason={} {}",
+        sanitize(String.valueOf(ex.reason())),
+        sanitize(ex.getMessage()));
+    boolean throttled =
+        ex.reason() == com.sableos.core.delegation.DelegationRejectionReason.QUOTA_EXCEEDED
+            || ex.reason()
+                == com.sableos.core.delegation.DelegationRejectionReason.CONCURRENCY_LIMIT_EXCEEDED;
+    return error(throttled ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.CONFLICT, ex.getMessage());
+  }
+
   /** 409 — 022：会话已有等待人工输入的运行，禁止并发新消息。 */
   @ExceptionHandler(com.sableos.core.interaction.SessionBusyException.class)
   public ResponseEntity<ApiResponse<Void>> handleSessionBusy(

@@ -1,0 +1,697 @@
+package com.sableos.core.delegation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sableos.core.agent.AgentService;
+import com.sableos.core.profile.Profile;
+import com.sableos.core.profile.ProfileContext;
+import com.sableos.core.profile.ProfileRegistry;
+import com.sableos.core.provider.Usage;
+import com.sableos.core.run.RunAuditReader;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunEventBus;
+import com.sableos.core.run.RunMode;
+import com.sableos.core.run.RunStatus;
+import com.sableos.core.security.AccessAuthorizer;
+import com.sableos.core.security.Principal;
+import com.sableos.core.security.PrincipalType;
+import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.session.Session;
+import com.sableos.core.session.SessionManager;
+import com.sableos.core.tool.SableTool;
+import com.sableos.core.tool.ToolCatalog;
+import com.sableos.core.tool.ToolExecutionAttributes;
+import com.sableos.core.tool.ToolResult;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/** 023：受控子 Agent 委派端到端编排（TC-023-01..04 的自动化证据）。 */
+class DefaultDelegationServiceTest {
+
+  private static final String PARENT_SESSION_ID = "web:u1:agent";
+  private static final String PROFILE = "agent";
+  private static final String OTHER_PROFILE = "other";
+
+  private final MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+  private final MemoryRunStore runStore = new MemoryRunStore();
+  private final RunEventBus bus = new RunEventBus(64);
+  private final RunCoordinator coordinator =
+      new RunCoordinator(
+          runStore,
+          bus,
+          clock,
+          Duration.ofSeconds(60),
+          new SensitiveDataSanitizer(List.of()),
+          false);
+  private final MemoryWorkOrderStore workOrders = new MemoryWorkOrderStore();
+  private final FakeToolCatalog catalog = new FakeToolCatalog();
+  private final ProfileRegistry registry = new ProfileRegistry();
+  private final List<String> createdChildSessions = new CopyOnWriteArrayList<>();
+  private final ConcurrentMap<String, Session> sessions = new ConcurrentHashMap<>();
+  private final AtomicInteger childProcessCalls = new AtomicInteger();
+  private final AtomicInteger childResumeCalls = new AtomicInteger();
+
+  private SessionManager sessionManager;
+  private AgentService agentService;
+  private DelegationService service;
+  private volatile ChildBehavior behavior = ChildBehavior.completeImmediately("子任务完成");
+  private volatile RunContext lastChildContext;
+
+  @BeforeEach
+  void setUp() {
+    registry.register(agentProfile(PROFILE, Set.of("read_file", "grep")));
+    registry.register(agentProfile(OTHER_PROFILE, Set.of("read_file", "grep")));
+    sessions.put(PARENT_SESSION_ID, new Session(PARENT_SESSION_ID, PROFILE, "web", "u1"));
+
+    sessionManager = mock(SessionManager.class);
+    when(sessionManager.get(anyString()))
+        .thenAnswer(invocation -> Optional.ofNullable(sessions.get(invocation.getArgument(0))));
+    when(sessionManager.createChildSession(
+            anyString(), anyString(), anyString(), anyString(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              String channel = invocation.getArgument(0);
+              String userId = invocation.getArgument(1);
+              String target = invocation.getArgument(2);
+              String workOrderId = invocation.getArgument(3);
+              String id = SessionManager.childSessionId(channel, userId, target, workOrderId);
+              Session child = new Session(id, target, channel, userId);
+              sessions.put(id, child);
+              createdChildSessions.add(id);
+              return child;
+            });
+
+    agentService = mock(AgentService.class);
+    when(agentService.process(any(), anyString()))
+        .thenAnswer(
+            invocation -> {
+              childProcessCalls.incrementAndGet();
+              RunContext context = RunContext.current();
+              lastChildContext = context;
+              String runId = context.runId();
+              coordinator.markRunning(runId);
+              return behavior.run(this, runId, context);
+            });
+
+    DelegationSettings settings = DelegationSettings.defaults();
+    service =
+        new DefaultDelegationServiceImpl(
+            registry,
+            sessionManager,
+            agentService,
+            coordinator,
+            workOrders,
+            catalog,
+            settings,
+            new DelegationQuotaManager(
+                settings.maxConcurrentPerParent(), settings.maxConcurrentGlobal()),
+            auditReader(),
+            authorizer(),
+            null,
+            new SensitiveDataSanitizer(List.of()),
+            clock);
+  }
+
+  @AfterEach
+  void tearDown() {
+    coordinator.close();
+  }
+
+  // ---------------------------------------------------------------- TC-023-01
+
+  @Test
+  @DisplayName("TC-023-01 两张只读工单 + 重放：仅两个子会话 / 子运行，审计按各自 runId 零串账")
+  void tc023_01_twoWorkOrdersAndReplay() {
+    try (RunContext.Scope ignored = openParentRun("run-parent-1");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome first = service.dispatch(request("T1", "检索甲", "key-1"));
+      WorkOrderOutcome second = service.dispatch(request("T2", "检索乙", "key-2"));
+      WorkOrderOutcome replay = service.dispatch(request("T1", "检索甲", "key-1"));
+
+      assertThat(first.deduplicated()).isFalse();
+      assertThat(second.deduplicated()).isFalse();
+      assertThat(replay.deduplicated()).isTrue();
+      assertThat(replay.workOrder().workOrderId()).isEqualTo(first.workOrder().workOrderId());
+
+      assertThat(createdChildSessions).hasSize(2);
+      assertThat(childProcessCalls.get()).isEqualTo(2);
+      assertThat(workOrders.findByParentRunId("run-parent-1")).hasSize(2);
+      assertThat(first.workOrder().status()).isEqualTo(WorkOrderStatus.COMPLETED);
+      assertThat(first.workOrder().childRunId()).isNotEqualTo(second.workOrder().childRunId());
+      assertThat(first.workOrder().childSessionId())
+          .isNotEqualTo(second.workOrder().childSessionId());
+      assertThat(first.workOrder().grantedTools()).containsExactly("grep", "read_file");
+      assertThat(first.summaryForParent()).isNotBlank();
+
+      // 父会话历史不被子会话内容污染：父会话仍只有自身消息（此处为空历史）。
+      assertThat(sessions.get(PARENT_SESSION_ID).messages()).isEmpty();
+
+      WorkOrderAuditView audit = service.readAudit(principal(), first.workOrder().workOrderId());
+      assertThat(audit.childRun().runId()).isEqualTo(first.workOrder().childRunId());
+      assertThat(audit.auditSnapshot().llmCalls())
+          .allMatch(call -> first.workOrder().childRunId().equals(call.runId()));
+    }
+  }
+
+  @Test
+  @DisplayName("TC-023-01 同幂等键不同参数：拒绝且不产生第二个子运行")
+  void idempotencyKeyWithDifferentParametersRejected() {
+    try (RunContext.Scope ignored = openParentRun("run-parent-conflict");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      service.dispatch(request("T1", "检索甲", "key-1"));
+      assertThatThrownBy(() -> service.dispatch(request("T1", "检索完全不同", "key-1")))
+          .isInstanceOf(DelegationConflictException.class)
+          .extracting(error -> ((DelegationConflictException) error).reason())
+          .isEqualTo(DelegationRejectionReason.IDEMPOTENCY_KEY_CONFLICT);
+      assertThat(createdChildSessions).hasSize(1);
+      assertThat(childProcessCalls.get()).isEqualTo(1);
+    }
+  }
+
+  // ---------------------------------------------------------------- TC-023-02
+
+  @Test
+  @DisplayName("TC-023-02 三方交集 + 只读硬过滤：写工具不在授权内；跨 Agent 门禁关闭时目标委派被拒")
+  void tc023_02_grantIntersectionAndCrossAgentGate() {
+    try (RunContext.Scope ignored = openParentRun("run-parent-2");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome =
+          service.dispatch(
+              new WorkOrderRequest(
+                  "key-read",
+                  null,
+                  DelegationMode.SYNC,
+                  "只读检索",
+                  "检索资料",
+                  Map.of(),
+                  Set.of("read_file", "grep", "write_file"),
+                  null));
+
+      assertThat(outcome.workOrder().grantedTools()).containsExactly("grep", "read_file");
+      assertThat(outcome.workOrder().grantedTools()).doesNotContain("write_file");
+
+      assertThatThrownBy(
+              () ->
+                  service.dispatch(
+                      new WorkOrderRequest(
+                          "key-cross",
+                          OTHER_PROFILE,
+                          DelegationMode.SYNC,
+                          "跨 Agent",
+                          "检索资料",
+                          Map.of(),
+                          Set.of("read_file"),
+                          null)))
+          .isInstanceOf(DelegationConflictException.class)
+          .extracting(error -> ((DelegationConflictException) error).reason())
+          .isEqualTo(DelegationRejectionReason.CROSS_AGENT_DISABLED);
+      assertThat(createdChildSessions).hasSize(1);
+      assertThat(childProcessCalls.get()).isEqualTo(1);
+    }
+  }
+
+  @Test
+  @DisplayName("TC-023-02 跨 Agent 门禁开启但目标未获授权：仍被拒绝")
+  void tc023_02_unauthorizedTargetRejectedWhenGateOpen() {
+    DelegationSettings crossAgent =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, true, false, 60_000L, false);
+    DelegationService openGate =
+        new DefaultDelegationServiceImpl(
+            registry,
+            sessionManager,
+            agentService,
+            coordinator,
+            workOrders,
+            catalog,
+            crossAgent,
+            new DelegationQuotaManager(2, 16),
+            auditReader(),
+            authorizer(),
+            null,
+            new SensitiveDataSanitizer(List.of()),
+            clock);
+    try (RunContext.Scope ignored = openParentRun("run-parent-cross");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      assertThatThrownBy(
+              () ->
+                  openGate.dispatch(
+                      new WorkOrderRequest(
+                          "key-cross-2",
+                          OTHER_PROFILE,
+                          DelegationMode.SYNC,
+                          "跨 Agent",
+                          "检索资料",
+                          Map.of(),
+                          Set.of("read_file"),
+                          null)))
+          .isInstanceOf(DelegationConflictException.class)
+          .extracting(error -> ((DelegationConflictException) error).reason())
+          .isEqualTo(DelegationRejectionReason.TARGET_AGENT_NOT_ALLOWED);
+      assertThat(createdChildSessions).isEmpty();
+    }
+  }
+
+  // ---------------------------------------------------------------- TC-023-03
+
+  @Test
+  @DisplayName("TC-023-03 配额超限即拒绝且零额外执行，超额工单不留非终态")
+  void tc023_03_quotaExceededRejectsWithoutExtraExecution() {
+    DelegationSettings tight =
+        new DelegationSettings(true, 1, 1, 1, 1, 1024, false, false, 60_000L, false);
+    DelegationService limited =
+        new DefaultDelegationServiceImpl(
+            registry,
+            sessionManager,
+            agentService,
+            coordinator,
+            workOrders,
+            catalog,
+            tight,
+            new DelegationQuotaManager(1, 1),
+            auditReader(),
+            authorizer(),
+            null,
+            new SensitiveDataSanitizer(List.of()),
+            clock);
+    try (RunContext.Scope ignored = openParentRun("run-parent-3");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      limited.dispatch(request("T1", "检索甲", "key-1"));
+      assertThatThrownBy(() -> limited.dispatch(request("T2", "检索乙", "key-2")))
+          .isInstanceOf(DelegationConflictException.class)
+          .extracting(error -> ((DelegationConflictException) error).reason())
+          .isEqualTo(DelegationRejectionReason.QUOTA_EXCEEDED);
+      assertThat(createdChildSessions).hasSize(1);
+      assertThat(childProcessCalls.get()).isEqualTo(1);
+      assertThat(workOrders.findByParentRunId("run-parent-3"))
+          .allMatch(order -> order.status().isTerminal());
+    }
+  }
+
+  @Test
+  @DisplayName("TC-023-03 父取消级联：子运行被取消、工单单终态为 CANCELLED、取消后新派发被拒")
+  void tc023_03_parentCancelCascadesToChild() throws Exception {
+    CountDownLatch childStarted = new CountDownLatch(1);
+    behavior = ChildBehavior.blockUntilCancelled(childStarted);
+    AtomicReference<Throwable> afterCancel = new AtomicReference<>();
+    AtomicReference<WorkOrderOutcome> outcome = new AtomicReference<>();
+
+    Thread dispatcher =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try (RunContext.Scope runScope = openParentRun("run-parent-cancel");
+                      ProfileScope profileScope = openProfile(PROFILE)) {
+                    outcome.set(service.dispatch(request("T1", "检索甲", "key-cancel")));
+                    service.dispatch(request("T2", "检索乙", "key-after-cancel"));
+                  } catch (Throwable error) {
+                    afterCancel.set(error);
+                  }
+                });
+    assertThat(childStarted.await(10, TimeUnit.SECONDS)).isTrue();
+    coordinator.cancel("run-parent-cancel");
+    dispatcher.join(15_000);
+
+    List<WorkOrder> orders = workOrders.findByParentRunId("run-parent-cancel");
+    assertThat(orders).hasSize(1);
+    assertThat(orders.get(0).status()).isEqualTo(WorkOrderStatus.CANCELLED);
+    assertThat(coordinator.find(orders.get(0).childRunId()).orElseThrow().status())
+        .isEqualTo(RunStatus.CANCELLED);
+    assertThat(afterCancel.get())
+        .isInstanceOf(DelegationConflictException.class)
+        .extracting(error -> ((DelegationConflictException) error).reason())
+        .isEqualTo(DelegationRejectionReason.PARENT_RUN_CANCELLED);
+  }
+
+  @Test
+  @DisplayName("TC-023-03 首版深度 1：子运行内再委派被拒")
+  void tc023_03_depthLimitBlocksNestedDelegation() {
+    try (RunContext.Scope ignored = openParentRun("run-parent-depth");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome = service.dispatch(request("T1", "检索甲", "key-depth"));
+      assertThat(outcome.workOrder().depth()).isEqualTo(1);
+
+      RunContext childContext = lastChildContext;
+      assertThat(childContext).isNotNull();
+      assertThat(childContext.parentRunId()).isEqualTo("run-parent-depth");
+      try (RunContext.Scope childScope = RunContext.open(childContext);
+          ProfileScope childProfile = openProfile(PROFILE)) {
+        assertThatThrownBy(() -> service.dispatch(request("T2", "再委派", "key-nested")))
+            .isInstanceOf(DelegationConflictException.class)
+            .extracting(error -> ((DelegationConflictException) error).reason())
+            .isEqualTo(DelegationRejectionReason.DEPTH_LIMIT_EXCEEDED);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- TC-023-04
+
+  @Test
+  @DisplayName("TC-023-04 有人值守：子运行提问时父运行同步等待，决定只落子 runId 一次，等人期不计预算")
+  void tc023_04_interactiveChildQuestionRoutedToParent() throws Exception {
+    CountDownLatch waiting = new CountDownLatch(1);
+    CountDownLatch decision = new CountDownLatch(1);
+    behavior = ChildBehavior.askThenWaitForDecision(waiting, decision, childResumeCalls);
+    AtomicReference<WorkOrderOutcome> outcome = new AtomicReference<>();
+
+    Thread dispatcher =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try (RunContext.Scope runScope = openParentRun("run-parent-4");
+                      ProfileScope profileScope = openProfile(PROFILE)) {
+                    outcome.set(service.dispatch(request("T1", "需要补充信息", "key-ask")));
+                  }
+                });
+    assertThat(waiting.await(10, TimeUnit.SECONDS)).isTrue();
+
+    // 父线程按 20ms 轮询子运行状态，父进入等待有一拍延迟：轮询等待后再读工单快照。
+    awaitUntil(
+        () -> coordinator.find("run-parent-4").orElseThrow().status() == RunStatus.WAITING_INPUT);
+    WorkOrder order = workOrders.findByParentRunId("run-parent-4").get(0);
+    assertThat(order.status()).isEqualTo(WorkOrderStatus.WAITING_INPUT);
+    assertThat(coordinator.find("run-parent-4").orElseThrow().status())
+        .isEqualTo(RunStatus.WAITING_INPUT);
+    assertThat(coordinator.find(order.childRunId()).orElseThrow().status())
+        .isEqualTo(RunStatus.WAITING_INPUT);
+
+    // 等人期不计入活跃预算：推进时钟不会把父运行或子运行超时收口。
+    clock.advance(Duration.ofSeconds(90));
+    coordinator.sweepExpiredRuns();
+    assertThat(coordinator.find("run-parent-4").orElseThrow().status())
+        .isEqualTo(RunStatus.WAITING_INPUT);
+    assertThat(coordinator.find(order.childRunId()).orElseThrow().status())
+        .isEqualTo(RunStatus.WAITING_INPUT);
+
+    decision.countDown();
+    dispatcher.join(15_000);
+
+    WorkOrder finished = workOrders.findById(order.workOrderId()).orElseThrow();
+    assertThat(finished.status()).isEqualTo(WorkOrderStatus.COMPLETED);
+    assertThat(childResumeCalls.get()).isEqualTo(1);
+    assertThat(outcome.get().workOrder().workOrderId()).isEqualTo(order.workOrderId());
+  }
+
+  @Test
+  @DisplayName("TC-023-04 无人值守：子运行提问立即失败，零等待行")
+  void tc023_04_unattendedChildFailsFastWithoutWaiting() {
+    behavior = ChildBehavior.failImmediately(new IllegalStateException("无人值守：ask_user 不支持"));
+    try (RunContext.Scope ignored = openParentRun("run-parent-5", false);
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome = service.dispatch(request("T1", "无人值守", "key-unattended"));
+      assertThat(outcome.workOrder().status()).isEqualTo(WorkOrderStatus.FAILED);
+      assertThat(coordinator.find(outcome.workOrder().childRunId()).orElseThrow().status())
+          .isEqualTo(RunStatus.FAILED);
+      assertThat(runStore.findAllWaiting()).isEmpty();
+    }
+  }
+
+  // ---------------------------------------------------------------- 辅助
+
+  private RunContext.Scope openParentRun(String runId) {
+    return openParentRun(runId, true);
+  }
+
+  /** 轮询等待条件成立（父线程按 20ms 轮询子运行状态，状态传播有一拍延迟）。 */
+  private static void awaitUntil(java.util.function.BooleanSupplier condition) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (System.nanoTime() < deadline) {
+      if (condition.getAsBoolean()) {
+        return;
+      }
+      try {
+        Thread.sleep(20L);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
+  private RunContext.Scope openParentRun(String runId, boolean interactive) {
+    String actual =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                PARENT_SESSION_ID,
+                PROFILE,
+                "web_stream",
+                RunMode.NORMAL,
+                "u1",
+                "trace-1",
+                Duration.ofSeconds(60),
+                null,
+                interactive,
+                Duration.ofSeconds(30),
+                null),
+            runId);
+    coordinator.markRunning(actual);
+    return RunContext.open(coordinator.context(actual));
+  }
+
+  private ProfileScope openProfile(String name) {
+    return new ProfileScope(registry.get(name));
+  }
+
+  private static WorkOrderRequest request(String title, String prompt, String key) {
+    return new WorkOrderRequest(
+        key, null, DelegationMode.SYNC, title, prompt, Map.of(), Set.of(), null);
+  }
+
+  private static Principal principal() {
+    return new Principal("u1", PrincipalType.USER, Set.of("user"), Set.of());
+  }
+
+  private static RunAuditReader auditReader() {
+    return runId ->
+        new RunAuditReader.RunAuditSnapshot(
+            runId,
+            List.of(
+                new RunAuditReader.LlmCallAuditRecord(
+                    1L,
+                    "child-session",
+                    runId,
+                    true,
+                    1,
+                    "mock",
+                    "mock-model",
+                    new Usage(10, 5, 15, null, null),
+                    "trace-1",
+                    true,
+                    null,
+                    12L,
+                    Instant.parse("2026-01-01T00:00:00Z"))),
+            List.of());
+  }
+
+  private static AccessAuthorizer authorizer() {
+    AccessAuthorizer authorizer = mock(AccessAuthorizer.class);
+    when(authorizer.requireAuthenticated(any())).thenAnswer(call -> call.getArgument(0));
+    return authorizer;
+  }
+
+  private static Profile agentProfile(String name, Set<String> delegatable) {
+    return new Profile(
+        name,
+        "测试 Agent",
+        null,
+        new Profile.ProviderRef("mock", "mock-model", null),
+        List.of(
+            "read_file",
+            "write_file",
+            "grep",
+            "ask_user",
+            Profile.TOOL_DELEGATE_TASK,
+            Profile.TOOL_QUERY_WORK_ORDER),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        new Profile.Settings(5, 20),
+        Profile.ToolDiscoveryConfig.DISABLED,
+        new Profile.DelegationConfig(true, null, true, delegatable, List.of()));
+  }
+
+  /**
+   * ProfileContext 作用域：ProfileContext 只有 set / clear / replace / restore，没有 try-with-resources 形态。
+   */
+  private static final class ProfileScope implements AutoCloseable {
+    private final Profile previous;
+
+    private ProfileScope(Profile profile) {
+      this.previous = ProfileContext.replace(profile);
+    }
+
+    @Override
+    public void close() {
+      ProfileContext.restore(previous);
+    }
+  }
+
+  /** 子运行行为脚本：控制 mock AgentService 在子线程里如何收敛子运行。 */
+  @FunctionalInterface
+  private interface ChildBehavior {
+    String run(DefaultDelegationServiceTest test, String runId, RunContext context)
+        throws Exception;
+
+    static ChildBehavior completeImmediately(String reply) {
+      return (test, runId, context) -> {
+        test.coordinator.complete(runId);
+        return reply;
+      };
+    }
+
+    static ChildBehavior failImmediately(RuntimeException error) {
+      return (test, runId, context) -> {
+        test.coordinator.fail(runId, error);
+        throw error;
+      };
+    }
+
+    static ChildBehavior blockUntilCancelled(CountDownLatch started) {
+      return (test, runId, context) -> {
+        started.countDown();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+          if (context.cancellationToken() != null && context.cancellationToken().isCancelled()) {
+            test.coordinator.cancel(runId);
+            return "";
+          }
+          Thread.sleep(20L);
+        }
+        test.coordinator.complete(runId);
+        return "";
+      };
+    }
+
+    static ChildBehavior askThenWaitForDecision(
+        CountDownLatch waiting, CountDownLatch decision, AtomicInteger resumeCalls) {
+      return (test, runId, context) -> {
+        test.coordinator.markWaiting(runId, "req-1", "{\"schemaVersion\":1}", Map.of());
+        waiting.countDown();
+        if (!decision.await(15, TimeUnit.SECONDS)) {
+          test.coordinator.fail(runId, new IllegalStateException("等待答复超时"));
+          return "";
+        }
+        if (test.coordinator.resumeFromWaiting(runId, "req-1", Map.of())) {
+          resumeCalls.incrementAndGet();
+        }
+        test.coordinator.complete(runId);
+        return "子任务完成";
+      };
+    }
+  }
+
+  private static final class MutableClock extends Clock {
+    private volatile Instant now;
+
+    private MutableClock(Instant now) {
+      this.now = now;
+    }
+
+    void advance(Duration duration) {
+      now = now.plus(duration);
+    }
+
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      return now;
+    }
+  }
+
+  /** 测试工具目录：read_file / grep 只读，write_file 与 ask_user 为写（仅交互场景可透传 ask_user）。 */
+  private static final class FakeToolCatalog implements ToolCatalog {
+    private final Map<String, SableTool> tools = new ConcurrentHashMap<>();
+
+    private FakeToolCatalog() {
+      register("read_file", ToolExecutionAttributes.READ_ONLY_PARALLEL);
+      register("grep", ToolExecutionAttributes.READ_ONLY_PARALLEL);
+      register("write_file", ToolExecutionAttributes.WRITE_SERIAL);
+      register("ask_user", ToolExecutionAttributes.WRITE_SERIAL);
+      register(Profile.TOOL_DELEGATE_TASK, ToolExecutionAttributes.WRITE_SERIAL);
+      register(Profile.TOOL_QUERY_WORK_ORDER, ToolExecutionAttributes.READ_ONLY_PARALLEL);
+    }
+
+    private void register(String name, ToolExecutionAttributes attributes) {
+      tools.put(
+          name,
+          new SableTool() {
+            @Override
+            public String getName() {
+              return name;
+            }
+
+            @Override
+            public String getDescription() {
+              return name;
+            }
+
+            @Override
+            public String getInputSchema() {
+              return "{}";
+            }
+
+            @Override
+            public ToolExecutionAttributes executionAttributes() {
+              return attributes;
+            }
+
+            @Override
+            public ToolResult execute(JsonNode input) {
+              return ToolResult.success("ok");
+            }
+          });
+    }
+
+    @Override
+    public List<SableTool> toolsFor(Profile profile) {
+      List<SableTool> result = new ArrayList<>();
+      for (String name : profile.allDeclaredTools()) {
+        SableTool tool = tools.get(name);
+        if (tool != null) {
+          result.add(tool);
+        }
+      }
+      return List.copyOf(result);
+    }
+
+    @Override
+    public SableTool find(String name) {
+      return tools.get(name);
+    }
+  }
+}

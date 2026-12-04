@@ -241,6 +241,46 @@ public class JpaSessionManager
     return Optional.of(restore(entity));
   }
 
+  /** 023：创建工单专属子会话（继承父属主与可见性），标识经唯一拼接点生成，绝不改既有会话行。 */
+  @Override
+  public Session createChildSession(
+      String channel,
+      String userId,
+      String targetProfileName,
+      String workOrderId,
+      String ownerPrincipalId,
+      SessionVisibility visibility) {
+    SessionVisibility effective = visibility == null ? SessionVisibility.UNPROTECTED : visibility;
+    if (effective == SessionVisibility.PROTECTED && blank(ownerPrincipalId)) {
+      throw new IllegalArgumentException("受保护会话必须有属主");
+    }
+    String id = SessionManager.childSessionId(channel, userId, targetProfileName, workOrderId);
+    Optional<SessionEntity> existing = repository.findById(id);
+    if (existing.isPresent()) {
+      return restore(existing.get());
+    }
+    SessionEntity entity = newActiveRow(id, channel, userId, targetProfileName);
+    if (!blank(ownerPrincipalId)) {
+      entity.setOwnerPrincipalId(ownerPrincipalId);
+      entity.setVisibility(effective.dbValue());
+    }
+    entity.insertAsNew();
+    try {
+      repository.saveAndFlush(entity);
+      return restore(repository.findById(id).orElseThrow());
+    } catch (DataIntegrityViolationException e) {
+      if (!isDuplicateSession(e)) {
+        throw e;
+      }
+      return reloadAfterConflict(id, e);
+    } catch (JpaSystemException e) {
+      if (!isDuplicateSession(e)) {
+        throw e;
+      }
+      return reloadAfterConflict(id, e);
+    }
+  }
+
   /** 显式新开：新标识、空历史，不改任何已有行。 */
   private Session openNew(String channel, String userId, String profileName) {
     String id =

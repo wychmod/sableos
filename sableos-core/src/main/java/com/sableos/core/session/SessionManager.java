@@ -65,6 +65,46 @@ public interface SessionManager extends SessionStore {
   }
 
   /**
+   * 子工单会话标识（023）：内部<b>唯一调用</b> 4 参 {@link #sessionId}，不碰三段式粘性 / 定时 / 管理台固定会话身份。
+   *
+   * @param channel 触发渠道（继承父会话）
+   * @param userId 用户标识（继承父会话）
+   * @param targetProfileName 目标 Agent 名
+   * @param workOrderId 工单标识，作为实例段
+   * @return 形如 {@code web:user-a:researcher:wo-wo_xxx} 的子会话标识
+   */
+  static String childSessionId(
+      String channel, String userId, String targetProfileName, String workOrderId) {
+    if (workOrderId == null || workOrderId.isBlank()) {
+      throw new IllegalArgumentException("workOrderId 不能为空");
+    }
+    return sessionId(channel, userId, targetProfileName, "wo-" + workOrderId);
+  }
+
+  /**
+   * 023：创建工单专属子会话，继承父会话的属主与可见性，绝不改动任何既有会话行。
+   *
+   * <p>默认实现让尚未覆盖该能力的测试替身保持可编译；持久化实现必须覆盖。
+   *
+   * @param channel 触发渠道
+   * @param userId 用户标识
+   * @param targetProfileName 目标 Agent 名
+   * @param workOrderId 工单标识
+   * @param ownerPrincipalId 继承自父会话的属主；可为空（未受保护会话）
+   * @param visibility 继承自父会话的可见性
+   * @return 新建的空历史子会话
+   */
+  default Session createChildSession(
+      String channel,
+      String userId,
+      String targetProfileName,
+      String workOrderId,
+      String ownerPrincipalId,
+      SessionVisibility visibility) {
+    throw new UnsupportedOperationException("当前实现不支持创建受控子会话");
+  }
+
+  /**
    * 按三元组取回既有会话或新建（幂等：同三元组收敛到同一 {@code session_id}）。
    *
    * <p>命中既有行时返回带完整历史与原始时间戳的会话（跨重启连续）；未命中时新建 {@code active} 空历史会话。

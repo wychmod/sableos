@@ -101,6 +101,16 @@ public final class RunCoordinator implements AutoCloseable {
 
   /** 受理一次运行并落库，此时还不发事件，方便流式端点先挂上订阅者。 */
   public String accept(Request request) {
+    return accept(request, null);
+  }
+
+  /**
+   * 受理一次运行并落库。
+   *
+   * <p>023：{@code explicitRunId} 非空时使用调用方给定的运行标识（委派工单需要先确定 {@code child_run_id} 再落工单行，
+   * 以便幂等冲突时零子运行、零额外执行）。为空时按既有规则生成。
+   */
+  public String accept(Request request, String explicitRunId) {
     Objects.requireNonNull(request, "request 不能为空");
     store
         .findWaitingBySessionId(request.sessionId())
@@ -111,7 +121,8 @@ public final class RunCoordinator implements AutoCloseable {
             });
     Instant acceptedAt = clock.instant();
     Duration timeout = request.timeout() == null ? defaultTimeout : request.timeout();
-    String runId = RunIds.newRunId();
+    String runId =
+        (explicitRunId == null || explicitRunId.isBlank()) ? RunIds.newRunId() : explicitRunId;
     RunRecord record =
         new RunRecord(
             runId,
@@ -212,13 +223,21 @@ public final class RunCoordinator implements AutoCloseable {
       }
       run.waiting = false;
       run.waitingRequestId = null;
-      run.segmentStartedAt = now;
       elapsed = run.activeElapsedMs;
-      nextDeadline = now.plus(remainingBudget(run));
-      run.deadline = nextDeadline;
-      run.context.deadlineAt(nextDeadline);
+      if (run.childPaused) {
+        // 023：子运行仍在执行，父运行预算保持暂停：内存不重启活动段、不刷新截止时间（仍为 MAX），
+        // 落库截止时间按剩余预算给一个真实值，避免把 Instant.MAX 写进时间戳列。
+        run.segmentStartedAt = null;
+        run.context.segmentStartedAtEpochMs(0L);
+        nextDeadline = now.plus(remainingBudget(run));
+      } else {
+        run.segmentStartedAt = now;
+        nextDeadline = now.plus(remainingBudget(run));
+        run.deadline = nextDeadline;
+        run.context.deadlineAt(nextDeadline);
+        run.context.segmentStartedAtEpochMs(now.toEpochMilli());
+      }
       run.context.activeElapsedMs(elapsed);
-      run.context.segmentStartedAtEpochMs(now.toEpochMilli());
       seq = run.seq.incrementAndGet();
     } finally {
       stripe.unlock();
@@ -289,6 +308,79 @@ public final class RunCoordinator implements AutoCloseable {
   public boolean isWaiting(String runId) {
     ActiveRun run = active.get(runId);
     return run != null && run.waiting;
+  }
+
+  /**
+   * 023：同步委派期间暂停父运行的活跃预算计时（父线程正阻塞等待子运行，活跃时间只在共享预算上计一次）。
+   *
+   * @return 是否成功暂停（运行不存在、已终态或已在等待时返回 false）
+   */
+  public boolean pauseForChild(String runId) {
+    ActiveRun run = active.get(runId);
+    if (run == null) {
+      return false;
+    }
+    Instant now = clock.instant();
+    ReentrantLock stripe = stripe(runId);
+    stripe.lock();
+    try {
+      if (run.terminalClaimed || run.outcome != null || run.waiting || run.childPaused) {
+        return false;
+      }
+      pauseActiveBudget(run, now);
+      run.childPaused = true;
+    } finally {
+      stripe.unlock();
+    }
+    return true;
+  }
+
+  /**
+   * 023：子运行结束后把子运行消耗的活跃时间并入父预算并重启父活动段（不重置剩余预算）。
+   *
+   * @param childActiveMs 子运行累计活跃耗时（不含 022 等人期）
+   * @return 是否成功恢复
+   */
+  public boolean resumeFromChild(String runId, long childActiveMs) {
+    ActiveRun run = active.get(runId);
+    if (run == null) {
+      return false;
+    }
+    Instant now = clock.instant();
+    ReentrantLock stripe = stripe(runId);
+    stripe.lock();
+    try {
+      if (run.terminalClaimed || run.outcome != null || !run.childPaused) {
+        return false;
+      }
+      run.childPaused = false;
+      if (childActiveMs > 0L) {
+        run.activeElapsedMs += childActiveMs;
+        run.context.activeElapsedMs(run.activeElapsedMs);
+      }
+      if (run.waiting) {
+        // 子运行仍在等人工输入：父运行保持等待，预算继续暂停。
+        return true;
+      }
+      run.segmentStartedAt = now;
+      run.context.segmentStartedAtEpochMs(now.toEpochMilli());
+      Instant next = now.plus(remainingBudget(run));
+      run.deadline = next;
+      run.context.deadlineAt(next);
+    } finally {
+      stripe.unlock();
+    }
+    return true;
+  }
+
+  /** 023：当前运行的剩余活跃预算（毫秒），供同步子运行共享同一预算。 */
+  public long remainingActiveBudgetMs(String runId) {
+    ActiveRun run = active.get(runId);
+    if (run == null) {
+      return defaultTimeout.toMillis();
+    }
+    long budget = run.activeBudgetMs == 0L ? DEFAULT_TIMEOUT.toMillis() : run.activeBudgetMs;
+    return Math.max(1L, budget - run.activeElapsedMs);
   }
 
   /**
@@ -462,7 +554,7 @@ public final class RunCoordinator implements AutoCloseable {
   public void sweepExpiredRuns() {
     Instant now = clock.instant();
     for (ActiveRun run : active.values()) {
-      if (run.outcome == null && !run.waiting && !now.isBefore(run.deadline)) {
+      if (run.outcome == null && !run.waiting && !run.childPaused && !now.isBefore(run.deadline)) {
         timeout(run.runId);
       }
     }
@@ -779,6 +871,7 @@ public final class RunCoordinator implements AutoCloseable {
     private volatile long activeElapsedMs;
     private volatile Instant segmentStartedAt;
     private volatile boolean waiting;
+    private volatile boolean childPaused;
     private volatile String waitingRequestId;
     private final CancellationToken token = new CancellationToken();
     private final RunContext context;

@@ -155,7 +155,9 @@ public class ToolConfiguration {
       NotifyChannelStore notifyChannelStore,
       com.sableos.core.prompt.ToolResultRefStore toolResultRefStore,
       com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
-      com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState) {
+      com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState,
+      @org.springframework.context.annotation.Lazy
+          com.sableos.core.delegation.DelegationService delegationService) {
     ToolRegistry registry = new ToolRegistry();
     registry.registerAnnotated(new FileTools(sandbox));
     registry.registerAnnotated(new ShellTools(sandbox));
@@ -172,6 +174,8 @@ public class ToolConfiguration {
     registry.registerAnnotated(
         new com.sableos.tool.builtin.DiscoveryTools(
             toolAuthorizationService, sessionToolDiscoveryState));
+    // 023：受控子 Agent 委派；派工权由 DelegationService 逐次校验（默认门禁关闭时任何派工都被拒）。
+    registry.registerAnnotated(new com.sableos.tool.builtin.DelegationTools(delegationService));
     // 28 节：notify 每次执行从全局注册表解析渠道，改渠道无需重启 Agent。
     registry.register(
         new NotifyTools(sandbox, new WebhookNotifyAdapter(restClient), notifyChannelStore));
