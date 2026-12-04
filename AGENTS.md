@@ -2,7 +2,7 @@
 
 > **本文件（`AGENTS.md`）是仓库内 AI coding agent 的唯一权威指南**，Claude Code、Codex、Cursor 等一律读这一份。`CLAUDE.md` 只是指向本文件的入口，不含任何项目内容 —— 两边冲突时以本文件为准，且只需维护本文件。
 >
-> v0.1.0 的运行时已经落地：parent POM 交付 9 个模块，第 16–31 节的规格与验收在 `specs/`。人格库、知识库和三个 IM 渠道模块仍是目标，还没有建库。动手前先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
+> v0.1.0 的运行时已经落地：parent POM 交付 9 个模块。`specs/` 现有 33 个 feature——第 16–31 节课件（`001`–`016`）与 017–034 批次；后者的串行顺序、前置与迁移号看 `specs/ROADMAP-018-034.md`。其中 **022 已验收**（新增 Flyway **V11**），**026 代码已并入 `main` 但规格仍是 Draft、未验收**（见第 10 章 A）。人格库、知识库和三个 IM 渠道模块仍是目标，还没有建库。动手前先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
 
 ## 1. 项目是什么
 
@@ -20,13 +20,13 @@ SableOS 是一个**企业能完全掌控的、Java 原生的、私有可审计�
 
 ## 2. 仓库现状
 
-> v0.1.0 时，下面时间线里的 9 个模块已经是可运行的运行时。人格库、知识库和三个 IM 渠道仍然没有模块目录。第 16–31 节的规格与验收在 `specs/`。
+> v0.1.0 时，下面时间线里的 9 个模块已经是可运行的运行时。人格库、知识库和三个 IM 渠道仍然没有模块目录。第 16–31 节课件的规格与验收在 `specs/001-lesson16-provider/` ~ `specs/016-lesson31-demos/`，017–034 批次在 `specs/017-*` ~ `specs/034-*`（023–034 只有计划产物，无 `tasks.md`），串行进度见 `specs/ROADMAP-018-034.md`。
 
-- 仓库当前包含：`docs/` 六份文档、`design/` 设计留档、`website/` 线上站点、`README.md`、`AGENTS.md`（本文件）、`CLAUDE.md`（指向本文件的入口），以及 **Maven 多模块工程**（2026-09-27 按 9 个模块初始化）：parent POM + core / provider / memory / tool / channel-cli / web / storage / cli / boot。`mvn clean package` 可通过，`sableos-boot` 产出可执行 fat JAR。
+- 仓库当前包含：`docs/`（六份正式文档 + `TECH_DEBT.md` + `requirements/` + `reports/`，见第 3、4 章）、`design/` 设计留档、`website/` 线上站点、`examples/`（`lesson31` 业务 Agent 示例）、`README.md`、`CONTRIBUTING.md`、`LICENSE`（Apache 2.0）、`AGENTS.md`（本文件）、`CLAUDE.md`（指向本文件的入口），以及 **Maven 多模块工程**（2026-09-27 按 9 个模块初始化）：parent POM + core / provider / memory / tool / channel-cli / web / storage / cli / boot。`mvn clean package` 可通过，`sableos-boot` 产出可执行 fat JAR；管理台源码在 `sableos-web/src/main/frontend/`，`sableos-web/src/main/resources/static/admin/**` 是入库构建产物。
 - **工程地基已于 2026-10-12 落地**（按 `sableos-init` skill 执行，提交链 `b37e5f4`→`1ac85d3` + `24dd3b8`）：依赖版本锁定、结构化日志、Actuator/Prometheus、虚拟线程、统一响应信封 + `GlobalExceptionHandler` + OpenAPI、四层质量门槛（见 5.3）、`ci.yml` 与本地钩子。
 - **链路标识（traceId）已于 2026-10-14 落地**（提交链 `a206f1a`→`91505fc`→`2b3a691`）：`com.sableos.core.trace` 内核（W3C `traceparent` 解析 + 快照式跨线程传播）、web 侧 `TraceFilter`、boot 侧唯一 `TaskDecorator`、信封第 5 字段 `traceId`。审计表的 `trace_id` 列已随按节迁移落地（`db/migration/{sqlite,postgresql}/V1__llm_calls.sql`、`V2__tool_invocations.sql`；第三表 `sessions` 归 18 节）。
 - 骨架按《技术方案》第 13 章第一周的 9 模块口径落地；第 10 章的 14 模块清单（多 persona / knowledge / 三渠道模块）在实施到对应能力时再补模块。各模块依赖按实施节奏补齐：storage 的 JPA / SQLite / Flyway 已就位，provider 的 Spring AI Alibaba 等随 US1 加入。
-- `git` 仓库已初始化（main 分支）；**Spec-Kit 工作区已于 2026-10-05 就地初始化**（集成键 `qodercli`，技能装在 `.qoder/skills/`，配套 CLI `specify-cli` 1.0.13 锁版本），宪章 **v1.0.1**。Spec-Kit 产物按**逐节课件一个 feature** 组织（`specs/001-lesson16-provider/`、`specs/002-lesson17-react/`，每节含 spec / plan / research / data-model / contracts / quickstart / tasks.md）；早期「三合一」试跑的 `specs/001-runtime-core/`（工程地基与链路标识的任务口径曾登记于此）已随 `17e2cfc` 移除，其事实状态见第 10 章。
+- `git` 仓库已初始化（main 分支）；**Spec-Kit 工作区已于 2026-10-05 就地初始化**（集成键 `qodercli`，配套 CLI `specify-cli` 1.0.13 锁版本），宪章 **v1.0.1**；技能装在 `.qoder/skills/` 与 `.claude/skills/`（同一套 `speckit-*` + `sableos-init` + `sableos-lesson-dev`）。Spec-Kit 产物按**一个 feature 一个目录**组织：第 16–31 节课件是 `specs/001-lesson16-provider/` ~ `specs/016-lesson31-demos/`，017 起按 PRD 编号（`specs/017-explicit-new-session/` ~ `specs/034-temporary-artifact-retention/`），每节含 spec / plan / research / data-model / contracts / quickstart / tasks.md（023–034 尚无 `tasks.md`，022 无 `tasks.md` 但有 `acceptance-report.md`）；早期「三合一」试跑的 `specs/001-runtime-core/`（工程地基与链路标识的任务口径曾登记于此）已随 `17e2cfc` 移除，其事实状态见第 10 章。
 - 文档在 2026-09-21 做过一次纯格式整理（统一标题层级、表格分隔符、引用块、列表空行），**内容与整理前逐字一致**，以当前版本为准。
 
 ## 3. 目录分工
@@ -37,13 +37,16 @@ SableOS 是一个**企业能完全掌控的、Java 原生的、私有可审计�
 | --- | --- | --- | --- |
 | `website/` | **线上站点本体**：`index.html` + `assets/{css,js,img,fonts}`，Pages 的唯一入口 | 设计草稿、生成脚本、评审台 | ✅ 发布 |
 | `design/` | **设计过程留档**：`assets/`（标识源文件、`make-*.py` 生成器、`logo-concepts/` 备选概念）、`preview/`（评审台 `index.html`、`audit.json` 校验原始数据）、`README.md` | 站点代码、`docs/` 文档正文 | ❌ |
-| `docs/` | **文档语料**：六份 `.md` + `images/`（文档内嵌图，见第 4 章） | 站点代码、设计源文件 | ❌ |
+| `docs/` | **文档语料**：六份正式 `.md` + `TECH_DEBT.md`（技术债台账）+ `requirements/`（需求/设计稿，非 Spec-Kit 产物）+ `reports/`（本地生成物，见第 9 章）+ `images/`（文档内嵌图，见第 4 章） | 站点代码、设计源文件 | ❌ |
 | `sableos-*`（9 个） | Maven 模块，各自只有 `pom.xml` + `src`；模块职责见第 7 章 | 文档、设计资产、生成脚本 | ❌ |
+| `sableos-web/src/main/frontend/` | **管理台源码**（Vue + Vite）；改完必须手工 `npm ci && npm run build`，产物写入 `sableos-web/src/main/resources/static/admin/**`（入库构建产物，`mvn package` 不重建） | 构建产物、设计资产 | ❌（产物随 jar 发布） |
+| `examples/` | 业务 Agent 示例（`lesson31/`：Agent、skills、配置样例与 `prepare.py`） | 站点代码、模块代码 | ❌ |
 | `.github/workflows/` | CI：`pages.yml`（发布 `website/` 到 Pages + 站点健全性校验）、`ci.yml`（`mvn verify` 质量门禁 + 独立 depcheck 聚合） | 业务代码 | — |
 | `.specify/` | **Spec-Kit 工作区**：`memory/constitution.md`（宪章）、`templates/`、`scripts/bash/`、内置 SDD 工作流与集成配置 | 应用代码、设计资产 | ❌ |
 | `.qoder/skills/` | Spec-Kit 生成的 `speckit-*` 技能（Qoder IDE 1.24+ 扫描此目录，以 `/speckit-<command>` 调用） | IDE 本地状态（`.qoder/` 下除 `skills/` 之外的一切已在 `.gitignore` 排除） | ❌ |
+| `.claude/skills/` | 与 `.qoder/skills/` 同一套技能（`speckit-*` + `sableos-init` + `sableos-lesson-dev`），Claude Code 侧入口 | IDE 本地状态 | ❌ |
 
-顶层文件：`pom.xml` 是聚合 POM，`README.md` 对外，`AGENTS.md`（本文件）是对内的唯一权威指南，`CLAUDE.md` 只做指向；工程门槛配套：`.editorconfig`、`.githooks/`（git 原生钩子）、`.pre-commit-config.yaml`（框架版，二选一）、`config/dependency-check-suppressions.xml`（漏洞抑制，无 notes 不许抑制）。
+顶层文件：`pom.xml` 是聚合 POM，`README.md` 对外，`CONTRIBUTING.md` 是对外协作约定，`LICENSE` 为 Apache 2.0，`AGENTS.md`（本文件）是对内的唯一权威指南，`CLAUDE.md` 只做指向；工程门槛配套：`.editorconfig`、`.githooks/`（git 原生钩子）、`.pre-commit-config.yaml`（框架版，二选一）、`config/dependency-check-suppressions.xml`（漏洞抑制，无 notes 不许抑制）。
 
 **三处都可能出现"图"，用途不同，不要混：**
 
@@ -80,6 +83,8 @@ design/assets/*.svg           ->  website/assets/img/*  （线上产物）
 | `docs/AiProgrammingGuide.md` | 怎么开发：Spec-Kit 流程、AI coding 协作方式 |
 | `docs/sableos.md` | 项目对外简介（叙事向） |
 | `docs/sable-labs.md` | 社区背景（叙事向） |
+| `docs/TECH_DEBT.md` | 有意暂缓的实现问题台账（TD-001~TD-004）：每条带验收判据与自检命令，动相关实现前先查 |
+| `docs/requirements/` | 需求与设计稿（白名单管理接口、工具能力补强），不是 Spec-Kit 产物，进实施时作为 `specify` 的输入 |
 
 > 文档之间若出现修订不同步，**以《技术方案》为准**——《AI 编程指南》自己也声明"以最新技术方案为准"。
 
@@ -159,7 +164,7 @@ SableOS 的目标清单以《技术方案》第 10 章为准，共 14 个模块�
 | `sableos-channel-dingtalk` | 钉钉入站渠道（对称飞书/企微） |
 | `sableos-web` | 核心能力五：`WebServer`、6 个 `ApiController`、OpenAPI 文档 |
 | `sableos-storage` | 持久化层：SQLite、`SessionRepository`、`ToolInvocationRepository`、`LlmCallRepository` |
-| `sableos-cli` | 命令行入口：Picocli、13 个子命令、`ConfigLoader` |
+| `sableos-cli` | 命令行入口：Picocli、12 个子命令（`chat` / `serve` / `gateway` / `init` / `status` / `profile list·create·show·delete` / `provider list` / `tool list` / `session list`，以 `SableOsCli` 的 `subcommands` 为准，**没有 `agent import`**）、`ConfigLoader` |
 | `sableos-boot` | Spring Boot 启动模块：主类、自动配置、依赖聚合 |
 
 范围与边界约定：扩展阶段加新 Channel 或新 Tool 实现**只加新模块不改 core**；入站渠道契约与共享编排（`InboundChannelAdapter`、`InboundMessageService`、`ChannelConfigLoader` 等）在 `sableos-core/channel/`，知识库契约在 `sableos-core/knowledge/`（依赖倒置）。
@@ -203,6 +208,8 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 ```
 
 > **豁免**：`docs/study/`（课件走读 / 学习笔记）与 `docs/reports/`（本地改动分析等生成物）不受本节约束、不跑上面的 lint，且已在 `.gitignore` 中（只留本地、不入库）。`docs/` 根目录的六份正式文档仍按本节执行。
+>
+> **未纳入 lint 的入库文档**：`docs/TECH_DEBT.md` 与 `docs/requirements/` 已在库但目前**不适用**本节格式约定（前者用了 `---` 分割线，后者是需求/设计稿）；要纳入须先整改再改本条。另外 `/docs/reports/` 虽在 `.gitignore`，`SableOS-阶段一待办与-PRD-核查.md` 已被 track，忽略规则对它不生效。
 
 ## 10. 已知待办与文档漂移
 
@@ -212,8 +219,10 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 
 | 事项 | 状态与口径 |
 | --- | --- |
-| 架构/流程图 | `docs/images/` 下 11 张架构图和 `logo.svg` 已入库，引用不再悬空。`architecture.svg` 仍是早期冷灰蓝，和现行品牌色不一致。 |
-| 文档修订不同步 | 目标 14 模块、v0.1.0 已交付 9 个。`AiProgrammingGuide.md` 里「第一周骨架 9 个模块」是历史口径，不是第 10 章的目标数。CLI 子命令以代码为准。三个业务 Agent 以第 31 节为准。长期记忆三档（Markdown / SQLite / Mem0）都有实现；Mem0 的外部服务联通仍是可选验收。 |
+| 架构/流程图 | `docs/*.md` 的 12 处引用（`TechnicalSolution.md` 11 + `sableos.md` 1）已全部可解析。`docs/images/` 另有 3 个**无引用**文件：`architecture.svg`（早期冷灰蓝，已不被任何文档引用）、`docs-agent-vs-skill.svg`、`logo-horizontal-dark.svg`——要么补引用、要么清掉。 |
+| 文档修订不同步 | 目标 14 模块、v0.1.0 已交付 9 个。`AiProgrammingGuide.md` 里「第一周骨架 9 个模块」是历史口径，不是第 10 章的目标数。CLI 子命令以代码为准（12 个，见第 7 章）。三个业务 Agent 以第 31 节为准。长期记忆三档（Markdown / SQLite / Mem0）都有实现；Mem0 的外部服务联通仍是可选验收。 |
+| 026 与路线图口径 | 026（CLI 与会话体验）代码已随 PR #31 并入 `main`，但 `specs/026-cli-interactive-experience/spec.md` 仍是 `Status: Draft` /「待实现，Harness 未执行」，无 `tasks.md` 与 `acceptance-report.md`，`specs/ROADMAP-018-034.md` 也未勾选；该页顶部写「4 / 17 已完成」而实际已勾 5 项（018/019/020/021/022）。**是否算验收完成由项目方判定，AI agent 不得代勾**。 |
+| 022 验收留证缺口 | `specs/022-web-interaction-approval/acceptance-report.md` 已出（`mvn -B clean verify` 全绿、902 测试），但 H6 里 TC-022-02 / 03 / 06 标注「尚无独立自动化用例 / 尚无重启集成用例」；报告正文引用的 `DefaultInteractionServiceImplTest` 在仓库里不存在（实际是 `DefaultInteractionServiceTest`）。 |
 | Boot 4.x 迁移 | 3.5.16 是 Boot 3.5 OSS 线终版，Spring Framework 6.2.19 的 6 条 CVSS≥8 CVE 在 OSS 线**无修复版**，过渡期以抑制放行（5.3 节，**抑制移除条件 = 迁移落地**）。须联动 Spring AI 1.1.x→2.x、springdoc 2.8→3.x、JUnit 6，单独排 Spec-Kit 任务，**勿在业务 task 里顺手升级**。 |
 
 ### B. 已落地索引
@@ -231,8 +240,11 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 | 019 上下文预算 | `019-context-budget` | 预算驱动上下文组装 + 工具结果引用回查 + 版本化会话摘要；Flyway **V9** |
 | 020 消息与能力 | `020-provider-message-capabilities` | 原生多角色消息与工具配对 + 能力注册表前置门禁 + 缓存三态用量与 `FinishReason`；Flyway **V10** |
 | 021 工具治理 | `021-tool-discovery-concurrency` | 执行期授权交集 + 按需发现与会话隔离 + 只读有界并行与写屏障；**无新增迁移**（复用 V8） |
+| 022 Web 提问与审批 | `022-web-interaction-approval` | 提问挂起 / 答复恢复原运行 / 批准后执行前复检 / 拒绝·超时·重复决策幂等 / 重启对账；Flyway **V11**（`run_interactions` 表 + `runs.waiting_request_id` / `runs.suspended_state_json`）；已出 `acceptance-report.md`（无 `tasks.md`） |
+| 026 CLI 与会话体验 | `026-cli-interactive-experience` | 会话搜索分页 + 交互选择继续、CLI 运行进度渲染、终端问答与快捷命令授权；**无新增迁移**；代码已并入 `main`（PR #31），**规格未验收**（见 A 节） |
+| 018–034 串行待办 | `specs/ROADMAP-018-034.md` | 17 项的执行顺序、前置、迁移号（V8–V20）与勾选进度；023–034 目前只有 spec / plan / research / data-model / contracts / quickstart |
 | 白名单管理 | `008-sandbox-whitelist-admin` | 白名单从"启动绑定、只读"改为"库为事实源 + 运行期 CRUD" |
-| Spec-Kit | — | 2026-10-05 就地初始化，键 `qodercli`（技能在 `.qoder/skills/`，以 `/speckit-<command>` 调用），CLI 锁 1.0.13，宪章 **v1.0.1**；早期 `specs/001-runtime-core/` 随 `17e2cfc` 移除 |
+| Spec-Kit | — | 2026-10-05 就地初始化，键 `qodercli`（技能在 `.qoder/skills/` 与 `.claude/skills/`，以 `/speckit-<command>` 调用），CLI 锁 1.0.13，宪章 **v1.0.1**；早期 `specs/001-runtime-core/` 随 `17e2cfc` 移除 |
 
 ### C. 硬约定
 
@@ -249,4 +261,4 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 
 ### D. harness 索引
 
-`AgentStoreTest` / `AgentDefinitionFileTest` / `AgentLifecycleServiceTest` / `WorkspaceWatcherTest` / `GenerateTest` / `AgentSchedulerRegisterTest` / `MarkdownMemoryStoreTest` / `ToolExecutorTest` / `WorkspaceApiControllerTest` / `AgentApiControllerTest` / `MockProviderFlowTest` / `MockAgentE2ETest` / `ScheduledTaskE2ETest` / `MultiAgentIsolationTest` 随 `mvn clean verify` 跑，**无 key**；020 的 `StructuredToolRoundTripTest`（本地 `HttpServer` 协议桩）、`ModelCapabilityRegistryTest`、`FinishReasonNormalizerTest`、`UsageAndMessageContractTest`、`StructuredMessageMapperTest`、`PromptBuilderStructuredMessageTest`、`LegacySessionDeserializationTest`、`LlmCallCacheUsageMigrationTest` 同样无 key；021 的 `ToolAuthorizationServiceTest`、`ToolAuthorizationEndToEndTest`、`ToolInvocationAuthorizationAuditTest`、`DiscoveryToolsTest`、`ToolAttributesClassificationTest`、`MemoryToolsAttributesTest`、`AgentLoaderToolDiscoveryTest`、`ParallelToolDispatcherTest`、`ParallelDispatcherWiringTest` 同样无 key；`HumanTriggerFlowIT` / `SchedulerFlowIT` / `RestartRecoveryIT` / `WebSmokeIT` / `ProviderSmokeIT` 标 `@Tag("integration")`，需 key 或手动跑。
+`AgentStoreTest` / `AgentDefinitionFileTest` / `AgentLifecycleServiceTest` / `WorkspaceWatcherTest` / `GenerateTest` / `AgentSchedulerRegisterTest` / `MarkdownMemoryStoreTest` / `ToolExecutorTest` / `WorkspaceApiControllerTest` / `AgentApiControllerTest` / `MockProviderFlowTest` / `MockAgentE2ETest` / `ScheduledTaskE2ETest` / `MultiAgentIsolationTest` 随 `mvn clean verify` 跑，**无 key**；020 的 `StructuredToolRoundTripTest`（本地 `HttpServer` 协议桩）、`ModelCapabilityRegistryTest`、`FinishReasonNormalizerTest`、`UsageAndMessageContractTest`、`StructuredMessageMapperTest`、`PromptBuilderStructuredMessageTest`、`LegacySessionDeserializationTest`、`LlmCallCacheUsageMigrationTest` 同样无 key；021 的 `ToolAuthorizationServiceTest`、`ToolAuthorizationEndToEndTest`、`ToolInvocationAuthorizationAuditTest`、`DiscoveryToolsTest`、`ToolAttributesClassificationTest`、`MemoryToolsAttributesTest`、`AgentLoaderToolDiscoveryTest`、`ParallelToolDispatcherTest`、`ParallelDispatcherWiringTest` 同样无 key；022 / 026 的 `DefaultInteractionServiceTest`、`DispatchingReconciliationTest`、`RunCoordinatorWaitingTest`、`ToolExecutorApprovalTest`、`InteractionToolsTest`、`ConsoleUserInteractionArbiterTest`、`InteractionContractFixTest`、`UserInteractionWiringTest`、`SessionCursorCodecTest`、`JpaSessionSearchTest`、`JpaSessionSearchPrecisionTest`、`SessionSearchApiTest`、`SequentialTerminalInputArbiterTest`、`ShortcutCommandRegistryTest`、`WorkspacePathCompleterTest`、`CliInteractiveSessionSelectTest`、`CliRunEventRenderingAndInputTest`、`CliCompletionAndShortcutAuthzTest`、`ChatCommandTest`、`SessionListCommandTest`、`AgentServiceRunTest` 同样无 key。标 `@Tag("integration")`（需 key 或手动跑）的有 `HumanTriggerFlowIT` / `SchedulerFlowIT` / `RestartRecoveryIT` / `ProviderSmokeIT` / `OpenAiStreamingIT` / `RunEventsIT` / `RunDeadlineIT` / `RunSecurityIT` / `RunAuditReconciliationIT` / `RunRestartIT` / `LegacySessionRegressionIT` / `ContextBudgetIntegrationTest`；**`WebSmokeIT` 没有 `@Tag`**，随默认构建一起跑。
