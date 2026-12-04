@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -164,7 +165,10 @@ class CliCompletionAndShortcutAuthzTest {
     // 展开后仍交给同一个会话（同一 Profile + ToolGrant），CLI 不因命令而扩权。
     verify(agentService).process(eq(session), prompt.capture());
     assertThat(prompt.getValue()).contains("file_read").contains("docs/report-public.md");
-    verify(authorization, never()).authorizeExecution(any(), any(), eq("shell_exec"));
+    // 整轮只裁决过这一个工具：命令展开不会替未授权工具开口子。
+    ArgumentCaptor<String> authorizedTools = ArgumentCaptor.forClass(String.class);
+    verify(authorization, times(1)).authorizeExecution(any(), any(), authorizedTools.capture());
+    assertThat(authorizedTools.getAllValues()).containsExactly("file_read");
   }
 
   @Test

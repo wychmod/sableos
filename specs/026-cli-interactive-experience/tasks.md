@@ -66,7 +66,19 @@
 - [x] T023 修复验收前置的预存缺陷：`WorkspaceApiController` 读文件时用真实路径与**词法**根比较，macOS（`/var` → `/private/var` 软链）下把工作区内正常文件误判为越界 400，导致 `WorkspaceApiControllerTest.file_returnsContent` 必挂、`mvn -B clean verify` 无法全绿。
   - **落点**：`sableos-web/src/main/java/com/sableos/web/api/WorkspaceApiController.java`（新增 `realRoot()`，两侧都解析真实路径再比较）。
 
-## 5. 门禁与留证（H5 / H6）
+## 5. 评审整改（PR #33，独立评审子代理提出）
+
+- [x] T027 [US1] 默认列表断言去自证：Web 侧只钉契约形状、limit 下推与不泄露；精确条数与「受保护会话不占名额」迁到存储层真库断言。
+  - **落点**：`sableos-web/src/test/java/com/sableos/web/api/SessionApiControllerTest.java`（`defaultListKeepsArrayShapeAndHidesProtectedSessions`）、`sableos-storage/src/test/java/com/sableos/storage/JpaSessionSearchTest.java`（`defaultListVisibleIsCappedAndFilteredInSql`）。
+- [x] T028 补软链逃逸回归：外向软链读 400、内向软链读 200、经外向软链写 400 且外部文件不被改写。
+  - **落点**：`sableos-web/src/test/java/com/sableos/web/api/WorkspaceApiControllerTest.java`（3 例）；配套 `WorkspaceApiController.write` 补真实路径复检、`realRoot()` 改为每请求解析一次。
+- [x] T029 [US2] 「不扩权」断言去同义反复：捕获 `authorizeExecution` 的全部工具名并断言 `containsExactly("file_read")`。
+  - **落点**：`sableos-channel-cli/src/test/java/com/sableos/channel/cli/CliCompletionAndShortcutAuthzTest.java`。
+- [x] T030 [US2] 锁纪律用例去脆弱：源码定位向上逐级查找、只扫代码行并用 `\bsynchronized\s*\(` 正则；另补多虚拟线程并发不丢行不重复用例。
+  - **落点**：`sableos-core/src/test/java/com/sableos/core/terminal/SequentialTerminalInputArbiterTest.java`。
+- [x] T031 更正验收报告引用的不存在测试类（`ToolExecutorAuthorizationAuditTest` → `ToolInvocationAuthorizationAuditTest`），并把评审处置逐条记入 `acceptance-report.md` 第 6 节。
+
+## 6. 门禁与留证（H5 / H6）
 
 - [x] T024 `mvn spotless:apply` 后跑 `mvn -B clean verify` 全绿，并记录实跑测试数与命令。
 - [x] T025 按 quickstart 逐条核对 `TC-026-01` ~ `TC-026-04` 的必验断言与测试类 / 方法映射，写入 [acceptance-report.md](./acceptance-report.md)。

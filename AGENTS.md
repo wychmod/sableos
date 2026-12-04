@@ -2,7 +2,7 @@
 
 > **本文件（`AGENTS.md`）是仓库内 AI coding agent 的唯一权威指南**，Claude Code、Codex、Cursor 等一律读这一份。`CLAUDE.md` 只是指向本文件的入口，不含任何项目内容 —— 两边冲突时以本文件为准，且只需维护本文件。
 >
-> v0.1.0 的运行时已经落地：parent POM 交付 9 个模块。`specs/` 现有 33 个 feature——第 16–31 节课件（`001`–`016`）与 017–034 批次；后者的串行顺序、前置与迁移号看 `specs/ROADMAP-018-034.md`。其中 **022 已验收**（新增 Flyway **V11**）、**026 已于 2026-12-05 验收**（无新增迁移，`mvn -B clean verify` 923 项全绿）。人格库、知识库和三个 IM 渠道模块仍是目标，还没有建库。动手前先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
+> v0.1.0 的运行时已经落地：parent POM 交付 9 个模块。`specs/` 现有 33 个 feature——第 16–31 节课件（`001`–`016`）与 017–034 批次；后者的串行顺序、前置与迁移号看 `specs/ROADMAP-018-034.md`。其中 **022 已验收**（新增 Flyway **V11**）、**026 已于 2026-12-05 验收**（无新增迁移，`mvn -B clean verify` 927 项全绿）。人格库、知识库和三个 IM 渠道模块仍是目标，还没有建库。动手前先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
 
 ## 1. 项目是什么
 
@@ -240,7 +240,7 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 | 020 消息与能力 | `020-provider-message-capabilities` | 原生多角色消息与工具配对 + 能力注册表前置门禁 + 缓存三态用量与 `FinishReason`；Flyway **V10** |
 | 021 工具治理 | `021-tool-discovery-concurrency` | 执行期授权交集 + 按需发现与会话隔离 + 只读有界并行与写屏障；**无新增迁移**（复用 V8） |
 | 022 Web 提问与审批 | `022-web-interaction-approval` | 提问挂起 / 答复恢复原运行 / 批准后执行前复检 / 拒绝·超时·重复决策幂等 / 重启对账；Flyway **V11**（`run_interactions` 表 + `runs.waiting_request_id` / `runs.suspended_state_json`）；已出 `acceptance-report.md`（无 `tasks.md`） |
-| 026 CLI 与会话体验 | `026-cli-interactive-experience` | 会话搜索分页 + 交互选择继续、CLI 运行进度渲染、终端问答与快捷命令授权；**无新增迁移**；代码随 PR #31 并入 `main`，**2026-12-05 验收**（补齐 8 组缺失自动化用例后 `mvn -B clean verify` 923 项全绿，验收报告与追溯性 `tasks.md` 已出） |
+| 026 CLI 与会话体验 | `026-cli-interactive-experience` | 会话搜索分页 + 交互选择继续、CLI 运行进度渲染、终端问答与快捷命令授权；**无新增迁移**；代码随 PR #31 并入 `main`，**2026-12-05 验收**（补齐 8 组缺失自动化用例后 `mvn -B clean verify` 927 项全绿，验收报告与追溯性 `tasks.md` 已出） |
 | 018–034 串行待办 | `specs/ROADMAP-018-034.md` | 17 项的执行顺序、前置、迁移号（V8–V20）与勾选进度；023–034 目前只有 spec / plan / research / data-model / contracts / quickstart |
 | 白名单管理 | `008-sandbox-whitelist-admin` | 白名单从"启动绑定、只读"改为"库为事实源 + 运行期 CRUD" |
 | Spec-Kit | — | 2026-10-05 就地初始化，键 `qodercli`（技能在 `.qoder/skills/` 与 `.claude/skills/`，以 `/speckit-<command>` 调用），CLI 锁 1.0.13，宪章 **v1.0.1**；早期 `specs/001-runtime-core/` 随 `17e2cfc` 移除 |

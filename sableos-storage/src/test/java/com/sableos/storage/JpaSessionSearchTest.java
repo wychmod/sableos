@@ -262,6 +262,40 @@ class JpaSessionSearchTest {
         .containsExactly("target-old-108");
   }
 
+  @Test
+  @DisplayName("默认列表在存储侧截断与过滤：120 条样本只回 100 条，他人受保护会话不占名额")
+  void defaultListVisibleIsCappedAndFilteredInSql() {
+    for (int index = 0; index < 5; index++) {
+      save(
+          "secret-" + index,
+          "agent-alpha",
+          BASE.plusSeconds(1000 + index),
+          "protected",
+          "user-b",
+          "active");
+    }
+    for (int index = 0; index < 120; index++) {
+      save(
+          "open-" + String.format("%03d", index),
+          "agent-alpha",
+          BASE.plusSeconds(index),
+          "unprotected",
+          null,
+          "active");
+    }
+
+    List<Session> visibleToA = sessionManager.listRecentVisible(100, null, USER_A);
+    assertThat(visibleToA).hasSize(100);
+    assertThat(visibleToA)
+        .extracting(Session::id)
+        .doesNotContain("secret-0", "secret-1", "secret-2", "secret-3", "secret-4")
+        .contains("open-119");
+
+    List<Session> visibleToB = sessionManager.listRecentVisible(100, null, USER_B);
+    assertThat(visibleToB).hasSize(100);
+    assertThat(visibleToB).extracting(Session::id).contains("secret-4");
+  }
+
   private List<String> ids(SessionPage page) {
     return page.items().stream().map(SessionListItem::id).toList();
   }

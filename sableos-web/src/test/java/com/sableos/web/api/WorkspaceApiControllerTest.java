@@ -156,6 +156,47 @@ class WorkspaceApiControllerTest {
     assertThat(Files.exists(workspace.getParent().resolve("outside.md"))).isFalse();
   }
 
+  @Test
+  @DisplayName("读：工作区内软链指向工作区外 → 400")
+  void file_symlinkEscapingWorkspace_isRejected() throws Exception {
+    Path outside = workspace.getParent().resolve("outside-secret.txt");
+    Files.writeString(outside, "机密");
+    Files.createSymbolicLink(workspace.resolve("agents/demo/escape.md"), outside);
+
+    mvc.perform(get("/api/v1/workspace/file").param("path", "agents/demo/escape.md"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value(400));
+  }
+
+  @Test
+  @DisplayName("读：工作区内软链指向工作区内文件 → 200")
+  void file_symlinkInsideWorkspace_isAllowed() throws Exception {
+    Files.createSymbolicLink(
+        workspace.resolve("agents/demo/inside-link.py"),
+        workspace.resolve("agents/demo/scripts/a.py"));
+
+    mvc.perform(get("/api/v1/workspace/file").param("path", "agents/demo/inside-link.py"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data").value(containsString("print(1)")));
+  }
+
+  @Test
+  @DisplayName("写：经外向软链写穿工作区 → 400 且外部文件不被改写")
+  void write_throughEscapingSymlink_isRejectedAndLeavesOutsideUntouched() throws Exception {
+    Path outside = workspace.getParent().resolve("outside-write.txt");
+    Files.writeString(outside, "原始");
+    Files.createSymbolicLink(workspace.resolve("agents/demo/evil.md"), outside);
+
+    mvc.perform(
+            post("/api/v1/workspace/file")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json("agents/demo/evil.md", "被写入")))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value(400));
+
+    assertThat(Files.readString(outside)).isEqualTo("原始");
+  }
+
   private static String json(String path, String content) {
     return "{\"path\":\"" + path.replace("\\", "\\\\") + "\",\"content\":" + quote(content) + "}";
   }
