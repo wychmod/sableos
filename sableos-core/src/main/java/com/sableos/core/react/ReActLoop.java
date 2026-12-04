@@ -269,7 +269,10 @@ public final class ReActLoop {
       int maxIterations,
       long budget) {
     RunContext context = RunContext.current();
-    long activeElapsed = context == null ? 0L : context.activeElapsedMs();
+    long activeElapsed =
+        context == null ? 0L : context.currentActiveElapsedMs(System.currentTimeMillis());
+    long resolvedBudget =
+        context != null && context.activeBudgetMs() > 0L ? context.activeBudgetMs() : budget;
     ToolGrant grant = context == null ? null : context.toolGrant();
     return new SuspendedRunState(
         SuspendedRunState.CURRENT_SCHEMA_VERSION,
@@ -281,7 +284,7 @@ public final class ReActLoop {
         completed,
         null,
         session == null ? 0L : session.historyVersion(),
-        budget,
+        resolvedBudget,
         activeElapsed,
         System.currentTimeMillis(),
         SuspendedRunState.snapshot(grant));

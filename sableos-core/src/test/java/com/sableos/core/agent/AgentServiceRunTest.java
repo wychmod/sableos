@@ -8,9 +8,12 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.react.ReActLoop;
+import com.sableos.core.run.CancellationToken;
+import com.sableos.core.run.RunCancelledException;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunCoordinator;
 import com.sableos.core.run.RunEventBus;
@@ -27,6 +30,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /** 四条终态、取消后不写半成品，以及同一会话的下一条消息仍能按序保存。 */
@@ -137,6 +141,50 @@ class AgentServiceRunTest {
     assertThat(record.terminalReason()).isEqualTo("INTERNAL_ERROR");
     assertThat(record.errorMessage()).contains("未注册的 Agent");
     verify(harness.sessions, times(0)).save(any());
+  }
+
+  @Test
+  void resumeKeepsCancellationInsteadOfFailing() {
+    Harness harness = harness();
+    Session session = session();
+    String runId =
+        harness.coordinator.accept(
+            new RunCoordinator.Request(
+                session.id(), PROFILE, "web_stream", RunMode.NORMAL, "u-1", "trace", null, null));
+    harness.coordinator.publishAccepted(runId);
+    harness.coordinator.markRunning(runId);
+    when(harness.loop.resume(any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              RunContext.current()
+                  .cancellationToken()
+                  .cancel(CancellationToken.Cause.USER_CANCELLED);
+              throw new RunCancelledException("运行已取消");
+            });
+    SuspendedRunState state =
+        new SuspendedRunState(
+            1,
+            1,
+            4,
+            true,
+            List.of(),
+            0,
+            List.of(),
+            null,
+            0L,
+            60_000L,
+            10_000L,
+            0L,
+            new SuspendedRunState.ToolGrantSnapshot(Set.of(), Set.of(), Set.of(), Set.of()));
+
+    String reply;
+    try (RunContext.Scope ignored = RunContext.open(harness.coordinator.context(runId))) {
+      reply = harness.service.resume(session, state, null);
+    }
+
+    assertThat(reply).isEmpty();
+    assertThat(harness.store.only().status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(harness.store.only().terminalReason()).isEqualTo("USER_CANCELLED");
   }
 
   private static String run(Harness harness, Session session, String message) {

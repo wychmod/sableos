@@ -201,14 +201,40 @@ public final class DefaultInteractionServiceImpl implements InteractionService {
         }
         ActionReconciliationProbe.ReconciliationResult result =
             reconciliationProbe.reconcile(run, interaction);
-        interactionStore.markExecutionClosed(
-            interaction.requestId(),
-            result.outcome() == ExecutionOutcome.CONFIRMED
-                ? ExecutionPhase.RECONCILED
-                : ExecutionPhase.RECONCILED_UNKNOWN,
-            result.outcome(),
-            result.evidenceSummary(),
-            clock.instant());
+        Instant now = clock.instant();
+        if (result.outcome() == ExecutionOutcome.CONFIRMED) {
+          boolean confirmed =
+              interactionStore.markExecutionConfirmed(
+                  interaction.requestId(),
+                  result.toolInvocationId(),
+                  ExecutionPhase.RECONCILED,
+                  now);
+          if (!confirmed) {
+            interactionStore.markExecutionClosed(
+                interaction.requestId(),
+                ExecutionPhase.RECONCILED,
+                ExecutionOutcome.CONFIRMED,
+                result.evidenceSummary(),
+                now);
+          }
+        } else {
+          interactionStore.markExecutionClosed(
+              interaction.requestId(),
+              ExecutionPhase.RECONCILED_UNKNOWN,
+              result.outcome() == null ? ExecutionOutcome.UNKNOWN : result.outcome(),
+              result.evidenceSummary(),
+              now);
+          if (!run.status().isTerminal()) {
+            runStore.transitionToTerminal(
+                run.runId(),
+                RunStatus.FAILED,
+                "EXTERNAL_ACTION_OUTCOME_UNKNOWN",
+                "已批准动作可能已对外执行但结果未确认，为避免重复投递未自动重放",
+                false,
+                Math.max(1L, run.lastSeq()),
+                now);
+          }
+        }
       }
     }
   }
@@ -362,16 +388,38 @@ public final class DefaultInteractionServiceImpl implements InteractionService {
     }
   }
 
-  private static Map<String, Object> resumedPayload(
-      RunInteraction interaction, Principal principal) {
+  private Map<String, Object> resumedPayload(RunInteraction interaction, Principal principal) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("requestId", interaction.requestId());
     payload.put("interactionType", interaction.type().name());
     payload.put("decisionStatus", interaction.status().name());
     payload.put("decidedByPrincipalId", principal.id());
-    payload.put("resumedAt", Clock.systemUTC().instant().toString());
+    payload.put("resumedAt", clock.instant().toString());
+    BudgetHint budget = readBudget(interaction.runId());
+    long remaining = Math.max(1L, budget.budgetMs() - budget.elapsedMs());
+    payload.put("activeElapsedMs", budget.elapsedMs());
+    payload.put("remainingActiveBudgetMs", remaining);
+    payload.put("segmentDeadlineAt", clock.instant().plusMillis(remaining).toString());
     return payload;
   }
+
+  private BudgetHint readBudget(String runId) {
+    long fallback = 60_000L;
+    String json = runStore.findById(runId).map(RunRecord::suspendedStateJson).orElse(null);
+    if (json == null || json.isBlank()) {
+      return new BudgetHint(fallback, 0L);
+    }
+    try {
+      SuspendedRunState state = MAPPER.readValue(json, SuspendedRunState.class);
+      long budget = state.activeBudgetMs() > 0L ? state.activeBudgetMs() : fallback;
+      long elapsed = Math.max(0L, Math.min(state.activeElapsedMs(), budget));
+      return new BudgetHint(budget, elapsed);
+    } catch (JsonProcessingException ignored) {
+      return new BudgetHint(fallback, 0L);
+    }
+  }
+
+  private record BudgetHint(long budgetMs, long elapsedMs) {}
 
   private static boolean blank(String value) {
     return value == null || value.isBlank();

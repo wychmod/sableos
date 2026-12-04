@@ -8,6 +8,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,14 +23,10 @@ class RunCoordinatorWaitingTest {
 
   private final MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
   private final MemoryRunStore store = new MemoryRunStore();
+  private final RunEventBus bus = new RunEventBus(32);
   private final RunCoordinator coordinator =
       new RunCoordinator(
-          store,
-          new RunEventBus(32),
-          clock,
-          Duration.ofSeconds(60),
-          new SensitiveDataSanitizer(List.of()),
-          false);
+          store, bus, clock, Duration.ofSeconds(60), new SensitiveDataSanitizer(List.of()), false);
 
   @Test
   @DisplayName("等待期暂停 60 秒活动预算，恢复后按剩余时间继续计时")
@@ -53,6 +51,80 @@ class RunCoordinatorWaitingTest {
     coordinator.sweepExpiredRuns();
     assertThat(coordinator.find(runId).orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
 
+    clock.advance(Duration.ofSeconds(2));
+    coordinator.sweepExpiredRuns();
+    assertThat(coordinator.find(runId).orElseThrow().status()).isEqualTo(RunStatus.TIMED_OUT);
+    coordinator.close();
+  }
+
+  @Test
+  @DisplayName("重启后按挂起快照的剩余预算恢复，不重新给满 60 秒")
+  void restartResumeKeepsRemainingBudget() throws Exception {
+    String runId = "run-restart-budget";
+    String suspended =
+        "{\"schemaVersion\":1,\"iterationIndex\":1,\"maxIterations\":4,"
+            + "\"pendingUserMessageAppended\":true,\"pendingToolCalls\":[],"
+            + "\"currentToolCallIndex\":0,\"completedToolResults\":[],"
+            + "\"waitingRequestId\":\"req-9\",\"expectedSessionHistoryVersion\":0,"
+            + "\"activeBudgetMs\":60000,\"activeElapsedMs\":50000,\"suspendedAtEpochMs\":0,"
+            + "\"toolGrant\":{\"directTools\":[],\"delegatableTools\":[],"
+            + "\"discoverableCatalog\":[],\"revokedTools\":[]}}";
+    store.insert(
+        new RunRecord(
+            runId,
+            "cli:u:a",
+            null,
+            "a",
+            "web_stream",
+            RunMode.NORMAL,
+            "u",
+            "trace",
+            RunStatus.WAITING_INPUT,
+            null,
+            null,
+            false,
+            3,
+            clock.instant().minusSeconds(50),
+            clock.instant().minusSeconds(50),
+            clock.instant().plusSeconds(10),
+            null,
+            clock.instant(),
+            "req-9",
+            suspended));
+    List<RunEvent> events = new ArrayList<>();
+    bus.subscribe(
+        runId,
+        new RunEventSubscriber() {
+          @Override
+          public boolean offer(RunEvent event) {
+            events.add(event);
+            return true;
+          }
+
+          @Override
+          public void closeOnOverflow() {}
+
+          @Override
+          public void close() {}
+        });
+
+    assertThat(coordinator.resumeFromWaiting(runId, "req-9", new LinkedHashMap<>())).isTrue();
+
+    assertThat(coordinator.find(runId).orElseThrow().deadlineAt())
+        .isEqualTo(clock.instant().plusMillis(10_000));
+    assertThat(coordinator.context(runId).activeElapsedMs()).isEqualTo(50_000L);
+    assertThat(coordinator.context(runId).interactionPolicy().approvalRequiredTools())
+        .contains("notify");
+    assertThat(events).hasSize(1);
+    assertThat(events.get(0).type()).isEqualTo(RunEventType.RUN_RESUMED);
+    assertThat(events.get(0).payload())
+        .containsEntry("activeElapsedMs", 50_000L)
+        .containsEntry("remainingActiveBudgetMs", 10_000L)
+        .containsEntry("segmentDeadlineAt", clock.instant().plusMillis(10_000).toString());
+
+    clock.advance(Duration.ofSeconds(9));
+    coordinator.sweepExpiredRuns();
+    assertThat(coordinator.find(runId).orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
     clock.advance(Duration.ofSeconds(2));
     coordinator.sweepExpiredRuns();
     assertThat(coordinator.find(runId).orElseThrow().status()).isEqualTo(RunStatus.TIMED_OUT);

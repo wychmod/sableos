@@ -16,6 +16,27 @@
   line-height: var(--lh-18);
 }
 
+.opt-in {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  font-weight: 500;
+  line-height: var(--lh-18);
+  cursor: pointer;
+  user-select: none;
+}
+
+.opt-in input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .input,
 .textarea,
 .select {

@@ -3,11 +3,13 @@ package com.sableos.boot.interaction;
 import com.sableos.core.interaction.InteractionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.annotation.Order;
 
-/** 022：应用就绪后对账 WAITING_INPUT 运行与 DISPATCHING/UNKNOWN 动作。 */
-public final class InteractionStartupReconciler {
+/** 022：在 018 把 ACCEPTED/RUNNING 收成 RESTART_INTERRUPTED 之前，先对账等待运行与 DISPATCHING/UNKNOWN 动作。 */
+@Order(0)
+public final class InteractionStartupReconciler implements ApplicationRunner {
 
   private static final Logger LOG = LoggerFactory.getLogger(InteractionStartupReconciler.class);
 
@@ -17,8 +19,8 @@ public final class InteractionStartupReconciler {
     this.interactionService = interactionService;
   }
 
-  @EventListener(ApplicationReadyEvent.class)
-  public void onReady() {
+  @Override
+  public void run(ApplicationArguments args) {
     try {
       interactionService.reconcileOnStartup();
     } catch (RuntimeException error) {

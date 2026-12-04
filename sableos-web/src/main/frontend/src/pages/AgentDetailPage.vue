@@ -202,6 +202,7 @@ const session = shallowRef<SessionView | null>(null)
 const sessionLoading = ref(false)
 const sessionError = shallowRef<ApiError | null>(null)
 const sessionInput = ref('')
+const interactiveEnabled = ref(false)
 const sessionSending = ref(false)
 const liveText = ref('')
 const liveTools = ref<ToolProgress[]>([])
@@ -297,15 +298,16 @@ async function sendSession(): Promise<void> {
   }
 }
 
-/** 以交互模式发起；本地模式返回 403 时自动回退一次非交互运行。 */
+/** 按勾选开关发起。显式交互在本地模式返回 403 时回退一次非交互运行。 */
 async function streamInteractiveRun(content: string): Promise<void> {
+  const interactive = interactiveEnabled.value
   try {
     await streamAgentSessionRun(agentName.value, content, applyLiveEvent, undefined, {
-      interactive: true,
+      interactive,
     })
   } catch (error) {
     const apiError = normalizeError(error)
-    if (apiError.httpStatus !== 403) {
+    if (!interactive || apiError.httpStatus !== 403) {
       throw apiError
     }
     pushToast(t('当前模式不支持交互运行，已回退为普通运行'), 'info')
@@ -692,6 +694,10 @@ onMounted(() => {
               :disabled="sessionSending"
             />
           </div>
+          <label class="opt-in">
+            <input v-model="interactiveEnabled" type="checkbox" :disabled="sessionSending" />
+            <span>{{ t('启用交互问答与审批') }}</span>
+          </label>
           <div class="panel-actions">
             <button type="button" class="btn btn--primary" :disabled="!canSendSession" @click="sendSession">
               {{

@@ -1,6 +1,7 @@
 package com.sableos.boot.interaction;
 
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.interaction.ActionReconciliationProbe;
 import com.sableos.core.interaction.CompositeTargetVersionResolver;
 import com.sableos.core.interaction.DefaultInteractionServiceImpl;
 import com.sableos.core.interaction.InteractionPolicy;
@@ -15,8 +16,10 @@ import com.sableos.core.run.RunStore;
 import com.sableos.core.security.AccessAuthorizer;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.tool.ToolInvocationAuditor;
 import com.sableos.storage.JpaInteractionStore;
 import com.sableos.storage.RunInteractionRepository;
+import com.sableos.storage.ToolInvocationRepository;
 import com.sableos.tool.interaction.FileTargetVersionResolver;
 import com.sableos.tool.interaction.HttpTargetVersionResolver;
 import com.sableos.tool.interaction.NotifyTargetVersionResolver;
@@ -42,11 +45,24 @@ public class InteractionConfiguration {
   }
 
   @Bean
-  public InteractionPolicy interactionPolicy(InteractionProperties properties) {
-    return new InteractionPolicy(
-        new java.util.HashSet<>(properties.getApprovalRequiredTools()),
-        new java.util.HashSet<>(properties.getApproverRoles()),
-        properties.isRepromptOnTargetDrift());
+  public InteractionPolicy interactionPolicy(
+      InteractionProperties properties, RunCoordinator runCoordinator) {
+    InteractionPolicy policy =
+        new InteractionPolicy(
+            new java.util.HashSet<>(properties.getApprovalRequiredTools()),
+            new java.util.HashSet<>(properties.getApproverRoles()),
+            properties.isRepromptOnTargetDrift(),
+            properties.getDefaultWaitTimeout(),
+            properties.getMaxWaitTimeout());
+    runCoordinator.usePolicy(policy);
+    return policy;
+  }
+
+  @Bean
+  public ToolInvocationEvidence toolInvocationEvidence(
+      ToolInvocationRepository toolInvocationRepository,
+      ToolInvocationAuditor toolInvocationAuditor) {
+    return new ToolInvocationEvidence(toolInvocationRepository, toolInvocationAuditor);
   }
 
   @Bean
@@ -92,6 +108,7 @@ public class InteractionConfiguration {
       AccessAuthorizer accessAuthorizer,
       InteractionPolicy interactionPolicy,
       InteractionResumeScheduler interactionResumeScheduler,
+      ActionReconciliationProbe actionReconciliationProbe,
       Clock clock) {
     return new DefaultInteractionServiceImpl(
         interactionStore,
@@ -100,7 +117,7 @@ public class InteractionConfiguration {
         accessAuthorizer,
         interactionPolicy,
         interactionResumeScheduler,
-        null,
+        actionReconciliationProbe,
         clock);
   }
 

@@ -183,14 +183,14 @@ export type InteractionStatus =
   | 'EXPIRED'
   | 'CANCELLED'
 
-/** 022：等待人工答复 / 审批的请求。 */
+/** 022：等待人工答复 / 审批的请求。字段对齐 web-interaction-api §3.1。 */
 export interface RunInteractionView {
   requestId: string
   runId: string
   sessionId: string
-  traceId: string | null
-  type: InteractionType
+  interactionType: InteractionType
   status: InteractionStatus
+  initiatorPrincipalId: string | null
   toolCallId: string | null
   toolName: string | null
   logicalTarget: string | null
@@ -198,20 +198,19 @@ export interface RunInteractionView {
   targetVersion: string | null
   paramsHash: string | null
   paramsSummary: string | null
-  /** QUESTION 时为 {prompt, options, allowNote, noteLabel} 的 JSON 字符串。 */
-  promptPayloadJson: string | null
+  question: InteractionQuestionPayload | null
   decidedByPrincipalId: string | null
-  decisionPayloadJson: string | null
   decisionNote: string | null
   decidedAt: string | null
   executionPhase: string | null
   executionOutcome: string | null
+  executionToolInvocationId: number | null
   invalidationReason: string | null
   expiresAt: string | null
   createdAt: string
 }
 
-/** QUESTION 的题目结构（promptPayloadJson 解析结果）。 */
+/** QUESTION 的题目结构。 */
 export interface InteractionQuestionPayload {
   prompt?: string
   options?: string[]
@@ -228,10 +227,13 @@ export interface InteractionRespondPayload {
 
 export interface InteractionRespondView {
   requestId: string
+  runId: string
   status: InteractionStatus
-  runStatus: string | null
   idempotentReplay: boolean
+  runStatus: string | null
   resumeScheduled: boolean
+  decidedByPrincipalId: string | null
+  decidedAt: string | null
 }
 
 /** GET /sessions/{id}/waiting：刷新后重建等待卡片的线索。 */

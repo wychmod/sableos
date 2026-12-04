@@ -44,8 +44,9 @@ class RunRestartIT {
     try {
       try (ConfigurableApplicationContext first = start(workspace)) {
         RunStore store = first.getBean(RunStore.class);
-        store.insert(record(RUNNING_ID, RunStatus.RUNNING, 2));
-        store.insert(record(WAITING_ID, RunStatus.WAITING_INPUT, 1));
+        store.insert(record(RUNNING_ID, RunStatus.RUNNING, 2, null, null));
+        store.insert(
+            record(WAITING_ID, RunStatus.WAITING_INPUT, 1, "req-waiting", waitingSnapshot()));
       }
       try (ConfigurableApplicationContext second = start(workspace)) {
         String port = second.getEnvironment().getProperty("local.server.port");
@@ -101,7 +102,12 @@ class RunRestartIT {
         .run();
   }
 
-  private static RunRecord record(String runId, RunStatus status, long lastSeq) {
+  private static RunRecord record(
+      String runId,
+      RunStatus status,
+      long lastSeq,
+      String waitingRequestId,
+      String suspendedStateJson) {
     return new RunRecord(
         runId,
         "web:user-a:mock-agent",
@@ -120,6 +126,19 @@ class RunRestartIT {
         ACCEPTED_AT,
         ACCEPTED_AT.plusSeconds(60),
         null,
-        ACCEPTED_AT);
+        ACCEPTED_AT,
+        waitingRequestId,
+        suspendedStateJson);
+  }
+
+  /** 合法挂起快照：重启对账只把缺失快照的 WAITING_INPUT 收成 RESUME_STATE_INVALID。 */
+  private static String waitingSnapshot() {
+    return """
+        {"schemaVersion":1,"iterationIndex":1,"maxIterations":8,"pendingUserMessageAppended":true,\
+        "pendingToolCalls":[],"currentToolCallIndex":0,"completedToolResults":[],\
+        "waitingRequestId":"req-waiting","expectedSessionHistoryVersion":0,\
+        "activeBudgetMs":60000,"activeElapsedMs":10000,"suspendedAtEpochMs":0,\
+        "toolGrant":{"directTools":[],"delegatableTools":[],"discoverableCatalog":[],"revokedTools":[]}}\
+        """;
   }
 }

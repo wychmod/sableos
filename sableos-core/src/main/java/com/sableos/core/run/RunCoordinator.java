@@ -1,5 +1,10 @@
 package com.sableos.core.run;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.interaction.InteractionPolicy;
+import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.provider.ProviderFailureException;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import java.time.Clock;
@@ -28,6 +33,8 @@ public final class RunCoordinator implements AutoCloseable {
   private static final int STRIPES = 64;
   private static final int ERROR_LIMIT = 512;
   private static final Logger LOG = LoggerFactory.getLogger(RunCoordinator.class);
+  private static final ObjectMapper SUSPENSION_MAPPER =
+      new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
   private final RunStore store;
   private final RunEventBus bus;
@@ -38,6 +45,7 @@ public final class RunCoordinator implements AutoCloseable {
   private final ReentrantLock[] stripes = new ReentrantLock[STRIPES];
   private final Thread watchdog;
   private volatile boolean open = true;
+  private volatile InteractionPolicy configuredPolicy = InteractionPolicy.defaults();
 
   public RunCoordinator(
       RunStore store,
@@ -78,6 +86,17 @@ public final class RunCoordinator implements AutoCloseable {
 
   public Clock clock() {
     return clock;
+  }
+
+  /**
+   * 安装进程级交互策略。Web 受理未显式带策略、以及重启后重新装入等待运行时都用它，避免回落成与配置无关的默认清单。
+   *
+   * @param policy 由 {@code sableos.interaction.*} 绑定的策略；null 时保持当前值
+   */
+  public void usePolicy(InteractionPolicy policy) {
+    if (policy != null) {
+      this.configuredPolicy = policy;
+    }
   }
 
   /** 受理一次运行并落库，此时还不发事件，方便流式端点先挂上订阅者。 */
@@ -127,9 +146,7 @@ public final class RunCoordinator implements AutoCloseable {
     run.context.interactiveEnabled(request.interactive());
     run.context.waitTimeout(request.waitTimeout());
     run.context.interactionPolicy(
-        request.interactionPolicy() == null
-            ? com.sableos.core.interaction.InteractionPolicy.defaults()
-            : request.interactionPolicy());
+        request.interactionPolicy() == null ? configuredPolicy : request.interactionPolicy());
     active.put(runId, run);
     return runId;
   }
@@ -179,9 +196,11 @@ public final class RunCoordinator implements AutoCloseable {
     ActiveRun run = active.get(runId);
     Instant now = clock.instant();
     if (run == null) {
-      return store.resumeFromWaiting(runId, requestId, now.plus(defaultTimeout), now);
+      return resumeDetached(runId, requestId, payload, now);
     }
     long seq;
+    long elapsed;
+    Instant nextDeadline;
     ReentrantLock stripe = stripe(runId);
     stripe.lock();
     try {
@@ -194,9 +213,12 @@ public final class RunCoordinator implements AutoCloseable {
       run.waiting = false;
       run.waitingRequestId = null;
       run.segmentStartedAt = now;
-      Instant nextDeadline = now.plus(remainingBudget(run));
+      elapsed = run.activeElapsedMs;
+      nextDeadline = now.plus(remainingBudget(run));
       run.deadline = nextDeadline;
       run.context.deadlineAt(nextDeadline);
+      run.context.activeElapsedMs(elapsed);
+      run.context.segmentStartedAtEpochMs(now.toEpochMilli());
       seq = run.seq.incrementAndGet();
     } finally {
       stripe.unlock();
@@ -204,10 +226,54 @@ public final class RunCoordinator implements AutoCloseable {
     boolean updated = store.resumeFromWaiting(runId, requestId, run.deadline, now);
     if (updated) {
       store.noteProgress(runId, seq, run.context.hasEmittedText());
-      bus.publish(event(run, seq, RunEventType.RUN_RESUMED, payload));
+      long remaining = Math.max(1L, nextDeadline.toEpochMilli() - now.toEpochMilli());
+      bus.publish(
+          event(
+              run,
+              seq,
+              RunEventType.RUN_RESUMED,
+              resumePayload(payload, elapsed, remaining, nextDeadline)));
       LOG.info("运行恢复：runId={} requestId={}", safe(runId), safe(requestId));
     }
     return updated;
+  }
+
+  /** 重启后内存里没有活动运行：按挂起快照的剩余预算恢复，而不是重新给满默认 60 秒。 */
+  private boolean resumeDetached(
+      String runId, String requestId, Map<String, Object> payload, Instant now) {
+    RunRecord existing = store.findById(runId).orElse(null);
+    if (existing == null) {
+      return false;
+    }
+    BudgetSnapshot budget = readBudget(existing.suspendedStateJson());
+    long remaining = Math.max(1L, budget.budgetMs() - budget.elapsedMs());
+    Instant deadline = now.plusMillis(remaining);
+    if (!store.resumeFromWaiting(runId, requestId, deadline, now)) {
+      return false;
+    }
+    RunRecord refreshed = store.findById(runId).orElse(existing);
+    ActiveRun restored = new ActiveRun(refreshed, this);
+    restored.activeBudgetMs = budget.budgetMs();
+    restored.activeElapsedMs = budget.elapsedMs();
+    restored.segmentStartedAt = now;
+    restored.deadline = deadline;
+    restored.context.deadlineAt(deadline);
+    restored.context.activeBudgetMs(budget.budgetMs());
+    restored.context.activeElapsedMs(budget.elapsedMs());
+    restored.context.segmentStartedAtEpochMs(now.toEpochMilli());
+    restored.context.interactiveEnabled(true);
+    restored.context.interactionPolicy(configuredPolicy);
+    active.put(runId, restored);
+    long seq = restored.seq.incrementAndGet();
+    store.noteProgress(runId, seq, restored.context.hasEmittedText());
+    bus.publish(
+        event(
+            restored,
+            seq,
+            RunEventType.RUN_RESUMED,
+            resumePayload(payload, budget.elapsedMs(), remaining, deadline)));
+    LOG.info("运行恢复：runId={} requestId={}", safe(runId), safe(requestId));
+    return true;
   }
 
   /** 022：暴露累计活跃执行时长（不含等待期）。 */
@@ -254,6 +320,7 @@ public final class RunCoordinator implements AutoCloseable {
       run.context.activeElapsedMs(run.activeElapsedMs);
     }
     run.segmentStartedAt = null;
+    run.context.segmentStartedAtEpochMs(0L);
     run.deadline = Instant.MAX;
   }
 
@@ -299,14 +366,22 @@ public final class RunCoordinator implements AutoCloseable {
         record.runId(),
         id -> {
           ActiveRun run = new ActiveRun(record, this);
-          if (record.waitingRequestId() != null) {
+          BudgetSnapshot budget = readBudget(record.suspendedStateJson());
+          if (record.suspendedStateJson() != null && !record.suspendedStateJson().isBlank()) {
+            run.activeBudgetMs = budget.budgetMs();
+            run.activeElapsedMs = budget.elapsedMs();
+            run.context.activeBudgetMs(budget.budgetMs());
+            run.context.activeElapsedMs(budget.elapsedMs());
+          }
+          if (record.waitingRequestId() != null || record.status() == RunStatus.WAITING_INPUT) {
             run.waiting = true;
             run.waitingRequestId = record.waitingRequestId();
             run.segmentStartedAt = null;
+            run.context.segmentStartedAtEpochMs(0L);
             run.deadline = Instant.MAX;
+            run.context.deadlineAt(Instant.MAX);
             run.context.interactiveEnabled(true);
-            run.context.interactionPolicy(
-                com.sableos.core.interaction.InteractionPolicy.defaults());
+            run.context.interactionPolicy(configuredPolicy);
           }
           return run;
         });
@@ -600,6 +675,48 @@ public final class RunCoordinator implements AutoCloseable {
     return value == null ? null : value.replaceAll("[\r\n]", "_");
   }
 
+  private BudgetSnapshot readBudget(String suspendedStateJson) {
+    long fallback = defaultTimeout.toMillis();
+    if (suspendedStateJson == null || suspendedStateJson.isBlank()) {
+      return new BudgetSnapshot(fallback, 0L);
+    }
+    try {
+      SuspendedRunState state =
+          SUSPENSION_MAPPER.readValue(suspendedStateJson, SuspendedRunState.class);
+      long budget = state.activeBudgetMs() > 0L ? state.activeBudgetMs() : fallback;
+      long elapsed = Math.max(0L, Math.min(state.activeElapsedMs(), budget));
+      return new BudgetSnapshot(budget, elapsed);
+    } catch (JsonProcessingException ignored) {
+      return new BudgetSnapshot(fallback, 0L);
+    }
+  }
+
+  private static Map<String, Object> resumePayload(
+      Map<String, Object> payload, long elapsedMs, long remainingMs, Instant deadline) {
+    Map<String, Object> enriched = new LinkedHashMap<>();
+    if (payload != null) {
+      enriched.putAll(payload);
+    }
+    enriched.put("activeElapsedMs", elapsedMs);
+    enriched.put("remainingActiveBudgetMs", remainingMs);
+    enriched.put("segmentDeadlineAt", deadline.toString());
+    return enriched;
+  }
+
+  private record BudgetSnapshot(long budgetMs, long elapsedMs) {}
+
+  private static long budgetSpan(RunRecord record, RunCoordinator coordinator) {
+    if (record.deadlineAt() == null || record.acceptedAt() == null) {
+      return coordinator.defaultTimeout.toMillis();
+    }
+    try {
+      long span = record.deadlineAt().toEpochMilli() - record.acceptedAt().toEpochMilli();
+      return Math.max(1L, span);
+    } catch (ArithmeticException | java.time.DateTimeException ex) {
+      return coordinator.defaultTimeout.toMillis();
+    }
+  }
+
   /** 受理参数。时限为空时用协调器默认值，并在受理时固化。 */
   public record Request(
       String sessionId,
@@ -658,7 +775,7 @@ public final class RunCoordinator implements AutoCloseable {
     private final String entryPoint;
     private final String traceId;
     private volatile Instant deadline;
-    private final long activeBudgetMs;
+    private long activeBudgetMs;
     private volatile long activeElapsedMs;
     private volatile Instant segmentStartedAt;
     private volatile boolean waiting;
@@ -680,8 +797,7 @@ public final class RunCoordinator implements AutoCloseable {
       this.entryPoint = record.entryPoint();
       this.traceId = record.traceId();
       this.deadline = record.deadlineAt();
-      this.activeBudgetMs =
-          Math.max(1L, record.deadlineAt().toEpochMilli() - record.acceptedAt().toEpochMilli());
+      this.activeBudgetMs = budgetSpan(record, coordinator);
       this.segmentStartedAt = record.acceptedAt();
       this.seq.set(record.lastSeq());
       this.context =
@@ -695,6 +811,10 @@ public final class RunCoordinator implements AutoCloseable {
               token,
               (type, payload) ->
                   coordinator.emit(this, type, payload, type == RunEventType.TEXT_DELTA));
+      this.context.activeBudgetMs(activeBudgetMs);
+      if (record.acceptedAt() != null) {
+        this.context.segmentStartedAtEpochMs(record.acceptedAt().toEpochMilli());
+      }
     }
   }
 }

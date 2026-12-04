@@ -241,6 +241,12 @@ public final class AgentService {
     if (context.interactionPolicy() == null) {
       context.interactionPolicy(InteractionPolicy.defaults());
     }
+    if (state != null) {
+      context.activeElapsedMs(Math.max(context.activeElapsedMs(), state.activeElapsedMs()));
+      if (context.activeBudgetMs() <= 0L && state.activeBudgetMs() > 0L) {
+        context.activeBudgetMs(state.activeBudgetMs());
+      }
+    }
     Profile profile = profileRegistry.get(session.profileName());
     if (profile == null) {
       throw new IllegalArgumentException("未注册的 Agent：" + session.profileName());
@@ -266,6 +272,9 @@ public final class AgentService {
       } finally {
         ProfileContext.clear();
       }
+    } catch (RunCancelledException | RunTimedOutException stopped) {
+      runCoordinator.convergeFromToken(runId);
+      return "";
     } catch (RuntimeException error) {
       runCoordinator.fail(runId, error);
       throw error;
@@ -348,8 +357,23 @@ public final class AgentService {
     interactionStore.insert(interaction);
     Map<String, Object> payload = waitingPayload(interaction, signal, context);
     if (!runCoordinator.markWaiting(runId, requestId, serialize(persisted), payload)) {
+      closeDanglingInteraction(interaction);
       throw new IllegalStateException("运行已无法进入等待状态");
     }
+  }
+
+  /** markWaiting 输掉条件更新时，把已经插入的 PENDING 行收成 CANCELLED，避免对已终态运行继续审批。 */
+  private void closeDanglingInteraction(RunInteraction interaction) {
+    interactionStore.casTransitionFromPending(
+        interaction.requestId(),
+        interaction.version(),
+        InteractionStatus.CANCELLED,
+        null,
+        null,
+        null,
+        ExecutionPhase.NONE,
+        "RUN_NOT_WAITING",
+        clock.instant());
   }
 
   private String serialize(SuspendedRunState state) {
@@ -360,7 +384,7 @@ public final class AgentService {
     }
   }
 
-  private static Map<String, Object> waitingPayload(
+  private Map<String, Object> waitingPayload(
       RunInteraction interaction, RunSuspendException signal, RunContext context) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("requestId", interaction.requestId());
@@ -377,9 +401,12 @@ public final class AgentService {
     payload.put("paramsHash", interaction.paramsHash());
     payload.put("paramsSummary", interaction.paramsSummary());
     payload.put("expiresAt", interaction.expiresAt().toString());
-    long active = context == null ? 0L : context.activeElapsedMs();
+    long now = clock.millis();
+    long active = context == null ? 0L : context.currentActiveElapsedMs(now);
+    long budget =
+        context == null || context.activeBudgetMs() <= 0L ? 60_000L : context.activeBudgetMs();
     payload.put("activeElapsedMs", active);
-    payload.put("remainingActiveBudgetMs", Math.max(0L, 60_000L - active));
+    payload.put("remainingActiveBudgetMs", Math.max(0L, budget - active));
     return payload;
   }
 

@@ -30,28 +30,21 @@ const note = ref('')
 const now = ref(Date.now())
 let ticker: number | undefined
 
-const isQuestion = computed(() => props.interaction?.type === 'QUESTION')
+const isQuestion = computed(() => props.interaction?.interactionType === 'QUESTION')
 const conflict = computed(
   () => props.error?.httpStatus === 409 || props.error?.httpStatus === 404,
 )
 
 const questionPayload = computed<InteractionQuestionPayload | null>(() => {
-  const raw = props.interaction?.promptPayloadJson
-  if (!raw) return null
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null) return null
-    const record = parsed as Record<string, unknown>
-    return {
-      prompt: typeof record.prompt === 'string' ? record.prompt : undefined,
-      options: Array.isArray(record.options)
-        ? record.options.filter((item): item is string => typeof item === 'string')
-        : [],
-      allowNote: record.allowNote !== false,
-      noteLabel: typeof record.noteLabel === 'string' ? record.noteLabel : undefined,
-    }
-  } catch {
-    return null
+  const question = props.interaction?.question
+  if (!question) return null
+  return {
+    prompt: typeof question.prompt === 'string' ? question.prompt : undefined,
+    options: Array.isArray(question.options)
+      ? question.options.filter((item): item is string => typeof item === 'string')
+      : [],
+    allowNote: question.allowNote !== false,
+    noteLabel: typeof question.noteLabel === 'string' ? question.noteLabel : undefined,
   }
 })
 

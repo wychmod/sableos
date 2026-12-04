@@ -407,6 +407,7 @@ export const en: Record<string, string> = {
   '关闭等待卡片': 'Close waiting card',
   '当前模式不支持交互运行，已回退为普通运行':
     'This mode does not support interactive runs; falling back to a normal run',
+  '启用交互问答与审批': 'Enable interactive questions and approvals',
   '交互决定已提交': 'Interaction decision submitted',
   '该等待请求已结束': 'This waiting request has ended',
   '会话正在等待交互响应，请先处理等待卡片。':

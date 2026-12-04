@@ -3,10 +3,17 @@ package com.sableos.core.interaction;
 import com.sableos.core.provider.ToolCallRequest;
 import com.sableos.core.tool.ToolGrant;
 import com.sableos.core.tool.ToolResult;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
 import java.util.Set;
 
 /** 挂起时持久化的最小可恢复循环状态。 */
+@SuppressFBWarnings(
+    value = "EI_EXPOSE_REP",
+    justification =
+        "确认误报：pendingToolCalls 与 completedToolResults 在紧凑构造器里经 List.copyOf 变成不可变副本，"
+            + "访问器不会把调用方的可变列表泄漏出去。元素类型不是 String 时 SpotBugs 认不出这次包装。"
+            + "撤销条件：改为返回原始可变集合，或改回抽 helper 再包一层。")
 public record SuspendedRunState(
     int schemaVersion,
     int iterationIndex,

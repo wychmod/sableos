@@ -23,7 +23,7 @@ function stringList(value: unknown): string[] {
 }
 
 /**
- * RUN_WAITING 事件只带展示所需字段，没有 promptPayloadJson / status / createdAt。
+ * RUN_WAITING 事件只带展示所需字段，没有 status / createdAt。
  * 字段够用时直接拼出卡片，省一次往返；缺 requestId 或类型时返回 null，交给接口兜底。
  */
 function interactionFromEvent(event: RunEvent): RunInteractionView | null {
@@ -33,27 +33,25 @@ function interactionFromEvent(event: RunEvent): RunInteractionView | null {
   if (!requestId || (type !== 'QUESTION' && type !== 'APPROVAL')) {
     return null
   }
-  let promptPayloadJson: string | null = null
+  let question: InteractionQuestionPayload | null = null
   if (type === 'QUESTION') {
     const prompt = stringOrNull(payload.prompt)
-    // 题目缺失时视为字段不足，交给调用方回查接口取完整 promptPayloadJson。
     if (!prompt) {
       return null
     }
-    const question: InteractionQuestionPayload = {
+    question = {
       prompt,
       options: stringList(payload.options),
       allowNote: payload.allowNote !== false,
     }
-    promptPayloadJson = JSON.stringify(question)
   }
   return {
     requestId,
     runId: event.runId,
     sessionId: event.sessionId,
-    traceId: event.traceId,
-    type: type as InteractionType,
+    interactionType: type as InteractionType,
     status: 'PENDING',
+    initiatorPrincipalId: null,
     toolCallId: stringOrNull(payload.toolCallId),
     toolName: stringOrNull(payload.toolName),
     logicalTarget: stringOrNull(payload.logicalTarget),
@@ -61,13 +59,13 @@ function interactionFromEvent(event: RunEvent): RunInteractionView | null {
     targetVersion: stringOrNull(payload.targetVersion),
     paramsHash: stringOrNull(payload.paramsHash),
     paramsSummary: stringOrNull(payload.paramsSummary),
-    promptPayloadJson,
+    question,
     decidedByPrincipalId: null,
-    decisionPayloadJson: null,
     decisionNote: null,
     decidedAt: null,
     executionPhase: null,
     executionOutcome: null,
+    executionToolInvocationId: null,
     invalidationReason: null,
     expiresAt: stringOrNull(payload.expiresAt),
     createdAt: new Date().toISOString(),

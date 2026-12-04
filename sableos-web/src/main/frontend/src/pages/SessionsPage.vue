@@ -54,6 +54,7 @@ const createError = shallowRef<ApiError | null>(null)
 const createNotice = ref('')
 
 const messageDraft = ref('')
+const interactiveEnabled = ref(false)
 const sending = ref(false)
 const sendError = shallowRef<ApiError | null>(null)
 const liveText = ref('')
@@ -299,13 +300,14 @@ async function sendMessage(): Promise<void> {
   }
 }
 
-/** 以交互模式发起；本地模式返回 403 时自动回退一次非交互运行。 */
+/** 按勾选开关发起。显式交互在本地模式返回 403 时回退一次非交互运行。 */
 async function streamInteractiveRun(sessionId: string, content: string): Promise<void> {
+  const interactive = interactiveEnabled.value
   try {
-    await streamSessionRun(sessionId, content, applyLiveEvent, undefined, { interactive: true })
+    await streamSessionRun(sessionId, content, applyLiveEvent, undefined, { interactive })
   } catch (error) {
     const apiError = normalizeError(error)
-    if (apiError.httpStatus !== 403) {
+    if (!interactive || apiError.httpStatus !== 403) {
       throw apiError
     }
     pushToast(t('当前模式不支持交互运行，已回退为普通运行'), 'info')
@@ -910,6 +912,10 @@ onMounted(async () => {
               </button>
             </div>
             <div class="composer-footer">
+              <label class="opt-in">
+                <input v-model="interactiveEnabled" type="checkbox" :disabled="sending" />
+                <span>{{ t('启用交互问答与审批') }}</span>
+              </label>
               <span id="message-limit-help" class="field-help">{{ t('Ctrl / ⌘ + Enter 发送') }}</span>
               <button type="button" class="btn btn--primary" :disabled="!canSend" @click="sendMessage">
                 <AppIcon name="send" size="14" />

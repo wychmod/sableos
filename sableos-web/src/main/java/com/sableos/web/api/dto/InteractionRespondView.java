@@ -1,9 +1,12 @@
 package com.sableos.web.api.dto;
 
-/** 提交决定后的结果。 */
+/** 提交决定后的结果，字段对齐 web-interaction-api §3.2。 */
 public record InteractionRespondView(
     String requestId,
+    String runId,
     String status,
-    String runStatus,
     boolean idempotentReplay,
-    boolean resumeScheduled) {}
+    String runStatus,
+    boolean resumeScheduled,
+    String decidedByPrincipalId,
+    String decidedAt) {}

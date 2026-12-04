@@ -2,6 +2,7 @@ package com.sableos.web.api;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.interaction.InteractionPolicy;
 import com.sableos.core.interaction.InteractionService;
 import com.sableos.core.interaction.SessionBusyException;
 import com.sableos.core.profile.ProfileRegistry;
@@ -66,6 +67,7 @@ public class RunApiController {
   private final AsyncTaskExecutor executor;
   private final ObjectMapper objectMapper;
   private final boolean enforced;
+  private final InteractionPolicy interactionPolicy;
 
   public RunApiController(
       SessionManager sessionManager,
@@ -78,7 +80,8 @@ public class RunApiController {
       InteractionService interactionService,
       @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
       ObjectMapper objectMapper,
-      SecurityProperties securityProperties) {
+      SecurityProperties securityProperties,
+      InteractionPolicy interactionPolicy) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentService = agentService;
@@ -90,6 +93,8 @@ public class RunApiController {
     this.executor = executor;
     this.objectMapper = objectMapper;
     this.enforced = securityProperties.enforced();
+    this.interactionPolicy =
+        interactionPolicy == null ? InteractionPolicy.defaults() : interactionPolicy;
   }
 
   @PostMapping(
@@ -222,11 +227,9 @@ public class RunApiController {
       RunCoordinator.WaitingRun run = waiting.get();
       throw new SessionBusyException(session.id(), run.runId(), run.requestId());
     }
-    Duration waitTimeout = null;
-    if (request != null && request.waitTimeoutSeconds() != null) {
-      long seconds = Math.max(1L, Math.min(86_400L, request.waitTimeoutSeconds()));
-      waitTimeout = Duration.ofSeconds(seconds);
-    }
+    Duration waitTimeout =
+        InteractionWaitTimeouts.resolve(
+            interactive, request == null ? null : request.waitTimeoutSeconds(), interactionPolicy);
     String owner = principal.isAuthenticated() ? principal.id() : null;
     String runId =
         coordinator.accept(
@@ -241,7 +244,7 @@ public class RunApiController {
                 null,
                 interactive,
                 waitTimeout,
-                null));
+                interactionPolicy));
     prepareHeaders(response, runId);
     SseEmitter emitter = new SseEmitter(0L);
     SsePump pump = new SsePump(emitter, bus.queueCapacity(), objectMapper);

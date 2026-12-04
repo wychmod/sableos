@@ -44,26 +44,36 @@ public class InteractionApiController {
   @PostMapping("/api/v1/interactions/{requestId}/respond")
   public ApiResponse<InteractionRespondView> respond(
       @PathVariable String requestId, @RequestBody InteractionRespondRequest request) {
-    InteractionDecisionType type =
-        request == null || request.decision() == null
-            ? null
-            : InteractionDecisionType.valueOf(
-                request.decision().trim().toUpperCase(java.util.Locale.ROOT));
+    if (request == null || request.decision() == null || request.decision().isBlank()) {
+      throw new IllegalArgumentException("decision 不能为空");
+    }
+    InteractionDecisionType type;
+    try {
+      type =
+          InteractionDecisionType.valueOf(
+              request.decision().trim().toUpperCase(java.util.Locale.ROOT));
+    } catch (IllegalArgumentException ex) {
+      throw new IllegalArgumentException("decision 必须是 ANSWER、APPROVE 或 DENY");
+    }
     InteractionDecision decision =
         new InteractionDecision(
-            type,
-            request == null ? null : request.selectedOption(),
-            request == null ? null : request.answerText(),
-            request == null ? null : request.note());
+            type, request.selectedOption(), request.answerText(), request.note());
     InteractionRespondResult result =
         interactionService.respond(requestId, decision, PrincipalContext.current());
     RunInteraction interaction = result.interaction();
     return ApiResponse.ok(
         new InteractionRespondView(
             interaction.requestId(),
+            interaction.runId(),
             interaction.status().name(),
-            result.runStatus() == null ? null : result.runStatus().name(),
             result.idempotentReplay(),
-            result.resumeScheduled()));
+            result.runStatus() == null ? null : result.runStatus().name(),
+            result.resumeScheduled(),
+            interaction.decidedByPrincipalId(),
+            text(interaction.decidedAt())));
+  }
+
+  private static String text(java.time.Instant instant) {
+    return instant == null ? null : instant.toString();
   }
 }

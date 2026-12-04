@@ -74,6 +74,7 @@ public final class ToolExecutor {
   private final InteractionSandboxChecker sandboxChecker;
   private final InteractionStore interactionStore;
   private final Clock clock;
+  private final ToolInvocationIdLookup invocationIdLookup;
 
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
@@ -97,7 +98,7 @@ public final class ToolExecutor {
       ToolInvocationAuditor auditor,
       SensitiveDataSanitizer sanitizer,
       ToolAuthorizationService authorizationService) {
-    this(toolCatalog, auditor, sanitizer, authorizationService, null, null, null, null, null);
+    this(toolCatalog, auditor, sanitizer, authorizationService, null, null, null, null, null, null);
   }
 
   /**
@@ -119,6 +120,35 @@ public final class ToolExecutor {
       InteractionSandboxChecker sandboxChecker,
       InteractionStore interactionStore,
       Clock clock) {
+    this(
+        toolCatalog,
+        auditor,
+        sanitizer,
+        authorizationService,
+        interactionPolicy,
+        targetVersionResolver,
+        sandboxChecker,
+        interactionStore,
+        clock,
+        null);
+  }
+
+  /**
+   * 022 生产装配：在批准执行后把 {@code tool_invocations.id} 回写到交互行。
+   *
+   * @param invocationIdLookup 按 runId / toolCallId 回查审计主键；null 时不回写
+   */
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService,
+      InteractionPolicy interactionPolicy,
+      TargetVersionResolver targetVersionResolver,
+      InteractionSandboxChecker sandboxChecker,
+      InteractionStore interactionStore,
+      Clock clock,
+      ToolInvocationIdLookup invocationIdLookup) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
@@ -130,6 +160,7 @@ public final class ToolExecutor {
     this.sandboxChecker = sandboxChecker;
     this.interactionStore = interactionStore;
     this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.invocationIdLookup = invocationIdLookup;
   }
 
   /**
@@ -242,9 +273,10 @@ public final class ToolExecutor {
     InteractionPolicy policy = policy(context);
     if (policy.requiresApproval(call.name())) {
       ResolvedTarget target = resolve(call).orElse(null);
-      if (target != null) {
-        throw new RunSuspendException(InteractionType.APPROVAL, call, null, target, toJson(target));
+      if (target == null) {
+        return auditedFailure(sessionId, call, "审批目标无法解析，拒绝执行", false);
       }
+      throw new RunSuspendException(InteractionType.APPROVAL, call, null, target, toJson(target));
     }
     return execute(sessionId, call);
   }
@@ -322,7 +354,10 @@ public final class ToolExecutor {
     if (interactionStore != null) {
       if (result.success()) {
         interactionStore.markExecutionConfirmed(
-            interaction.requestId(), null, ExecutionPhase.COMPLETED, clock.instant());
+            interaction.requestId(),
+            lookupInvocationId(call),
+            ExecutionPhase.COMPLETED,
+            clock.instant());
       } else {
         interactionStore.markExecutionClosed(
             interaction.requestId(),
@@ -364,6 +399,15 @@ public final class ToolExecutor {
   private InteractionPolicy policy(RunContext context) {
     InteractionPolicy fromRun = context == null ? null : context.interactionPolicy();
     return fromRun == null ? interactionPolicy : fromRun;
+  }
+
+  private Long lookupInvocationId(ToolCallRequest call) {
+    if (invocationIdLookup == null) {
+      return null;
+    }
+    RunContext context = RunContext.current();
+    String runId = context == null ? null : context.runId();
+    return invocationIdLookup.findLatestId(runId, toolCallId(call));
   }
 
   private Optional<ResolvedTarget> resolve(ToolCallRequest call) {
