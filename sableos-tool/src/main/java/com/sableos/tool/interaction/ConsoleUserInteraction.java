@@ -72,4 +72,26 @@ public class ConsoleUserInteraction implements UserInteraction {
       throw new UncheckedIOException("读取用户回答失败", e);
     }
   }
+
+  @Override
+  public String askStructured(com.sableos.core.interaction.InteractionQuestionPayload payload) {
+    if (payload == null || payload.options().isEmpty()) {
+      return ask(payload == null ? "" : payload.prompt());
+    }
+    StringBuilder text = new StringBuilder(payload.prompt());
+    for (int i = 0; i < payload.options().size(); i++) {
+      text.append('\n').append(i + 1).append(") ").append(payload.options().get(i));
+    }
+    text.append("\n请输入编号或直接回答");
+    String answer = ask(text.toString());
+    try {
+      int index = Integer.parseInt(answer.trim());
+      if (index >= 1 && index <= payload.options().size()) {
+        return payload.options().get(index - 1);
+      }
+    } catch (NumberFormatException ignored) {
+      // 非编号输入按自由文本处理
+    }
+    return answer;
+  }
 }

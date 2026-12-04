@@ -12,6 +12,40 @@ public interface RunRepository extends JpaRepository<RunEntity, String> {
 
   List<RunEntity> findByStatusIn(List<String> statuses);
 
+  List<RunEntity> findByStatus(String status);
+
+  List<RunEntity> findBySessionIdAndStatus(String sessionId, String status);
+
+  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  @Transactional(rollbackFor = Exception.class)
+  @Query(
+      """
+      update RunEntity r
+      set r.status = 'WAITING_INPUT',
+          r.waitingRequestId = :requestId,
+          r.suspendedStateJson = :suspendedStateJson,
+          r.lastSeq = :seq,
+          r.updatedAt = :now
+      where r.runId = :runId and r.status = 'RUNNING'
+      """)
+  int markWaiting(String runId, String requestId, String suspendedStateJson, long seq, Instant now);
+
+  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  @Transactional(rollbackFor = Exception.class)
+  @Query(
+      """
+      update RunEntity r
+      set r.status = 'RUNNING',
+          r.waitingRequestId = null,
+          r.suspendedStateJson = null,
+          r.deadlineAt = :deadlineAt,
+          r.updatedAt = :now
+      where r.runId = :runId
+        and r.status = 'WAITING_INPUT'
+        and r.waitingRequestId = :requestId
+      """)
+  int resumeFromWaiting(String runId, String requestId, Instant deadlineAt, Instant now);
+
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Transactional(rollbackFor = Exception.class)
   @Query(

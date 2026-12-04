@@ -6,6 +6,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyButton from '../components/CopyButton.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
+import InteractionDrawer from '../components/InteractionDrawer.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
@@ -23,8 +24,9 @@ import {
 } from '../api/endpoints'
 import { loadProfiles, profiles, profilesError, profilesLoading } from '../composables/useProfiles'
 import { refreshTick } from '../composables/useRefreshSignal'
+import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
-import type { SessionMessage, SessionSummary, SessionView } from '../types/api'
+import type { RunEvent, SessionMessage, SessionSummary, SessionView } from '../types/api'
 import { t } from '../i18n'
 import { formatDateTime } from '../utils/format'
 
@@ -52,6 +54,7 @@ const createError = shallowRef<ApiError | null>(null)
 const createNotice = ref('')
 
 const messageDraft = ref('')
+const interactiveEnabled = ref(false)
 const sending = ref(false)
 const sendError = shallowRef<ApiError | null>(null)
 const liveText = ref('')
@@ -60,6 +63,20 @@ const liveStatus = ref('')
 const livePartial = ref(false)
 const liveRunId = ref('')
 const cancelling = ref(false)
+
+const {
+  activeInteraction,
+  drawerOpen,
+  submitting: interactionSubmitting,
+  error: interactionError,
+  restore: restoreWaitingInteraction,
+  handleWaitingEvent,
+  submit: submitInteraction,
+  refresh: refreshInteraction,
+  close: closeInteraction,
+  reopen: reopenInteraction,
+  clear: clearInteraction,
+} = useRunInteractions()
 
 const archiveOpen = ref(false)
 const archiving = ref(false)
@@ -71,6 +88,9 @@ const messageField = ref<HTMLTextAreaElement | null>(null)
 const timeline = ref<HTMLElement | null>(null)
 const knownSessionIds = new Set<string>()
 
+const waitingForInteraction = computed(
+  () => activeInteraction.value !== null || liveStatus.value === 'WAITING_INPUT',
+)
 const messages = computed(() => currentSession.value?.messages ?? [])
 const charCount = computed(() => messageDraft.value.length)
 const overLimit = computed(() => charCount.value > MAX_MESSAGE_CHARS)
@@ -78,6 +98,7 @@ const canSend = computed(
   () =>
     Boolean(currentSession.value) &&
     !sending.value &&
+    !waitingForInteraction.value &&
     messageDraft.value.trim().length > 0 &&
     !overLimit.value,
 )
@@ -136,6 +157,15 @@ async function scrollTimelineToBottom(): Promise<void> {
   }
 }
 
+/** 刷新 / 重新选中会话后，用 /waiting 对账并恢复等待卡片。 */
+async function restoreWaitingForSession(sessionId: string): Promise<void> {
+  const pending = await restoreWaitingInteraction(sessionId)
+  if (pending) {
+    liveRunId.value = pending.runId
+    liveStatus.value = 'WAITING_INPUT'
+  }
+}
+
 async function openById(rawId: string = sessionInput.value): Promise<void> {
   const id = rawId.trim()
   if (!id) {
@@ -159,6 +189,7 @@ async function openById(rawId: string = sessionInput.value): Promise<void> {
     rememberSession(session.id)
     void router.replace({ name: 'sessions', query: { id: session.id } })
     await scrollTimelineToBottom()
+    await restoreWaitingForSession(session.id)
   } catch (error) {
     const apiError = normalizeError(error)
     currentSession.value = null
@@ -204,6 +235,7 @@ async function createSessionAndOpen(): Promise<void> {
       recentIds.value.includes(session.id) ||
       session.messages.length > 0
 
+    resetLiveProgress()
     currentSession.value = session
     sessionError.value = null
     sessionInput.value = session.id
@@ -216,6 +248,7 @@ async function createSessionAndOpen(): Promise<void> {
     void router.replace({ name: 'sessions', query: { id: session.id } })
     pushToast(reused ? t('已复用既有会话') : t('会话已创建'), 'success')
     await scrollTimelineToBottom()
+    await restoreWaitingForSession(session.id)
     await loadServerSessions(true)
     await nextTick()
     messageField.value?.focus()
@@ -238,11 +271,14 @@ async function sendMessage(): Promise<void> {
 
   try {
     if (bearerToken()) {
-      await streamSessionRun(sessionId, content, (event) => applyLiveEvent(event))
+      await streamInteractiveRun(sessionId, content)
       if (liveStatus.value && liveStatus.value !== 'COMPLETED' && liveRunId.value) {
         const status = await getRunStatus(liveRunId.value)
         liveStatus.value = status.status
         livePartial.value = status.partialOutputIncomplete
+        if (status.waitingRequestId) {
+          await restoreWaitingForSession(sessionId)
+        }
       }
     } else {
       await sendSessionMessage(sessionId, content)
@@ -264,7 +300,23 @@ async function sendMessage(): Promise<void> {
   }
 }
 
-function applyLiveEvent(event: { type: string; runId: string; payload: Record<string, unknown> }): void {
+/** 按勾选开关发起。显式交互在本地模式返回 403 时回退一次非交互运行。 */
+async function streamInteractiveRun(sessionId: string, content: string): Promise<void> {
+  const interactive = interactiveEnabled.value
+  try {
+    await streamSessionRun(sessionId, content, applyLiveEvent, undefined, { interactive })
+  } catch (error) {
+    const apiError = normalizeError(error)
+    if (!interactive || apiError.httpStatus !== 403) {
+      throw apiError
+    }
+    pushToast(t('当前模式不支持交互运行，已回退为普通运行'), 'info')
+    resetLiveProgress()
+    await streamSessionRun(sessionId, content, applyLiveEvent, undefined, { interactive: false })
+  }
+}
+
+function applyLiveEvent(event: RunEvent): void {
   if (event.type !== 'RUN_TERMINAL' && !knownLiveType(event.type)) {
     return
   }
@@ -299,16 +351,32 @@ function applyLiveEvent(event: { type: string; runId: string; payload: Record<st
         : tool,
     )
   }
+  if (event.type === 'RUN_WAITING') {
+    liveStatus.value = 'WAITING_INPUT'
+    void handleWaitingEvent(event)
+  }
+  if (event.type === 'RUN_RESUMED') {
+    liveStatus.value = 'RUNNING'
+    clearInteraction()
+  }
   if (event.type === 'RUN_TERMINAL') {
     liveStatus.value = String(event.payload.status ?? '')
     livePartial.value = event.payload.partialOutputIncomplete === true
+    clearInteraction()
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
   }
 }
 
 function knownLiveType(type: string): boolean {
-  return type === 'RUN_ACCEPTED' || type === 'TEXT_DELTA' || type === 'TOOL_STARTED' || type === 'TOOL_FINISHED'
+  return (
+    type === 'RUN_ACCEPTED' ||
+    type === 'TEXT_DELTA' ||
+    type === 'TOOL_STARTED' ||
+    type === 'TOOL_FINISHED' ||
+    type === 'RUN_WAITING' ||
+    type === 'RUN_RESUMED'
+  )
 }
 
 async function cancelLiveRun(): Promise<void> {
@@ -316,6 +384,7 @@ async function cancelLiveRun(): Promise<void> {
   cancelling.value = true
   try {
     await cancelRun(liveRunId.value)
+    clearInteraction()
   } catch (error) {
     reportError(normalizeError(error), { toast: true })
   } finally {
@@ -350,6 +419,7 @@ function resetLiveProgress(): void {
   liveStatus.value = ''
   livePartial.value = false
   liveRunId.value = ''
+  clearInteraction()
 }
 
 function clearSessionView(): void {
@@ -813,7 +883,23 @@ onMounted(async () => {
             </p>
             <div v-if="sending" class="composer-progress" aria-live="polite">
               <div class="loading-rule" />
-              <span>{{ t('Agent 处理中，最长等待约 60 秒。') }}</span>
+              <span>
+                {{
+                  waitingForInteraction
+                    ? t('会话正在等待交互响应，请先处理等待卡片。')
+                    : t('Agent 处理中，最长等待约 60 秒。')
+                }}
+              </span>
+            </div>
+            <div
+              v-if="activeInteraction && !drawerOpen"
+              class="inline-alert inline-alert--warning"
+            >
+              <AppIcon name="clock" size="15" />
+              <span>{{ t('会话正在等待交互响应，请先处理等待卡片。') }}</span>
+              <button type="button" class="inline-alert__action" @click="reopenInteraction">
+                {{ t('打开等待卡片') }}
+              </button>
             </div>
             <div v-if="sendError" class="inline-alert inline-alert--danger">
               <AppIcon name="alert" size="15" />
@@ -826,10 +912,20 @@ onMounted(async () => {
               </button>
             </div>
             <div class="composer-footer">
+              <label class="opt-in">
+                <input v-model="interactiveEnabled" type="checkbox" :disabled="sending" />
+                <span>{{ t('启用交互问答与审批') }}</span>
+              </label>
               <span id="message-limit-help" class="field-help">{{ t('Ctrl / ⌘ + Enter 发送') }}</span>
               <button type="button" class="btn btn--primary" :disabled="!canSend" @click="sendMessage">
                 <AppIcon name="send" size="14" />
-                {{ sending ? t('Agent 处理中') : t('发送') }}
+                {{
+                  waitingForInteraction
+                    ? t('等待交互响应')
+                    : sending
+                      ? t('Agent 处理中')
+                      : t('发送')
+                }}
               </button>
             </div>
           </footer>
@@ -858,6 +954,16 @@ onMounted(async () => {
         </button>
       </div>
     </ConfirmDialog>
+
+    <InteractionDrawer
+      :open="drawerOpen"
+      :interaction="activeInteraction"
+      :submitting="interactionSubmitting"
+      :error="interactionError"
+      @close="closeInteraction"
+      @refresh="refreshInteraction"
+      @submit="submitInteraction"
+    />
   </div>
 </template>
 

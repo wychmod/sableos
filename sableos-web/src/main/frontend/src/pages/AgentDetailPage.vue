@@ -5,6 +5,7 @@ import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import FileTreeNode from '../components/FileTreeNode.vue'
+import InteractionDrawer from '../components/InteractionDrawer.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import { normalizeError, bearerToken, type ApiError } from '../api/client'
@@ -24,9 +25,10 @@ import {
   writeWorkspaceFile,
 } from '../api/endpoints'
 import RunProgressPanel, { type ToolProgress } from '../components/RunProgressPanel.vue'
+import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import { t } from '../i18n'
-import type { AgentDetailView, FileNode, SessionView } from '../types/api'
+import type { AgentDetailView, FileNode, RunEvent, SessionView } from '../types/api'
 
 type TabKey = 'basic' | 'generate' | 'files' | 'session' | 'memory'
 
@@ -200,6 +202,7 @@ const session = shallowRef<SessionView | null>(null)
 const sessionLoading = ref(false)
 const sessionError = shallowRef<ApiError | null>(null)
 const sessionInput = ref('')
+const interactiveEnabled = ref(false)
 const sessionSending = ref(false)
 const liveText = ref('')
 const liveTools = ref<ToolProgress[]>([])
@@ -208,12 +211,41 @@ const livePartial = ref(false)
 const liveRunId = ref('')
 const cancelling = ref(false)
 
+const {
+  activeInteraction,
+  drawerOpen,
+  submitting: interactionSubmitting,
+  error: interactionError,
+  restore: restoreWaitingInteraction,
+  handleWaitingEvent,
+  submit: submitInteraction,
+  refresh: refreshInteraction,
+  close: closeInteraction,
+  reopen: reopenInteraction,
+  clear: clearInteraction,
+} = useRunInteractions()
+
+const waitingForInteraction = computed(
+  () => activeInteraction.value !== null || liveStatus.value === 'WAITING_INPUT',
+)
+const canSendSession = computed(
+  () =>
+    !sessionSending.value &&
+    !waitingForInteraction.value &&
+    sessionInput.value.trim().length > 0,
+)
+
 async function loadSession(): Promise<void> {
   sessionLoading.value = true
   sessionError.value = null
   resetLiveProgress()
   try {
     session.value = await getAgentSession(agentName.value)
+    const pending = await restoreWaitingInteraction(session.value.id)
+    if (pending) {
+      liveRunId.value = pending.runId
+      liveStatus.value = 'WAITING_INPUT'
+    }
   } catch (error) {
     sessionError.value = normalizeError(error)
   } finally {
@@ -227,6 +259,7 @@ function resetLiveProgress(): void {
   liveStatus.value = ''
   livePartial.value = false
   liveRunId.value = ''
+  clearInteraction()
 }
 
 async function sendSession(): Promise<void> {
@@ -240,58 +273,18 @@ async function sendSession(): Promise<void> {
   resetLiveProgress()
   try {
     if (bearerToken()) {
-      await streamAgentSessionRun(agentName.value, content, (event) => {
-        if (
-          event.type !== 'RUN_TERMINAL' &&
-          event.type !== 'RUN_ACCEPTED' &&
-          event.type !== 'TEXT_DELTA' &&
-          event.type !== 'TOOL_STARTED' &&
-          event.type !== 'TOOL_FINISHED'
-        ) {
-          return
-        }
-        liveRunId.value = event.runId
-        if (event.type === 'TEXT_DELTA' && typeof event.payload.text === 'string') {
-          liveText.value += event.payload.text
-        }
-        if (event.type === 'TOOL_STARTED') {
-          liveTools.value = [
-            ...liveTools.value,
-            {
-              toolCallId: String(event.payload.toolCallId ?? ''),
-              toolName: String(event.payload.toolName ?? ''),
-              state: 'running',
-              success: null,
-              summary: String(event.payload.argumentPreview ?? ''),
-              durationMs: null,
-            },
-          ]
-        }
-        if (event.type === 'TOOL_FINISHED') {
-          const id = String(event.payload.toolCallId ?? '')
-          liveTools.value = liveTools.value.map((tool) =>
-            tool.toolCallId === id
-              ? {
-                  ...tool,
-                  state: 'done',
-                  success: event.payload.success === true,
-                  summary: String(event.payload.summary ?? ''),
-                  durationMs:
-                    typeof event.payload.durationMs === 'number' ? event.payload.durationMs : null,
-                }
-              : tool,
-          )
-        }
-        if (event.type === 'RUN_TERMINAL') {
-          liveStatus.value = String(event.payload.status ?? '')
-          livePartial.value = event.payload.partialOutputIncomplete === true
-        } else if (!liveStatus.value) {
-          liveStatus.value = 'RUNNING'
-        }
-      })
+      await streamInteractiveRun(content)
       if (liveRunId.value && liveStatus.value !== 'COMPLETED') {
         const status = await getRunStatus(liveRunId.value)
         liveStatus.value = status.status
+        livePartial.value = status.partialOutputIncomplete
+        if (status.waitingRequestId && session.value) {
+          const pending = await restoreWaitingInteraction(session.value.id)
+          if (pending) {
+            liveRunId.value = pending.runId
+            liveStatus.value = 'WAITING_INPUT'
+          }
+        }
       }
     } else {
       await sendAgentSessionMessage(agentName.value, content)
@@ -305,11 +298,93 @@ async function sendSession(): Promise<void> {
   }
 }
 
+/** 按勾选开关发起。显式交互在本地模式返回 403 时回退一次非交互运行。 */
+async function streamInteractiveRun(content: string): Promise<void> {
+  const interactive = interactiveEnabled.value
+  try {
+    await streamAgentSessionRun(agentName.value, content, applyLiveEvent, undefined, {
+      interactive,
+    })
+  } catch (error) {
+    const apiError = normalizeError(error)
+    if (!interactive || apiError.httpStatus !== 403) {
+      throw apiError
+    }
+    pushToast(t('当前模式不支持交互运行，已回退为普通运行'), 'info')
+    resetLiveProgress()
+    await streamAgentSessionRun(agentName.value, content, applyLiveEvent, undefined, {
+      interactive: false,
+    })
+  }
+}
+
+function applyLiveEvent(event: RunEvent): void {
+  if (
+    event.type !== 'RUN_TERMINAL' &&
+    event.type !== 'RUN_ACCEPTED' &&
+    event.type !== 'TEXT_DELTA' &&
+    event.type !== 'TOOL_STARTED' &&
+    event.type !== 'TOOL_FINISHED' &&
+    event.type !== 'RUN_WAITING' &&
+    event.type !== 'RUN_RESUMED'
+  ) {
+    return
+  }
+  liveRunId.value = event.runId
+  if (event.type === 'TEXT_DELTA' && typeof event.payload.text === 'string') {
+    liveText.value += event.payload.text
+  }
+  if (event.type === 'TOOL_STARTED') {
+    liveTools.value = [
+      ...liveTools.value,
+      {
+        toolCallId: String(event.payload.toolCallId ?? ''),
+        toolName: String(event.payload.toolName ?? ''),
+        state: 'running',
+        success: null,
+        summary: String(event.payload.argumentPreview ?? ''),
+        durationMs: null,
+      },
+    ]
+  }
+  if (event.type === 'TOOL_FINISHED') {
+    const id = String(event.payload.toolCallId ?? '')
+    liveTools.value = liveTools.value.map((tool) =>
+      tool.toolCallId === id
+        ? {
+            ...tool,
+            state: 'done',
+            success: event.payload.success === true,
+            summary: String(event.payload.summary ?? ''),
+            durationMs:
+              typeof event.payload.durationMs === 'number' ? event.payload.durationMs : null,
+          }
+        : tool,
+    )
+  }
+  if (event.type === 'RUN_WAITING') {
+    liveStatus.value = 'WAITING_INPUT'
+    void handleWaitingEvent(event)
+  }
+  if (event.type === 'RUN_RESUMED') {
+    liveStatus.value = 'RUNNING'
+    clearInteraction()
+  }
+  if (event.type === 'RUN_TERMINAL') {
+    liveStatus.value = String(event.payload.status ?? '')
+    livePartial.value = event.payload.partialOutputIncomplete === true
+    clearInteraction()
+  } else if (!liveStatus.value) {
+    liveStatus.value = 'RUNNING'
+  }
+}
+
 async function cancelLiveRun(): Promise<void> {
   if (!liveRunId.value || cancelling.value) return
   cancelling.value = true
   try {
     await cancelRun(liveRunId.value)
+    clearInteraction()
   } catch (error) {
     reportError(normalizeError(error), { toast: true })
   } finally {
@@ -375,6 +450,7 @@ watch(agentName, () => {
   activeTab.value = 'basic'
   loadingTarget = ''
   loading.value = false
+  clearInteraction()
   void load()
 })
 
@@ -598,6 +674,16 @@ onMounted(() => {
             :cancelling="cancelling"
             @cancel="cancelLiveRun"
           />
+          <div
+            v-if="activeInteraction && !drawerOpen"
+            class="inline-alert inline-alert--warning"
+          >
+            <AppIcon name="clock" size="15" />
+            <span>{{ t('会话正在等待交互响应，请先处理等待卡片。') }}</span>
+            <button type="button" class="inline-alert__action" @click="reopenInteraction">
+              {{ t('打开等待卡片') }}
+            </button>
+          </div>
           <div class="form-field">
             <label class="form-label" for="session-input">{{ t('发消息') }}</label>
             <textarea
@@ -608,9 +694,19 @@ onMounted(() => {
               :disabled="sessionSending"
             />
           </div>
+          <label class="opt-in">
+            <input v-model="interactiveEnabled" type="checkbox" :disabled="sessionSending" />
+            <span>{{ t('启用交互问答与审批') }}</span>
+          </label>
           <div class="panel-actions">
-            <button type="button" class="btn btn--primary" :disabled="sessionSending || !sessionInput.trim()" @click="sendSession">
-              {{ sessionSending ? t('处理中…（最长 60 秒）') : t('发送') }}
+            <button type="button" class="btn btn--primary" :disabled="!canSendSession" @click="sendSession">
+              {{
+                waitingForInteraction
+                  ? t('等待交互响应')
+                  : sessionSending
+                    ? t('处理中…（最长 60 秒）')
+                    : t('发送')
+              }}
             </button>
           </div>
         </template>
@@ -638,6 +734,16 @@ onMounted(() => {
         </template>
       </section>
     </template>
+
+    <InteractionDrawer
+      :open="drawerOpen"
+      :interaction="activeInteraction"
+      :submitting="interactionSubmitting"
+      :error="interactionError"
+      @close="closeInteraction"
+      @refresh="refreshInteraction"
+      @submit="submitInteraction"
+    />
   </div>
 </template>
 

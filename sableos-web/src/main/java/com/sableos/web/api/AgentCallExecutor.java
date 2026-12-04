@@ -69,6 +69,14 @@ final class AgentCallExecutor {
   }
 
   String process(Session session, String userMessage, String entryPoint) {
+    if (runCoordinator != null) {
+      var waiting = runCoordinator.waitingForSession(session.id());
+      if (waiting.isPresent()) {
+        RunCoordinator.WaitingRun run = waiting.get();
+        throw new com.sableos.core.interaction.SessionBusyException(
+            session.id(), run.runId(), run.requestId());
+      }
+    }
     if (runCoordinator == null) {
       return await(executor.submit(() -> agentService.process(session, userMessage)));
     }

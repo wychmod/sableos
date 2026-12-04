@@ -6,9 +6,12 @@ import type {
   CreateSessionPayload,
   GeneratedFilesView,
   HealthView,
+  InteractionRespondPayload,
+  InteractionRespondView,
   MemoryView,
   ProfileView,
   ReplyView,
+  RunInteractionView,
   ScheduleExecution,
   ScheduleView,
   SessionSummary,
@@ -16,7 +19,25 @@ import type {
   SystemInfo,
   ToolView,
   RunEvent,
+  WaitingRunView,
 } from '../types/api'
+
+/** 022：流式运行的可选交互参数。 */
+export interface StreamRunOptions {
+  interactive?: boolean
+  waitTimeoutSeconds?: number
+}
+
+function runStreamBody(content: string, options: StreamRunOptions): Record<string, unknown> {
+  const body: Record<string, unknown> = { content }
+  if (options.interactive !== undefined) {
+    body.interactive = options.interactive
+  }
+  if (options.waitTimeoutSeconds !== undefined) {
+    body.waitTimeoutSeconds = options.waitTimeoutSeconds
+  }
+  return body
+}
 
 const sessionPath = (id: string) => `/sessions/${encodeURIComponent(id)}`
 
@@ -41,10 +62,11 @@ export function streamSessionRun(
   content: string,
   onEvent: (event: RunEvent) => void,
   signal?: AbortSignal,
+  options: StreamRunOptions = {},
 ): Promise<void> {
   return readEventStream(
     `${sessionPath(id)}/runs/stream`,
-    { method: 'POST', body: { content }, signal },
+    { method: 'POST', body: runStreamBody(content, options), signal },
     { onEvent },
   )
 }
@@ -54,10 +76,11 @@ export function streamAgentSessionRun(
   content: string,
   onEvent: (event: RunEvent) => void,
   signal?: AbortSignal,
+  options: StreamRunOptions = {},
 ): Promise<void> {
   return readEventStream(
     `${agentPath(name)}/session/runs/stream`,
-    { method: 'POST', body: { content }, signal },
+    { method: 'POST', body: runStreamBody(content, options), signal },
     { onEvent },
   )
 }
@@ -71,6 +94,27 @@ export function getRunStatus(runId: string): Promise<import('../types/api').RunS
 }
 
 const runPath = (runId: string) => `/runs/${encodeURIComponent(runId)}`
+
+/** 022：列出一个运行的全部等待请求（含已决定的历史）。 */
+export function listRunInteractions(runId: string): Promise<RunInteractionView[]> {
+  return request<RunInteractionView[]>(`${runPath(runId)}/interactions`, { timeoutMs: 15_000 })
+}
+
+/** 022：提交答复 / 批准 / 拒绝。409 表示已过期、已取消或已被他人决定。 */
+export function respondInteraction(
+  requestId: string,
+  payload: InteractionRespondPayload,
+): Promise<InteractionRespondView> {
+  return request<InteractionRespondView>(
+    `/interactions/${encodeURIComponent(requestId)}/respond`,
+    { method: 'POST', body: payload, timeoutMs: 15_000 },
+  )
+}
+
+/** 022：会话当前是否有等待交互的运行；没有时返回 null。 */
+export function getWaitingRun(sessionId: string): Promise<WaitingRunView | null> {
+  return request<WaitingRunView | null>(`${sessionPath(sessionId)}/waiting`, { timeoutMs: 15_000 })
+}
 
 export function getSession(id: string): Promise<SessionView> {
   return request<SessionView>(sessionPath(id), {

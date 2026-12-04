@@ -138,8 +138,17 @@ public class CliChannel {
         continue;
       }
       // 关键一步：把这句话连同 Session 交给引擎（里面跑 ReAct 循环），CLI 到此撒手等结果
-      String reply = agentService.process(session, line);
-      out.println(reply);
+      try {
+        String reply = agentService.process(session, line);
+        out.println(reply);
+      } catch (com.sableos.core.interaction.SessionBusyException busy) {
+        out.println(
+            "会话正在等待交互响应，暂不可发送新消息（runId="
+                + busy.waitingRunId()
+                + "，requestId="
+                + busy.waitingRequestId()
+                + "）。请先在 Web 管理台完成答复或审批。");
+      }
     }
   }
 
@@ -383,6 +392,11 @@ public class CliChannel {
     }
     Principal principal = dependencies.principal();
     String owner = principal != null && principal.isAuthenticated() ? principal.id() : null;
+    var waiting = coordinator.waitingForSession(session.id());
+    if (waiting.isPresent()) {
+      out.println("会话正在等待交互响应，暂不可发送新消息（runId=" + waiting.get().runId() + "）。请先在 Web 管理台完成答复或审批。");
+      return;
+    }
     String runId =
         coordinator.accept(
             new RunCoordinator.Request(

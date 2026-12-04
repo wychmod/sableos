@@ -422,6 +422,7 @@ public class JpaSessionManager
     }
     entity.setHistoryVersion(entity.getHistoryVersion() + 1);
     repository.save(entity);
+    session.updateHistoryVersion(entity.getHistoryVersion());
   }
 
   private static boolean blank(String value) {

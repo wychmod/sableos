@@ -1,5 +1,19 @@
 package com.sableos.core.agent;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.interaction.ExecutionOutcome;
+import com.sableos.core.interaction.ExecutionPhase;
+import com.sableos.core.interaction.InteractionIds;
+import com.sableos.core.interaction.InteractionPolicy;
+import com.sableos.core.interaction.InteractionQuestionPayload;
+import com.sableos.core.interaction.InteractionStatus;
+import com.sableos.core.interaction.InteractionStore;
+import com.sableos.core.interaction.InteractionType;
+import com.sableos.core.interaction.ResolvedTarget;
+import com.sableos.core.interaction.RunInteraction;
+import com.sableos.core.interaction.RunSuspendException;
+import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.profile.ProfileRegistry;
@@ -12,6 +26,13 @@ import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionStore;
 import com.sableos.core.trace.TraceContext;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -44,6 +65,9 @@ public final class AgentService {
   private final ReActLoop reActLoop;
   private final SessionStore sessionStore;
   private final RunCoordinator runCoordinator;
+  private final InteractionStore interactionStore;
+  private final Clock clock;
+  private final ObjectMapper suspensionMapper;
 
   /** 条纹锁：按下标取，永不增长，无需清理。 */
   private final ReentrantLock[] sessionLocks = new ReentrantLock[LOCK_STRIPES];
@@ -75,10 +99,35 @@ public final class AgentService {
       ReActLoop reActLoop,
       SessionStore sessionStore,
       RunCoordinator runCoordinator) {
+    this(profileRegistry, reActLoop, sessionStore, runCoordinator, null, null);
+  }
+
+  /**
+   * 022 生产装配：增加交互挂起持久化能力。交互存储或时钟为空时退回 018/021 的同步行为。
+   *
+   * @param interactionStore 等待请求持久化
+   * @param clock 可控时钟
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：ProfileRegistry 与 InteractionStore 是注入的协作者引用，本类不暴露它们也不返回其内部集合；"
+              + "撤销条件：新增暴露上述字段的 getter 或 public 字段。")
+  public AgentService(
+      ProfileRegistry profileRegistry,
+      ReActLoop reActLoop,
+      SessionStore sessionStore,
+      RunCoordinator runCoordinator,
+      InteractionStore interactionStore,
+      Clock clock) {
     this.profileRegistry = profileRegistry;
     this.reActLoop = reActLoop;
     this.sessionStore = sessionStore;
     this.runCoordinator = runCoordinator;
+    this.interactionStore = interactionStore;
+    this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.suspensionMapper =
+        new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     for (int i = 0; i < LOCK_STRIPES; i++) {
       sessionLocks[i] = new ReentrantLock();
     }
@@ -153,6 +202,15 @@ public final class AgentService {
 
   private String runLocked(Session session, String userMessage, Profile profile, boolean queued) {
     String runId = queued ? RunContext.current().runId() : null;
+    RunContext context = RunContext.current();
+    if (queued
+        && context != null
+        && context.interactiveEnabled()
+        && interactionStore != null
+        && runCoordinator != null) {
+      ReActLoop.ReActOutcome outcome = reActLoop.runInterruptible(session, userMessage, profile);
+      return completeOutcome(session, profile, outcome, runId);
+    }
     String reply = reActLoop.run(session, userMessage, profile);
     if (queued && cancelledOrExpired()) {
       runCoordinator.convergeFromToken(runId);
@@ -163,6 +221,193 @@ public final class AgentService {
       runCoordinator.complete(runId);
     }
     return reply;
+  }
+
+  /**
+   * 022：从挂起快照恢复同一运行。重新获取会话条纹锁、校验历史版本后继续；二次挂起会落新的等待请求。
+   *
+   * @param session 调度器从存储重新加载的会话
+   * @param state 挂起快照
+   * @param interaction 已决定的人机交互
+   * @return 正常结束的答复；再次挂起时为空串
+   */
+  public String resume(Session session, SuspendedRunState state, RunInteraction interaction) {
+    RunContext context = RunContext.current();
+    if (context == null) {
+      throw new IllegalArgumentException("恢复运行缺少运行上下文");
+    }
+    String runId = context.runId();
+    context.interactiveEnabled(true);
+    if (context.interactionPolicy() == null) {
+      context.interactionPolicy(InteractionPolicy.defaults());
+    }
+    if (state != null) {
+      context.activeElapsedMs(Math.max(context.activeElapsedMs(), state.activeElapsedMs()));
+      if (context.activeBudgetMs() <= 0L && state.activeBudgetMs() > 0L) {
+        context.activeBudgetMs(state.activeBudgetMs());
+      }
+    }
+    Profile profile = profileRegistry.get(session.profileName());
+    if (profile == null) {
+      throw new IllegalArgumentException("未注册的 Agent：" + session.profileName());
+    }
+    Lock lock = lockFor(session.id());
+    lock.lock();
+    try {
+      refreshFromStore(session);
+      if (state == null
+          || state.schemaVersion() != SuspendedRunState.CURRENT_SCHEMA_VERSION
+          || session.historyVersion() != state.expectedSessionHistoryVersion()) {
+        throw new IllegalStateException("RESUME_STATE_INVALID");
+      }
+      if (state.toolGrant() != null) {
+        context.toolGrant(state.toolGrant().toGrant());
+      }
+      ProfileContext.set(profile);
+      try (TraceContext.Scope ignored = TraceContext.openIfAbsent();
+          TraceContext.Scope business =
+              TraceContext.attachBusiness(session.id(), profile.name(), session.channel())) {
+        ReActLoop.ReActOutcome outcome = reActLoop.resume(session, profile, state, interaction);
+        return completeOutcome(session, profile, outcome, runId);
+      } finally {
+        ProfileContext.clear();
+      }
+    } catch (RunCancelledException | RunTimedOutException stopped) {
+      runCoordinator.convergeFromToken(runId);
+      return "";
+    } catch (RuntimeException error) {
+      runCoordinator.fail(runId, error);
+      throw error;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private String completeOutcome(
+      Session session, Profile profile, ReActLoop.ReActOutcome outcome, String runId) {
+    if (outcome instanceof ReActLoop.ReActOutcome.Suspended suspended) {
+      suspend(session, suspended.state(), suspended.signal(), runId);
+      return "";
+    }
+    String reply = ((ReActLoop.ReActOutcome.Finished) outcome).reply();
+    if (cancelledOrExpired()) {
+      runCoordinator.convergeFromToken(runId);
+      return reply == null ? "" : reply;
+    }
+    sessionStore.save(session);
+    runCoordinator.complete(runId);
+    return reply;
+  }
+
+  private void suspend(
+      Session session, SuspendedRunState state, RunSuspendException signal, String runId) {
+    sessionStore.save(session);
+    SuspendedRunState persisted = state.withExpectedSessionHistoryVersion(session.historyVersion());
+    RunContext context = RunContext.current();
+    InteractionPolicy policy =
+        context != null && context.interactionPolicy() != null
+            ? context.interactionPolicy()
+            : InteractionPolicy.defaults();
+    Duration wait =
+        context != null && context.waitTimeout() != null
+            ? context.waitTimeout()
+            : policy.defaultWaitTimeout();
+    Instant now = clock.instant();
+    String requestId = InteractionIds.newRequestId(clock);
+    String initiator =
+        runCoordinator.find(runId).map(record -> record.ownerPrincipalId()).orElse(null);
+    ResolvedTarget target = signal.resolvedTarget();
+    String toolCallId = signal.toolCall() == null ? null : signal.toolCall().id();
+    String toolName = signal.toolCall() == null ? null : signal.toolCall().name();
+    RunInteraction interaction =
+        new RunInteraction(
+            requestId,
+            runId,
+            session.id(),
+            runCoordinator.find(runId).map(record -> record.traceId()).orElse(null),
+            signal.interactionType(),
+            InteractionStatus.PENDING,
+            initiator,
+            signal.interactionType() == InteractionType.QUESTION && initiator != null
+                ? Set.of(initiator)
+                : Set.of(),
+            signal.interactionType() == InteractionType.APPROVAL
+                ? policy.approverRoles()
+                : Set.of(),
+            toolCallId,
+            toolName,
+            target == null ? null : target.logicalTarget(),
+            target == null ? null : target.resolvedTarget(),
+            target == null ? null : target.targetVersion(),
+            target == null ? null : target.paramsHash(),
+            target == null ? null : target.paramsSummary(),
+            signal.promptPayloadJson(),
+            null,
+            null,
+            null,
+            null,
+            ExecutionPhase.NONE,
+            ExecutionOutcome.NONE,
+            null,
+            null,
+            0L,
+            now.plus(wait),
+            now,
+            now);
+    interactionStore.insert(interaction);
+    Map<String, Object> payload = waitingPayload(interaction, signal, context);
+    if (!runCoordinator.markWaiting(runId, requestId, serialize(persisted), payload)) {
+      closeDanglingInteraction(interaction);
+      throw new IllegalStateException("运行已无法进入等待状态");
+    }
+  }
+
+  /** markWaiting 输掉条件更新时，把已经插入的 PENDING 行收成 CANCELLED，避免对已终态运行继续审批。 */
+  private void closeDanglingInteraction(RunInteraction interaction) {
+    interactionStore.casTransitionFromPending(
+        interaction.requestId(),
+        interaction.version(),
+        InteractionStatus.CANCELLED,
+        null,
+        null,
+        null,
+        ExecutionPhase.NONE,
+        "RUN_NOT_WAITING",
+        clock.instant());
+  }
+
+  private String serialize(SuspendedRunState state) {
+    try {
+      return suspensionMapper.writeValueAsString(state);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+      throw new IllegalStateException("挂起快照序列化失败", e);
+    }
+  }
+
+  private Map<String, Object> waitingPayload(
+      RunInteraction interaction, RunSuspendException signal, RunContext context) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("requestId", interaction.requestId());
+    payload.put("interactionType", interaction.type().name());
+    payload.put("toolCallId", interaction.toolCallId());
+    payload.put("toolName", interaction.toolName());
+    InteractionQuestionPayload question = signal.questionPayload();
+    payload.put("prompt", question == null ? null : question.prompt());
+    payload.put("options", question == null ? List.of() : question.options());
+    payload.put("allowNote", question != null && question.allowNote());
+    payload.put("logicalTarget", interaction.logicalTarget());
+    payload.put("resolvedTarget", interaction.resolvedTarget());
+    payload.put("targetVersion", interaction.targetVersion());
+    payload.put("paramsHash", interaction.paramsHash());
+    payload.put("paramsSummary", interaction.paramsSummary());
+    payload.put("expiresAt", interaction.expiresAt().toString());
+    long now = clock.millis();
+    long active = context == null ? 0L : context.currentActiveElapsedMs(now);
+    long budget =
+        context == null || context.activeBudgetMs() <= 0L ? 60_000L : context.activeBudgetMs();
+    payload.put("activeElapsedMs", active);
+    payload.put("remainingActiveBudgetMs", Math.max(0L, budget - active));
+    return payload;
   }
 
   private boolean acquire(Lock lock, boolean queued) {

@@ -17,4 +17,14 @@ public interface AccessAuthorizer {
 
   /** 校验主体能否订阅、查询或取消运行。 */
   void requireRunAccess(Principal principal, RunRecord run, RunAction action);
+
+  /**
+   * 022：校验主体能否答复/审批该交互请求。
+   *
+   * <p>未认证抛 401；无对象访问权或不在可答复/审批集合抛 403。
+   */
+  default void requireInteractionRespondAccess(
+      Principal principal, RunRecord run, com.sableos.core.interaction.RunInteraction interaction) {
+    requireRunAccess(principal, run, RunAction.READ);
+  }
 }

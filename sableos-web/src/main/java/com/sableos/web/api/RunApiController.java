@@ -2,6 +2,9 @@ package com.sableos.web.api;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.interaction.InteractionPolicy;
+import com.sableos.core.interaction.InteractionService;
+import com.sableos.core.interaction.SessionBusyException;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.run.RunAuditReader;
 import com.sableos.core.run.RunCoordinator;
@@ -31,6 +34,7 @@ import com.sableos.web.security.SecurityProperties;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -59,9 +63,11 @@ public class RunApiController {
   private final RunEventBus bus;
   private final RunAuditReader auditReader;
   private final AccessAuthorizer authorizer;
+  private final InteractionService interactionService;
   private final AsyncTaskExecutor executor;
   private final ObjectMapper objectMapper;
   private final boolean enforced;
+  private final InteractionPolicy interactionPolicy;
 
   public RunApiController(
       SessionManager sessionManager,
@@ -71,9 +77,11 @@ public class RunApiController {
       RunEventBus bus,
       RunAuditReader auditReader,
       AccessAuthorizer authorizer,
+      InteractionService interactionService,
       @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
       ObjectMapper objectMapper,
-      SecurityProperties securityProperties) {
+      SecurityProperties securityProperties,
+      InteractionPolicy interactionPolicy) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentService = agentService;
@@ -81,9 +89,12 @@ public class RunApiController {
     this.bus = bus;
     this.auditReader = auditReader;
     this.authorizer = authorizer;
+    this.interactionService = interactionService;
     this.executor = executor;
     this.objectMapper = objectMapper;
     this.enforced = securityProperties.enforced();
+    this.interactionPolicy =
+        interactionPolicy == null ? InteractionPolicy.defaults() : interactionPolicy;
   }
 
   @PostMapping(
@@ -97,7 +108,7 @@ public class RunApiController {
     Session session =
         sessionManager.get(id).orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + id));
     authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
-    return start(session, content, "web_stream", principal, response);
+    return start(session, content, "web_stream", principal, response, request);
   }
 
   @PostMapping(
@@ -117,7 +128,7 @@ public class RunApiController {
     // 在「流式入口」（硬编码保护）与「旧入口」（跟随模式）之间出现可见性翻转。
     Session session = AdminConsoleSession.open(sessionManager, name, enforced);
     authorizer.requireSessionAccess(principal, session, SessionAction.RUN);
-    return start(session, content, "web_admin_stream", principal, response);
+    return start(session, content, "web_admin_stream", principal, response, request);
   }
 
   @GetMapping(path = "/api/v1/runs/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -151,6 +162,20 @@ public class RunApiController {
     return ApiResponse.ok(toStatus(record));
   }
 
+  /** 022：页面刷新 / 断线重连后查询会话当前是否有等待中的运行。 */
+  @GetMapping("/api/v1/sessions/{id}/waiting")
+  public ApiResponse<com.sableos.web.api.dto.WaitingRunView> waiting(@PathVariable String id) {
+    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    Session session =
+        sessionManager.get(id).orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + id));
+    authorizer.requireSessionAccess(principal, session, SessionAction.READ);
+    return ApiResponse.ok(
+        coordinator
+            .waitingForSession(id)
+            .map(run -> new com.sableos.web.api.dto.WaitingRunView(run.runId(), run.requestId()))
+            .orElse(null));
+  }
+
   @GetMapping("/api/v1/runs/{runId}/audit")
   public ApiResponse<RunAuditView> audit(@PathVariable String runId) {
     Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
@@ -173,6 +198,9 @@ public class RunApiController {
     authorizer.requireRunAccess(principal, record, RunAction.CANCEL);
     RunCoordinator.CancelOutcome outcome = coordinator.cancel(runId);
     RunRecord updated = outcome.record();
+    if (outcome.cancelAccepted() && interactionService != null) {
+      interactionService.onRunCancelled(runId, principal.id());
+    }
     return ApiResponse.ok(
         new RunCancelView(
             updated.runId(),
@@ -188,7 +216,20 @@ public class RunApiController {
       String content,
       String entryPoint,
       Principal principal,
-      HttpServletResponse response) {
+      HttpServletResponse response,
+      StartRunRequest request) {
+    boolean interactive = request != null && Boolean.TRUE.equals(request.interactive());
+    if (interactive && !enforced) {
+      throw new com.sableos.core.security.ForbiddenException("本地模式不支持交互运行");
+    }
+    var waiting = coordinator.waitingForSession(session.id());
+    if (waiting.isPresent()) {
+      RunCoordinator.WaitingRun run = waiting.get();
+      throw new SessionBusyException(session.id(), run.runId(), run.requestId());
+    }
+    Duration waitTimeout =
+        InteractionWaitTimeouts.resolve(
+            interactive, request == null ? null : request.waitTimeoutSeconds(), interactionPolicy);
     String owner = principal.isAuthenticated() ? principal.id() : null;
     String runId =
         coordinator.accept(
@@ -200,7 +241,10 @@ public class RunApiController {
                 owner,
                 TraceContext.traceId(),
                 null,
-                null));
+                null,
+                interactive,
+                waitTimeout,
+                interactionPolicy));
     prepareHeaders(response, runId);
     SseEmitter emitter = new SseEmitter(0L);
     SsePump pump = new SsePump(emitter, bus.queueCapacity(), objectMapper);
@@ -245,7 +289,7 @@ public class RunApiController {
         .data(objectMapper.writeValueAsString(event));
   }
 
-  private static RunStatusView toStatus(RunRecord record) {
+  private RunStatusView toStatus(RunRecord record) {
     return new RunStatusView(
         record.runId(),
         record.sessionId(),
@@ -262,7 +306,9 @@ public class RunApiController {
         text(record.acceptedAt()),
         text(record.startedAt()),
         text(record.deadlineAt()),
-        text(record.finishedAt()));
+        text(record.finishedAt()),
+        record.waitingRequestId(),
+        coordinator.activeElapsedMs(record.runId()));
   }
 
   private static LlmCallAuditView toLlm(RunAuditReader.LlmCallAuditRecord call) {

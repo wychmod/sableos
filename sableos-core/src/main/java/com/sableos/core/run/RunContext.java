@@ -17,11 +17,29 @@ public final class RunContext {
   private final String sessionId;
   private final String entryPoint;
   private final RunMode mode;
-  private final Instant deadlineAt;
+  private volatile Instant deadlineAt;
   private final CancellationToken cancellationToken;
   private final RunEventSink eventSink;
   private final AtomicBoolean textEmitted = new AtomicBoolean();
   private final AtomicInteger turn = new AtomicInteger(1);
+
+  /** 022：Web 交互运行显式开启；默认关闭保持 018 既有行为。 */
+  private volatile boolean interactiveEnabled;
+
+  /** 022：等人类输入的独立期限；null 表示使用配置默认值。 */
+  private volatile java.time.Duration waitTimeout;
+
+  /** 022：本次运行的交互策略。 */
+  private volatile com.sableos.core.interaction.InteractionPolicy interactionPolicy;
+
+  /** 022：已累计的活跃执行时长（毫秒），只含已结束的活动段，等待期不计入。 */
+  private volatile long activeElapsedMs;
+
+  /** 022：本次运行的活跃预算（毫秒）。0 表示尚未写入，调用方回落 60 秒。 */
+  private volatile long activeBudgetMs;
+
+  /** 022：当前活动段起点（epoch 毫秒）。0 表示不在活动段（等待或尚未开始）。 */
+  private volatile long segmentStartedAtEpochMs;
 
   /**
    * 021：本次运行的工具授权。为 null 时按 Profile 派生（前向兼容）；审批 / 委派 / Hook 等后续规格通过 {@link #narrowToolGrant}
@@ -72,6 +90,11 @@ public final class RunContext {
     return deadlineAt;
   }
 
+  /** 022：恢复时按剩余活动预算刷新本段截止时间。 */
+  public void deadlineAt(Instant next) {
+    this.deadlineAt = next;
+  }
+
   public CancellationToken cancellationToken() {
     return cancellationToken;
   }
@@ -94,6 +117,68 @@ public final class RunContext {
 
   public void turn(int value) {
     turn.set(Math.max(value, 1));
+  }
+
+  public boolean interactiveEnabled() {
+    return interactiveEnabled;
+  }
+
+  public void interactiveEnabled(boolean enabled) {
+    this.interactiveEnabled = enabled;
+  }
+
+  public java.time.Duration waitTimeout() {
+    return waitTimeout;
+  }
+
+  public void waitTimeout(java.time.Duration value) {
+    this.waitTimeout = value;
+  }
+
+  public com.sableos.core.interaction.InteractionPolicy interactionPolicy() {
+    return interactionPolicy;
+  }
+
+  public void interactionPolicy(com.sableos.core.interaction.InteractionPolicy value) {
+    this.interactionPolicy = value;
+  }
+
+  public long activeElapsedMs() {
+    return activeElapsedMs;
+  }
+
+  public void activeElapsedMs(long value) {
+    this.activeElapsedMs = Math.max(0L, value);
+  }
+
+  public long activeBudgetMs() {
+    return activeBudgetMs;
+  }
+
+  public void activeBudgetMs(long value) {
+    this.activeBudgetMs = Math.max(0L, value);
+  }
+
+  public long segmentStartedAtEpochMs() {
+    return segmentStartedAtEpochMs;
+  }
+
+  public void segmentStartedAtEpochMs(long value) {
+    this.segmentStartedAtEpochMs = Math.max(0L, value);
+  }
+
+  /**
+   * 截至 {@code nowEpochMs} 的活跃耗时：已结束活动段加上当前未关闭的活动段。
+   *
+   * @param nowEpochMs 当前时刻的 epoch 毫秒
+   * @return 不含等待期的累计毫秒
+   */
+  public long currentActiveElapsedMs(long nowEpochMs) {
+    long elapsed = activeElapsedMs;
+    if (segmentStartedAtEpochMs > 0L && nowEpochMs > segmentStartedAtEpochMs) {
+      elapsed += nowEpochMs - segmentStartedAtEpochMs;
+    }
+    return elapsed;
   }
 
   /** 021：当前运行的工具授权；未显式设置时返回 null（调用方按 Profile 派生）。 */
