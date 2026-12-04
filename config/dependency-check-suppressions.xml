@@ -12,7 +12,8 @@
       首轮 OWASP 扫描发现问题时在此追加，禁止无 notes 的裸抑制。
       现有条目：spring-framework 6.2.19 六条 CVE、spring-ai 1.1.8 一条 CVE
       （均 OSS 线无修复版，2026-10-14）；swagger-ui 5.36.0 内嵌 DOMPurify 3.4.17
-      一条 CVE（修复版 DOMPurify 3.5.0 尚未进入任何 swagger-ui 发布版，2026-12-05）。
+      两条 CVE（修复版 DOMPurify 3.4.18 / 3.5.0 均未进入任何 swagger-ui 发布版，
+      2026-12-05）。
     -->
 
     <suppress>
@@ -68,17 +69,24 @@ Timestamp: 2026-12-05
 命中构件：org.webjars:swagger-ui@5.36.0 内嵌的 swagger-ui-bundle.js
           （内含 DOMPurify 3.4.17）
 为何暂以抑制放行：
-  1) 上游无修复版：CVE-2026-144292（DOMPurify SAFE_FOR_TEMPLATES 绕过，
-     嵌套 <form> 使模板表达式在净化输出被二次解析时重组，CVSS 10.0）
-     的修复版本是 DOMPurify 3.5.0。Maven Central 核验 swagger-ui 当前
-     latest 即 5.36.0（2026-11-23 发布），实测内嵌 DOMPurify 3.4.17；
-     3.5.0 尚未进入任何 swagger-ui 发布版，升级无法消除。
+  1) 上游无修复版：两条 CVE 同为 DOMPurify 的 SAFE_FOR_TEMPLATES 绕过
+     （模板表达式在净化输出被二次解析时重组）：
+       - CVE-2026-144292（GHSA-hrxw-jjj6-2g2…）：修于 DOMPurify 3.5.0；
+         dependency-check 12.2.2 判 10.0（CI 实跑口径），NVD v4.0 为 7.6 HIGH、
+         vulnStatus=Received（分数可能变动）。
+       - CVE-2026-140391（GHSA-qm7q-q8h9-jg8q）：修于 DOMPurify 3.4.18；
+         NVD v3.1 6.1 / v4.0 5.1、2026-12-01 发布、vulnStatus=Awaiting Analysis
+         （分数尚未定稿，上调即可能重新触发 failBuildOnCVSS=8）。
+     Maven Central 核验 swagger-ui 当前 latest 即 5.36.0（2026-11-23 发布），
+     实测内嵌 DOMPurify 3.4.17；3.4.18 与 3.5.0 均未进入任何 swagger-ui
+     发布版，升级无法消除。
   2) 已尽力收窄：5.32.13（DOMPurify 3.4.13）同时命中 CVE-2026-109344 /
-     109345 / 116802 / 116803 / 116804 与本条；升到 5.36.0（3.4.17）后
-     前五条全部消除，只剩本条无修复版。
-  3) 可达性：该 CVE 要求调用方显式开启 SAFE_FOR_TEMPLATES 且把净化
-     输出交给模板引擎二次解析。swagger-ui 的 DOMPurify 调用不开启
-     SAFE_FOR_TEMPLATES，也不存在「净化后交给模板引擎重编译」的路径；
+     109345 / 116802 / 116803 / 116804 与上述两条；升到 5.36.0（3.4.17）后
+     前五条全部消除，只剩这两条无修复版。
+  3) 可达性：两条都要求调用方显式开启 SAFE_FOR_TEMPLATES 且把净化输出
+     交给模板引擎二次解析。swagger-ui 的 DOMPurify 调用不开启
+     SAFE_FOR_TEMPLATES（5.36.0 bundle 中该选项仅出现在 DOMPurify 自身
+     默认配置解析处），也不存在「净化后交给模板引擎重编译」的路径；
      且 SableOS 的 Swagger UI 仅本机开发时访问，生产部署不暴露
      /swagger-ui/**，不渲染第三方不可信内容。
   4) 匹配方式用 sha1 而非 packageUrl：该条目是 jar 内的 JS 文件，
@@ -87,10 +95,12 @@ Timestamp: 2026-12-05
      同一 jar 有两个完整产物，内容与 sha1 各异，故分两条 suppress
      （同一 suppress 内多写一个 sha1 会被当作 AND 条件，导致互斥不命中）。
 何时移除：swagger-ui 发布内嵌 DOMPurify >= 3.5.0 的版本后删除本条
-（升级时同步核对新版本 sha1，本条目不会自动跟随）。
+（3.4.18 只能消掉 CVE-2026-140391，CVE-2026-144292 仍需 3.5.0；
+升级时同步核对新版本 sha1，本条目不会自动跟随）。
         ]]></notes>
         <sha1>876a5855e43d8295e7276e984cfafb03aa73b11a</sha1>
         <cve>CVE-2026-144292</cve>
+        <cve>CVE-2026-140391</cve>
     </suppress>
 
     <suppress>
@@ -98,12 +108,14 @@ Timestamp: 2026-12-05
 Timestamp: 2026-12-05
 命中构件：org.webjars:swagger-ui@5.36.0 内嵌的 swagger-ui-es-bundle.js
           （ES 模块版完整产物，同样内嵌 DOMPurify 3.4.17，内容与 base 版不同）
-为何暂以抑制放行：与上一条同因——修复版 DOMPurify 3.5.0 尚未进入任何
-swagger-ui 发布版；SAFE_FOR_TEMPLATES + 模板引擎二次解析的触发路径在
-swagger-ui 中不存在；Swagger UI 不对外暴露。
+为何暂以抑制放行：与上一条同因——CVE-2026-144292（修于 DOMPurify 3.5.0）
+与 CVE-2026-140391（修于 3.4.18）均未进入任何 swagger-ui 发布版；
+两者都要求 SAFE_FOR_TEMPLATES + 模板引擎二次解析，该路径在 swagger-ui
+中不存在；Swagger UI 不对外暴露。证据与分数口径见上一条 notes。
 何时移除：与上一条同步删除（swagger-ui 发布内嵌 DOMPurify >= 3.5.0 后）。
         ]]></notes>
         <sha1>0b67bb07a5b1bac6bb64447e2b305dc10f1a6279</sha1>
         <cve>CVE-2026-144292</cve>
+        <cve>CVE-2026-140391</cve>
     </suppress>
 </suppressions>
