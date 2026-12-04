@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -111,6 +112,63 @@ class CliCompletionAndShortcutAuthzTest {
             eq(ToolExecutionMode.DENIED),
             eq(0L));
     assertThat(buf.toString(StandardCharsets.UTF_8)).contains("命令被拒绝").contains("未授权");
+  }
+
+  @Test
+  @DisplayName("已授权 /read-report 展开后仍用原会话与原授权，未授权工具零授权")
+  void authorizedShortcutKeepsOriginalSessionAndDoesNotWidenGrant() {
+    Profile profile =
+        new Profile(
+            "agent-alpha", "测试", null, null, List.of("file_read"), null, null, null, null, null);
+    when(profiles.get("agent-alpha")).thenReturn(profile);
+    when(authorization.authorizeExecution(any(), any(), eq("file_read")))
+        .thenReturn(ToolAuthorizationDecision.allow());
+    TerminalShortcutCommand readReport =
+        new TerminalShortcutCommand(
+            "read-report",
+            "读取报告",
+            ShortcutKind.CUSTOM_TOOL,
+            null,
+            "file_read",
+            Set.of("file_read"),
+            Map.of("path", "docs/report-public.md"),
+            true);
+    ShortcutCommandRegistry registry =
+        new ShortcutCommandRegistry(List.of(readReport), authorization);
+    Session session = new Session("cli:user-a:agent-alpha:current", "agent-alpha", "cli", "user-a");
+    when(sessionManager.open("cli", "user-a", "agent-alpha", OpenIntent.USAGE)).thenReturn(session);
+
+    CliChannel channel =
+        new CliChannel(
+            agentService,
+            sessionManager,
+            new CliChannelDependencies(
+                null, null, null, registry, profiles, auditor, Principal.ANONYMOUS));
+    channel.run(
+        new CliChatOptions(
+            "agent-alpha",
+            "user-a",
+            false,
+            null,
+            false,
+            null,
+            null,
+            null,
+            TerminalRenderMode.PLAIN,
+            20),
+        new SequentialTerminalInputArbiter(
+            new BufferedReader(new StringReader("/read-report\n/quit\n")),
+            new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)),
+        new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+
+    ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+    // 展开后仍交给同一个会话（同一 Profile + ToolGrant），CLI 不因命令而扩权。
+    verify(agentService).process(eq(session), prompt.capture());
+    assertThat(prompt.getValue()).contains("file_read").contains("docs/report-public.md");
+    // 整轮只裁决过这一个工具：命令展开不会替未授权工具开口子。
+    ArgumentCaptor<String> authorizedTools = ArgumentCaptor.forClass(String.class);
+    verify(authorization, times(1)).authorizeExecution(any(), any(), authorizedTools.capture());
+    assertThat(authorizedTools.getAllValues()).containsExactly("file_read");
   }
 
   @Test

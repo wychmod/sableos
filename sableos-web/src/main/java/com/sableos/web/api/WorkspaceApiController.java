@@ -86,13 +86,14 @@ public class WorkspaceApiController {
   /** 读文件文本；越界 400、不存在 404。 */
   @GetMapping("/file")
   public ApiResponse<String> file(@RequestParam(name = "path") String path) {
-    Path target = resolveForRead(path);
+    Path rootReal = realRoot();
+    Path target = resolveForRead(path, rootReal);
     if (!Files.isRegularFile(target)) {
       throw new ResourceNotFoundException("文件不存在: " + path);
     }
     try {
-      // 读前复检：与写路径同款——防「校验通过后被换成外向软链」
-      target = resolveForRead(path);
+      // 读前复检：防「校验通过后被换成外向软链」，与写路径同一套真实路径判定
+      target = resolveForRead(path, rootReal);
       return ApiResponse.ok(Files.readString(target, StandardCharsets.UTF_8));
     } catch (IOException e) {
       throw new UncheckedIOException("读取文件失败: " + path, e);
@@ -117,6 +118,11 @@ public class WorkspaceApiController {
     if (Files.isDirectory(target)) {
       throw new IllegalArgumentException("目标是目录，无法写入：" + request.path());
     }
+    // 写前复检：目标已存在时按真实路径复判，防「校验通过后被换成外向软链」导致写穿工作区
+    Path existing = existingRealPath(target);
+    if (existing != null && !existing.startsWith(realRoot())) {
+      throw new IllegalArgumentException(PATH_OUT_OF_BOUNDS);
+    }
     try {
       Path parent = target.getParent();
       if (parent != null) {
@@ -134,7 +140,7 @@ public class WorkspaceApiController {
    *
    * <p>message 固定、不含调用方输入：通用 400 处理器会原样回显 message，拼进用户输入就等于反射。
    */
-  private Path resolveForRead(String path) {
+  private Path resolveForRead(String path, Path rootReal) {
     Path target;
     try {
       target = agentStore.resolveWithin(path);
@@ -144,12 +150,35 @@ public class WorkspaceApiController {
     try {
       // 存在目标解析自身真实路径再复检一次，防软链逃逸
       Path real = target.toRealPath();
-      if (!real.startsWith(agentStore.root())) {
+      if (!real.startsWith(rootReal)) {
         throw new IllegalArgumentException(PATH_OUT_OF_BOUNDS);
       }
       return real;
     } catch (IOException e) {
       return target; // 不存在或不可解析：交给调用方判 404
+    }
+  }
+
+  /** 目标已存在时返回其真实路径；不存在或不可解析返回 {@code null}（新建文件无需复检）。 */
+  private static Path existingRealPath(Path target) {
+    try {
+      return target.toRealPath();
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  /**
+   * 工作区根的真实路径：两侧都解析成真实路径再比较。
+   *
+   * <p>macOS 的 {@code /var} 是指向 {@code /private/var} 的软链，临时目录因此词法路径与真实路径不同；只解析待查目标、拿词法根去比，
+   * 会把工作区内的正常文件误判成越界（AGENTS §10 C ⑥ 同款坑）。
+   */
+  private Path realRoot() {
+    try {
+      return agentStore.root().toRealPath();
+    } catch (IOException e) {
+      return agentStore.root(); // 根不存在或不可解析：退回词法根，由调用方判 404
     }
   }
 
