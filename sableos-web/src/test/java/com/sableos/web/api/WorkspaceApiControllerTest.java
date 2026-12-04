@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -161,7 +162,7 @@ class WorkspaceApiControllerTest {
   void file_symlinkEscapingWorkspace_isRejected() throws Exception {
     Path outside = workspace.getParent().resolve("outside-secret.txt");
     Files.writeString(outside, "机密");
-    Files.createSymbolicLink(workspace.resolve("agents/demo/escape.md"), outside);
+    createSymlinkOrSkip(workspace.resolve("agents/demo/escape.md"), outside);
 
     mvc.perform(get("/api/v1/workspace/file").param("path", "agents/demo/escape.md"))
         .andExpect(status().isBadRequest())
@@ -171,7 +172,7 @@ class WorkspaceApiControllerTest {
   @Test
   @DisplayName("读：工作区内软链指向工作区内文件 → 200")
   void file_symlinkInsideWorkspace_isAllowed() throws Exception {
-    Files.createSymbolicLink(
+    createSymlinkOrSkip(
         workspace.resolve("agents/demo/inside-link.py"),
         workspace.resolve("agents/demo/scripts/a.py"));
 
@@ -185,7 +186,7 @@ class WorkspaceApiControllerTest {
   void write_throughEscapingSymlink_isRejectedAndLeavesOutsideUntouched() throws Exception {
     Path outside = workspace.getParent().resolve("outside-write.txt");
     Files.writeString(outside, "原始");
-    Files.createSymbolicLink(workspace.resolve("agents/demo/evil.md"), outside);
+    createSymlinkOrSkip(workspace.resolve("agents/demo/evil.md"), outside);
 
     mvc.perform(
             post("/api/v1/workspace/file")
@@ -195,6 +196,15 @@ class WorkspaceApiControllerTest {
         .andExpect(jsonPath("$.code").value(400));
 
     assertThat(Files.readString(outside)).isEqualTo("原始");
+  }
+
+  /** 建软链；文件系统不支持（如无权限的 Windows）时跳过该用例，与 core 的补全测试同款口径。 */
+  private static void createSymlinkOrSkip(Path link, Path target) {
+    try {
+      Files.createSymbolicLink(link, target);
+    } catch (UnsupportedOperationException | IOException unsupported) {
+      Assumptions.assumeTrue(false, "当前文件系统不支持符号链接");
+    }
   }
 
   private static String json(String path, String content) {
