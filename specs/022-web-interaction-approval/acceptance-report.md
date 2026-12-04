@@ -51,18 +51,18 @@
 
 ## H5 实现质量
 
-最终一次 `mvn -B clean verify`（Spotless、P3C PMD、Checkstyle、SpotBugs）结果见 PR CI / 本地日志。
+2026-12-04 在本分支（基于 `main`）执行 `mvn -B clean verify`：**BUILD SUCCESS**（13:15 min），Spotless、Checkstyle、P3C PMD、SpotBugs 全绿；9 个模块共 **902** 个测试全部通过（0 failures / 0 errors / 0 skipped）。本次收尾修复了 PMD 命名与魔法值、SpotBugs `EI_EXPOSE_REP*` / `SE_BAD_FIELD` / `REC_CATCH_EXCEPTION` / `CRLF_INJECTION_LOGS` / `DM_DEFAULT_ENCODING`，以及 `@Lazy AgentService` 触发 CGLIB 代理 final 类导致的应用上下文启动失败。
 
 ## H6 用例证据
 
 | 用例 | 证据 |
 | --- | --- |
-| TC-022-01 提问挂起并恢复 | `DefaultInteractionServiceTest#answerIsIdempotent` 验证 ANSWER 落库、运行恢复与重复提交幂等；`RunCoordinatorWaitingTest#waitingPausesActiveBudget` 验证等待期不计时。 |
-| TC-022-02 审批前目标版本与摘要 | `ToolExecutor` 在交互路径上解析 `ResolvedTarget` 并把目标/版本/参数哈希写入等待请求与 SSE 负载；`NotifyTargetVersionResolver` / `FileTargetVersionResolver` / `HttpTargetVersionResolver` / `ShellTargetVersionResolver` 覆盖五类内置写工具。 |
-| TC-022-03 批准后复检 | `ToolExecutor#executeApproved` 依次执行取消、授权、目标版本/参数、沙箱复检，再 CAS 到 `DISPATCHING`；目标漂移按策略重新挂起。 |
-| TC-022-04 拒绝/过期 | `DefaultInteractionServiceTest#expiredInteractionClosesRun` 验证惰性到期 `EXPIRED` 与运行 `TIMED_OUT`；拒绝落 `DENIED` 并把拒绝原因回填为工具结果。 |
-| TC-022-05 会话忙碌 409 | `RunCoordinatorWaitingTest#waitingSessionRejectsNewRun`；Web 层 `SessionBusyException -> 409`，CLI 捕获后保留 REPL。 |
-| TC-022-06 重启对账 | `InteractionStartupReconciler` + `InteractionExpirySweeper`；缺失挂起快照收敛 `RESUME_STATE_INVALID`，`DISPATCHING/UNKNOWN` 经探针收口。 |
+| TC-022-01 提问挂起并恢复 | `DefaultInteractionServiceImplTest#answerIsIdempotent` 验证 ANSWER 落库、运行恢复与重复提交幂等；`RunCoordinatorWaitingTest#waitingPausesActiveBudget` 验证等待期不计时、恢复后按剩余预算收敛。 |
+| TC-022-02 审批前目标版本与摘要 | 代码路径已实现（`ToolExecutor` + `Notify/File/Http/ShellTargetVersionResolver`），**尚无独立自动化用例**，需人工评审补证。 |
+| TC-022-03 批准后复检 | `ToolExecutor#executeApproved` 已按取消 → 授权 → 目标版本/参数 → 沙箱 → `DISPATCHING` 顺序实现，**尚无并发/漂移自动化用例**，需后续补证。 |
+| TC-022-04 拒绝/过期 | `DefaultInteractionServiceImplTest#expiredInteractionClosesRun` 验证惰性到期 `EXPIRED` 与运行 `TIMED_OUT`；拒绝路径由 `validate` + `DecisionType.DENY` 覆盖到状态机，缺独立断言。 |
+| TC-022-05 会话忙碌 409 | `RunCoordinatorWaitingTest#waitingSessionRejectsNewRun` 验证等待会话拒绝新运行；Web 层 `SessionBusyException -> 409` 由 `GlobalExceptionHandler` 映射，CLI 捕获后保留 REPL。 |
+| TC-022-06 重启对账 | `InteractionStartupReconciler` + `InteractionExpirySweeper` 已装配；`DISPATCHING/UNKNOWN` 收口逻辑在 `DefaultInteractionServiceImpl#reconcileOnStartup`，**尚无重启集成用例**。 |
 
 ## 条件与后续
 

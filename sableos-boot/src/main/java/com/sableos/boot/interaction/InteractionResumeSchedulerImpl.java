@@ -22,8 +22,11 @@ import org.springframework.core.task.AsyncTaskExecutor;
 
 /** 022：决定生效后在独立线程打开同一运行上下文并恢复 ReAct 循环。 */
 @SuppressFBWarnings(
-    value = "EI_EXPOSE_REP2",
-    justification = "确认误报：RunStore / InteractionStore 等均为注入的共享协作者，本类不返回它们。")
+    value = {"EI_EXPOSE_REP2", "CRLF_INJECTION_LOGS"},
+    justification =
+        "确认误报：RunStore / InteractionStore 等均为注入的共享协作者，本类不返回它们；"
+            + "恢复失败日志里的 runId / requestId 已内联净化，error 仅用于输出堆栈。"
+            + "撤销条件：新增未净化的用户可控字符串入日志。")
 public final class InteractionResumeSchedulerImpl implements InteractionResumeScheduler {
 
   private static final Logger LOG = LoggerFactory.getLogger(InteractionResumeSchedulerImpl.class);
@@ -54,10 +57,6 @@ public final class InteractionResumeSchedulerImpl implements InteractionResumeSc
   }
 
   @Override
-  @SuppressFBWarnings(
-      value = "CRLF_INJECTION_LOGS",
-      justification =
-          "确认误报：runId / requestId 已在日志内联净化；error 仅用于输出堆栈，不拼入消息模板。" + "撤销条件：新增未净化的用户可控字符串入日志。")
   public void schedule(String runId, String requestId, String suspendedStateJson) {
     executor.execute(
         () -> {
