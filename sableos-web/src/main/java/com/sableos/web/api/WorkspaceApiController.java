@@ -144,12 +144,26 @@ public class WorkspaceApiController {
     try {
       // 存在目标解析自身真实路径再复检一次，防软链逃逸
       Path real = target.toRealPath();
-      if (!real.startsWith(agentStore.root())) {
+      if (!real.startsWith(realRoot())) {
         throw new IllegalArgumentException(PATH_OUT_OF_BOUNDS);
       }
       return real;
     } catch (IOException e) {
       return target; // 不存在或不可解析：交给调用方判 404
+    }
+  }
+
+  /**
+   * 工作区根的真实路径：两侧都解析成真实路径再比较。
+   *
+   * <p>macOS 的 {@code /var} 是指向 {@code /private/var} 的软链，临时目录因此词法路径与真实路径不同；只解析待查目标、拿词法根去比，
+   * 会把工作区内的正常文件误判成越界（AGENTS §10 C ⑥ 同款坑）。
+   */
+  private Path realRoot() {
+    try {
+      return agentStore.root().toRealPath();
+    } catch (IOException e) {
+      return agentStore.root(); // 根不存在或不可解析：退回词法根，由调用方判 404
     }
   }
 
