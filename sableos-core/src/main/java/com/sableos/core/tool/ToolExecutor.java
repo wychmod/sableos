@@ -14,7 +14,7 @@ import com.sableos.core.interaction.InteractionStore;
 import com.sableos.core.interaction.InteractionType;
 import com.sableos.core.interaction.ResolvedTarget;
 import com.sableos.core.interaction.RunInteraction;
-import com.sableos.core.interaction.RunSuspendSignal;
+import com.sableos.core.interaction.RunSuspendException;
 import com.sableos.core.interaction.TargetVersionResolver;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
@@ -47,11 +47,18 @@ import org.slf4j.LoggerFactory;
  * <p><b>任何路径都返回 {@link ToolResult}，不向上抛</b>（FR-009「异常不得被吞掉」= 原因必须留痕于结果与审计、不静默丢弃； research
  * D-07）：未注册、未授权、入参非法、工具执行异常一律收敛为失败结果回填，循环据此继续、由轮数上限兜底（FR-008）。
  */
+@edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+    value = "EI_EXPOSE_REP2",
+    justification = "确认误报：InteractionStore 是注入的共享协作者，本类不返回它、也不暴露其内部集合。")
 public final class ToolExecutor {
 
   private static final String UNKNOWN_TOOL_PREFIX = "未注册的工具：";
   private static final String PARSE_FAILURE_PREFIX = "工具入参解析失败：";
   private static final String EXECUTION_FAILURE_PREFIX = "工具执行异常：";
+  private static final String ASK_USER_TOOL = "ask_user";
+  private static final String FIELD_SELECTED_OPTION = "selectedOption";
+  private static final String FIELD_ANSWER_TEXT = "answerText";
+  private static final String FIELD_NOTE = "note";
 
   /** 线程安全只读实例，全类共用一个（research 附录 A）。 */
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -213,7 +220,7 @@ public final class ToolExecutor {
    * @param sessionId 会话标识
    * @param call 模型工具调用
    * @return 非挂起路径的工具结果
-   * @throws RunSuspendSignal 需要人工答复或审批
+   * @throws RunSuspendException 需要人工答复或审批
    */
   public ToolResult executeInteractive(String sessionId, ToolCallRequest call) {
     RunContext context = RunContext.current();
@@ -224,10 +231,11 @@ public final class ToolExecutor {
     if (!decision.allowed()) {
       return execute(sessionId, call);
     }
-    if ("ask_user".equals(call.name())) {
+    if (ASK_USER_TOOL.equals(call.name())) {
       InteractionQuestionPayload payload = questionPayload(call.argumentsJson());
       if (payload != null) {
-        throw new RunSuspendSignal(InteractionType.QUESTION, call, payload, null, toJson(payload));
+        throw new RunSuspendException(
+            InteractionType.QUESTION, call, payload, null, toJson(payload));
       }
       return execute(sessionId, call);
     }
@@ -235,7 +243,7 @@ public final class ToolExecutor {
     if (policy.requiresApproval(call.name())) {
       ResolvedTarget target = resolve(call).orElse(null);
       if (target != null) {
-        throw new RunSuspendSignal(InteractionType.APPROVAL, call, null, target, toJson(target));
+        throw new RunSuspendException(InteractionType.APPROVAL, call, null, target, toJson(target));
       }
     }
     return execute(sessionId, call);
@@ -290,7 +298,8 @@ public final class ToolExecutor {
       closeInteraction(interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "TARGET_DRIFT");
       InteractionPolicy policy = policy(context);
       if (current != null && policy.repromptOnTargetDrift()) {
-        throw new RunSuspendSignal(InteractionType.APPROVAL, call, null, current, toJson(current));
+        throw new RunSuspendException(
+            InteractionType.APPROVAL, call, null, current, toJson(current));
       }
       return auditedFailure(sessionId, call, "审批目标已变化，拒绝执行", false);
     }
@@ -416,7 +425,7 @@ public final class ToolExecutor {
       if (interaction.decisionPayloadJson() != null
           && !interaction.decisionPayloadJson().isBlank()) {
         JsonNode node = MAPPER.readTree(interaction.decisionPayloadJson());
-        for (String field : List.of("selectedOption", "answerText", "note")) {
+        for (String field : List.of(FIELD_SELECTED_OPTION, FIELD_ANSWER_TEXT, FIELD_NOTE)) {
           String value = text(node, field);
           if (value != null && !value.isBlank()) {
             parts.add(value);

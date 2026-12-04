@@ -164,7 +164,8 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(com.sableos.core.interaction.InteractionConflictException.class)
   public ResponseEntity<ApiResponse<Void>> handleInteractionConflict(
       com.sableos.core.interaction.InteractionConflictException ex) {
-    LOG.warn("Interaction conflict: {} ({})", sanitize(ex.getMessage()), ex.conflictCode());
+    LOG.warn(
+        "Interaction conflict: {} ({})", sanitize(ex.getMessage()), sanitize(ex.conflictCode()));
     return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
@@ -178,9 +179,9 @@ public class GlobalExceptionHandler {
 
   /** 404 — 022：交互请求关联的运行不存在。 */
   @ExceptionHandler(
-      com.sableos.core.interaction.DefaultInteractionService.MissingRunException.class)
+      com.sableos.core.interaction.DefaultInteractionServiceImpl.MissingRunException.class)
   public ResponseEntity<ApiResponse<Void>> handleInteractionRunMissing(
-      com.sableos.core.interaction.DefaultInteractionService.MissingRunException ex) {
+      com.sableos.core.interaction.DefaultInteractionServiceImpl.MissingRunException ex) {
     LOG.warn("Interaction run not found: {}", sanitize(ex.getMessage()));
     return error(HttpStatus.NOT_FOUND, "运行不存在");
   }

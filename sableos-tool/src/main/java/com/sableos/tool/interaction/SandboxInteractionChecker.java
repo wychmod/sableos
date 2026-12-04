@@ -8,12 +8,19 @@ import com.sableos.core.notify.NotifyChannelView;
 import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.SandboxAction;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.Set;
 
 /** 批准动作执行前的沙箱预检：用与正式执行相同的白名单校验人工批准的目标。 */
+@SuppressFBWarnings(
+    value = "EI_EXPOSE_REP2",
+    justification = "确认误报：Sandbox 与 NotifyChannelStore 均为注入的共享协作者，本类不返回它们。")
 public final class SandboxInteractionChecker implements InteractionSandboxChecker {
 
   private static final String DEFAULT_CHANNEL = "default";
+  private static final String NOTIFY_TOOL = "notify";
+  private static final String SHELL_TOOL = "shell";
+  private static final String SHELL_EXEC_TOOL = "shell_exec";
   private static final Set<String> HTTP_TOOLS = Set.of("http_get", "http_post", "web_fetch");
   private static final Set<String> FILE_TOOLS = Set.of("write_file", "edit_file", "multi_edit");
 
@@ -33,7 +40,7 @@ public final class SandboxInteractionChecker implements InteractionSandboxChecke
       enforce(ActionType.HTTP_REQUEST, TargetResolverSupport.text(args, "url"));
       return;
     }
-    if ("notify".equals(toolName)) {
+    if (NOTIFY_TOOL.equals(toolName)) {
       enforce(ActionType.HTTP_REQUEST, notifyUrl(TargetResolverSupport.text(args, "channel")));
       return;
     }
@@ -41,7 +48,7 @@ public final class SandboxInteractionChecker implements InteractionSandboxChecke
       enforce(ActionType.FILE_WRITE, TargetResolverSupport.text(args, "path"));
       return;
     }
-    if ("shell".equals(toolName) || "shell_exec".equals(toolName)) {
+    if (SHELL_TOOL.equals(toolName) || SHELL_EXEC_TOOL.equals(toolName)) {
       String executable = TargetResolverSupport.text(args, "executable");
       if (executable == null) {
         executable = TargetResolverSupport.text(args, "command");

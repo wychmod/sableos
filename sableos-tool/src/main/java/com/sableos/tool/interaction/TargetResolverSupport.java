@@ -1,5 +1,6 @@
 package com.sableos.tool.interaction;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.interaction.CompositeTargetVersionResolver;
@@ -18,7 +19,7 @@ final class TargetResolverSupport {
     }
     try {
       return MAPPER.readTree(json);
-    } catch (Exception ignored) {
+    } catch (JsonProcessingException ignored) {
       return MAPPER.createObjectNode();
     }
   }

@@ -1,5 +1,6 @@
 package com.sableos.storage;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.interaction.ExecutionOutcome;
@@ -190,7 +191,7 @@ public class JpaInteractionStore implements InteractionStore {
     }
     try {
       return MAPPER.readValue(json, STRING_SET);
-    } catch (Exception ignored) {
+    } catch (JsonProcessingException ignored) {
       return Set.of();
     }
   }
@@ -198,7 +199,7 @@ public class JpaInteractionStore implements InteractionStore {
   private static String json(Set<String> values) {
     try {
       return MAPPER.writeValueAsString(values == null ? Set.of() : values);
-    } catch (Exception ignored) {
+    } catch (JsonProcessingException ignored) {
       return "[]";
     }
   }

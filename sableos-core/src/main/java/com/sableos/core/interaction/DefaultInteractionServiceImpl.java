@@ -1,5 +1,6 @@
 package com.sableos.core.interaction;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.run.RunCoordinator;
 import com.sableos.core.run.RunRecord;
@@ -7,6 +8,7 @@ import com.sableos.core.run.RunStatus;
 import com.sableos.core.run.RunStore;
 import com.sableos.core.security.AccessAuthorizer;
 import com.sableos.core.security.Principal;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -16,9 +18,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** 交互请求的默认实现：鉴权、惰性到期、乐观锁决定、恢复调度与启动期对账。 */
-public final class DefaultInteractionService implements InteractionService {
+@SuppressFBWarnings(
+    value = "EI_EXPOSE_REP2",
+    justification =
+        "确认误报：InteractionStore / RunStore / RunCoordinator 等均为注入的共享协作者，本类不返回它们、也不暴露其内部集合；"
+            + "撤销条件：一旦新增暴露上述字段的 getter 或 public 字段，须重新评估。")
+public final class DefaultInteractionServiceImpl implements InteractionService {
 
-  private static final Logger LOG = LoggerFactory.getLogger(DefaultInteractionService.class);
+  private static final Logger LOG = LoggerFactory.getLogger(DefaultInteractionServiceImpl.class);
   private static final int MAX_ANSWER_TEXT = 8192;
   private static final int MAX_NOTE = 2000;
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -32,7 +39,7 @@ public final class DefaultInteractionService implements InteractionService {
   private final ActionReconciliationProbe reconciliationProbe;
   private final Clock clock;
 
-  public DefaultInteractionService(
+  public DefaultInteractionServiceImpl(
       InteractionStore interactionStore,
       RunStore runStore,
       RunCoordinator runCoordinator,
@@ -138,7 +145,8 @@ public final class DefaultInteractionService implements InteractionService {
                       "RUN_CANCELLED",
                       clock.instant());
               if (!closed) {
-                LOG.debug("取消联动未赢得 CAS：requestId={}", pending.requestId());
+                LOG.debug(
+                    "取消联动未赢得 CAS：requestId={}", pending.requestId().replaceAll("[\r\n]", "_"));
               }
             });
   }
@@ -320,7 +328,7 @@ public final class DefaultInteractionService implements InteractionService {
       List<String> result = new java.util.ArrayList<>();
       options.forEach(item -> result.add(item.asText()));
       return result;
-    } catch (Exception ignored) {
+    } catch (JsonProcessingException ignored) {
       return List.of();
     }
   }
@@ -349,7 +357,7 @@ public final class DefaultInteractionService implements InteractionService {
   private static String normalization(String json) {
     try {
       return MAPPER.writeValueAsString(MAPPER.readTree(json));
-    } catch (Exception ignored) {
+    } catch (JsonProcessingException ignored) {
       return json;
     }
   }

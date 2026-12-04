@@ -1,5 +1,6 @@
 package com.sableos.boot.interaction;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.agent.AgentService;
@@ -14,11 +15,15 @@ import com.sableos.core.run.RunStore;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.trace.TraceContext;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.task.AsyncTaskExecutor;
 
 /** 022：决定生效后在独立线程打开同一运行上下文并恢复 ReAct 循环。 */
+@SuppressFBWarnings(
+    value = "EI_EXPOSE_REP2",
+    justification = "确认误报：RunStore / InteractionStore 等均为注入的共享协作者，本类不返回它们。")
 public final class InteractionResumeSchedulerImpl implements InteractionResumeScheduler {
 
   private static final Logger LOG = LoggerFactory.getLogger(InteractionResumeSchedulerImpl.class);
@@ -49,13 +54,21 @@ public final class InteractionResumeSchedulerImpl implements InteractionResumeSc
   }
 
   @Override
+  @SuppressFBWarnings(
+      value = "CRLF_INJECTION_LOGS",
+      justification =
+          "确认误报：runId / requestId 已在日志内联净化；error 仅用于输出堆栈，不拼入消息模板。" + "撤销条件：新增未净化的用户可控字符串入日志。")
   public void schedule(String runId, String requestId, String suspendedStateJson) {
     executor.execute(
         () -> {
           try {
             resume(runId, requestId, suspendedStateJson);
           } catch (RuntimeException error) {
-            LOG.error("交互恢复失败：runId={} requestId={}", runId, requestId, error);
+            LOG.error(
+                "交互恢复失败：runId={} requestId={}",
+                runId.replaceAll("[\r\n]", "_"),
+                requestId.replaceAll("[\r\n]", "_"),
+                error);
             runCoordinator.fail(runId, error);
           }
         });
@@ -78,7 +91,7 @@ public final class InteractionResumeSchedulerImpl implements InteractionResumeSc
     SuspendedRunState state;
     try {
       state = mapper.readValue(stateJson, SuspendedRunState.class);
-    } catch (Exception error) {
+    } catch (JsonProcessingException error) {
       throw new IllegalStateException("RESUME_STATE_INVALID", error);
     }
     Session session =

@@ -41,19 +41,20 @@ public class InteractionProperties {
   }
 
   public List<String> getApprovalRequiredTools() {
-    return approvalRequiredTools;
+    return List.copyOf(approvalRequiredTools);
   }
 
   public void setApprovalRequiredTools(List<String> approvalRequiredTools) {
-    this.approvalRequiredTools = approvalRequiredTools;
+    this.approvalRequiredTools =
+        approvalRequiredTools == null ? new ArrayList<>() : new ArrayList<>(approvalRequiredTools);
   }
 
   public List<String> getApproverRoles() {
-    return approverRoles;
+    return List.copyOf(approverRoles);
   }
 
   public void setApproverRoles(List<String> approverRoles) {
-    this.approverRoles = approverRoles;
+    this.approverRoles = approverRoles == null ? new ArrayList<>() : new ArrayList<>(approverRoles);
   }
 
   public boolean isRepromptOnTargetDrift() {

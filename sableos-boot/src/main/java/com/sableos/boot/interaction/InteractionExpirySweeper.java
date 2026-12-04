@@ -24,6 +24,7 @@ public final class InteractionExpirySweeper {
   }
 
   @PostConstruct
+  @SuppressWarnings("PMD.ThreadPoolCreationRule") // 单守护线程定时扫描，无池参数可配，非 P3C 针对的固定线程池反模式。
   public void start() {
     executor =
         Executors.newSingleThreadScheduledExecutor(

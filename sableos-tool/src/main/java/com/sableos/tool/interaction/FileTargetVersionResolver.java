@@ -52,7 +52,8 @@ public final class FileTargetVersionResolver implements TargetVersionResolver {
       if (bytes.length > MAX_HASH_BYTES) {
         return "size:" + bytes.length;
       }
-      return "sha256:" + TargetResolverSupport.hash(new String(bytes));
+      return "sha256:"
+          + TargetResolverSupport.hash(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
     } catch (IOException e) {
       return "unreadable";
     }

@@ -12,7 +12,7 @@ import com.sableos.core.interaction.InteractionStore;
 import com.sableos.core.interaction.InteractionType;
 import com.sableos.core.interaction.ResolvedTarget;
 import com.sableos.core.interaction.RunInteraction;
-import com.sableos.core.interaction.RunSuspendSignal;
+import com.sableos.core.interaction.RunSuspendException;
 import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
@@ -108,6 +108,11 @@ public final class AgentService {
    * @param interactionStore 等待请求持久化
    * @param clock 可控时钟
    */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：ProfileRegistry 与 InteractionStore 是注入的协作者引用，本类不暴露它们也不返回其内部集合；"
+              + "撤销条件：新增暴露上述字段的 getter 或 public 字段。")
   public AgentService(
       ProfileRegistry profileRegistry,
       ReActLoop reActLoop,
@@ -286,7 +291,7 @@ public final class AgentService {
   }
 
   private void suspend(
-      Session session, SuspendedRunState state, RunSuspendSignal signal, String runId) {
+      Session session, SuspendedRunState state, RunSuspendException signal, String runId) {
     sessionStore.save(session);
     SuspendedRunState persisted = state.withExpectedSessionHistoryVersion(session.historyVersion());
     RunContext context = RunContext.current();
@@ -356,7 +361,7 @@ public final class AgentService {
   }
 
   private static Map<String, Object> waitingPayload(
-      RunInteraction interaction, RunSuspendSignal signal, RunContext context) {
+      RunInteraction interaction, RunSuspendException signal, RunContext context) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("requestId", interaction.requestId());
     payload.put("interactionType", interaction.type().name());

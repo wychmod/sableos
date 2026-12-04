@@ -49,8 +49,8 @@ class DefaultInteractionServiceTest {
           false);
   private final AccessAuthorizer authorizer = new DefaultAccessAuthorizer(false);
   private final List<String> resumed = new ArrayList<>();
-  private final DefaultInteractionService service =
-      new DefaultInteractionService(
+  private final DefaultInteractionServiceImpl service =
+      new DefaultInteractionServiceImpl(
           interactions,
           runs,
           coordinator,

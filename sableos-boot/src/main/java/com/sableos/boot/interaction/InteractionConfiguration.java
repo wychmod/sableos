@@ -2,7 +2,7 @@ package com.sableos.boot.interaction;
 
 import com.sableos.core.agent.AgentService;
 import com.sableos.core.interaction.CompositeTargetVersionResolver;
-import com.sableos.core.interaction.DefaultInteractionService;
+import com.sableos.core.interaction.DefaultInteractionServiceImpl;
 import com.sableos.core.interaction.InteractionPolicy;
 import com.sableos.core.interaction.InteractionResumeScheduler;
 import com.sableos.core.interaction.InteractionSandboxChecker;
@@ -29,7 +29,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.core.task.AsyncTaskExecutor;
 
 /** 022：交互领域、目标版本解析、沙箱预检、恢复调度与服务装配。 */
@@ -71,7 +70,7 @@ public class InteractionConfiguration {
   @Bean
   public InteractionResumeScheduler interactionResumeScheduler(
       @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor agentCallTaskExecutor,
-      @Lazy AgentService agentService,
+      AgentService agentService,
       SessionManager sessionManager,
       RunStore runStore,
       InteractionStore interactionStore,
@@ -94,7 +93,7 @@ public class InteractionConfiguration {
       InteractionPolicy interactionPolicy,
       InteractionResumeScheduler interactionResumeScheduler,
       Clock clock) {
-    return new DefaultInteractionService(
+    return new DefaultInteractionServiceImpl(
         interactionStore,
         runStore,
         runCoordinator,

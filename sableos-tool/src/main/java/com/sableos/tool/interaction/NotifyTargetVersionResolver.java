@@ -5,9 +5,13 @@ import com.sableos.core.interaction.ResolvedTarget;
 import com.sableos.core.interaction.TargetVersionResolver;
 import com.sableos.core.notify.NotifyChannelStore;
 import com.sableos.core.notify.NotifyChannelView;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.Optional;
 
 /** notify 工具的目标版本：解析后的实际渠道 URL + 渠道配置哈希。 */
+@SuppressFBWarnings(
+    value = "EI_EXPOSE_REP2",
+    justification = "确认误报：NotifyChannelStore 是注入的共享协作者，本类不返回它、也不暴露其内部集合。")
 public final class NotifyTargetVersionResolver implements TargetVersionResolver {
 
   private static final String DEFAULT_CHANNEL = "default";

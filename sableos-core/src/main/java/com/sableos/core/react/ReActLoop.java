@@ -1,7 +1,7 @@
 package com.sableos.core.react;
 
 import com.sableos.core.interaction.RunInteraction;
-import com.sableos.core.interaction.RunSuspendSignal;
+import com.sableos.core.interaction.RunSuspendException;
 import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.prompt.BudgetExceededException;
@@ -52,7 +52,10 @@ public final class ReActLoop {
 
     record Finished(String reply) implements ReActOutcome {}
 
-    record Suspended(SuspendedRunState state, RunSuspendSignal signal) implements ReActOutcome {}
+    @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+        value = {"EI_EXPOSE_REP", "EI_EXPOSE_REP2"},
+        justification = "确认误报：Suspended 只在同一次执行内传递挂起信号与快照，不跨线程共享也不对外暴露。")
+    record Suspended(SuspendedRunState state, RunSuspendException signal) implements ReActOutcome {}
   }
 
   private static final Logger LOG = LoggerFactory.getLogger(ReActLoop.class);
@@ -170,7 +173,7 @@ public final class ReActLoop {
       ToolResult result;
       try {
         result = toolExecutor.applyInteraction(session.id(), call, interaction);
-      } catch (RunSuspendSignal signal) {
+      } catch (RunSuspendException signal) {
         return new ReActLoop.ReActOutcome.Suspended(
             snapshotState(
                 session,
@@ -240,7 +243,7 @@ public final class ReActLoop {
           session.appendToolResult(call.id(), call.name(), result);
           done.add(new SuspendedRunState.CompletedToolCallResult(call.id(), call.name(), result));
           index++;
-        } catch (RunSuspendSignal signal) {
+        } catch (RunSuspendException signal) {
           SuspendedRunState state =
               snapshotState(session, calls, index, done, signal, iteration, maxIterations, 60_000L);
           return new ReActLoop.ReActOutcome.Suspended(state, signal);
@@ -261,7 +264,7 @@ public final class ReActLoop {
       List<ToolCallRequest> calls,
       int index,
       List<SuspendedRunState.CompletedToolCallResult> completed,
-      RunSuspendSignal signal,
+      RunSuspendException signal,
       int iteration,
       int maxIterations,
       long budget) {

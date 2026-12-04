@@ -1,5 +1,6 @@
 package com.sableos.core.interaction;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.security.SensitiveDataSanitizer;
@@ -59,7 +60,7 @@ public final class CompositeTargetVersionResolver implements TargetVersionResolv
     try {
       JsonNode node = MAPPER.readTree(rawArgumentsJson);
       return MAPPER.writeValueAsString(sort(node));
-    } catch (Exception ignored) {
+    } catch (JsonProcessingException ignored) {
       return rawArgumentsJson;
     }
   }

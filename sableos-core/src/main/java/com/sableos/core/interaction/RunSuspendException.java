@@ -1,9 +1,13 @@
 package com.sableos.core.interaction;
 
 import com.sableos.core.provider.ToolCallRequest;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /** 协作式挂起信号：仅在交互运行路径内部由工具执行层透传至 ReActLoop。 */
-public final class RunSuspendSignal extends RuntimeException {
+@SuppressFBWarnings(
+    value = "SE_BAD_FIELD",
+    justification = "确认误报：该信号只在进程内透传、从不序列化，挂起状态另由 SuspendedRunState 持久化。")
+public final class RunSuspendException extends RuntimeException {
 
   private final InteractionType interactionType;
   private final ToolCallRequest toolCall;
@@ -11,7 +15,7 @@ public final class RunSuspendSignal extends RuntimeException {
   private final ResolvedTarget resolvedTarget;
   private final String promptPayloadJson;
 
-  public RunSuspendSignal(
+  public RunSuspendException(
       InteractionType interactionType,
       ToolCallRequest toolCall,
       InteractionQuestionPayload questionPayload,

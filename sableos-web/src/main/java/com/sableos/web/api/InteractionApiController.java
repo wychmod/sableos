@@ -47,7 +47,8 @@ public class InteractionApiController {
     InteractionDecisionType type =
         request == null || request.decision() == null
             ? null
-            : InteractionDecisionType.valueOf(request.decision().trim().toUpperCase());
+            : InteractionDecisionType.valueOf(
+                request.decision().trim().toUpperCase(java.util.Locale.ROOT));
     InteractionDecision decision =
         new InteractionDecision(
             type,
