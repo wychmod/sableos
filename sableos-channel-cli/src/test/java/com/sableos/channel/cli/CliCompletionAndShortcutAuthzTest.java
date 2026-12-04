@@ -114,6 +114,60 @@ class CliCompletionAndShortcutAuthzTest {
   }
 
   @Test
+  @DisplayName("已授权 /read-report 展开后仍用原会话与原授权，未授权工具零授权")
+  void authorizedShortcutKeepsOriginalSessionAndDoesNotWidenGrant() {
+    Profile profile =
+        new Profile(
+            "agent-alpha", "测试", null, null, List.of("file_read"), null, null, null, null, null);
+    when(profiles.get("agent-alpha")).thenReturn(profile);
+    when(authorization.authorizeExecution(any(), any(), eq("file_read")))
+        .thenReturn(ToolAuthorizationDecision.allow());
+    TerminalShortcutCommand readReport =
+        new TerminalShortcutCommand(
+            "read-report",
+            "读取报告",
+            ShortcutKind.CUSTOM_TOOL,
+            null,
+            "file_read",
+            Set.of("file_read"),
+            Map.of("path", "docs/report-public.md"),
+            true);
+    ShortcutCommandRegistry registry =
+        new ShortcutCommandRegistry(List.of(readReport), authorization);
+    Session session = new Session("cli:user-a:agent-alpha:current", "agent-alpha", "cli", "user-a");
+    when(sessionManager.open("cli", "user-a", "agent-alpha", OpenIntent.USAGE)).thenReturn(session);
+
+    CliChannel channel =
+        new CliChannel(
+            agentService,
+            sessionManager,
+            new CliChannelDependencies(
+                null, null, null, registry, profiles, auditor, Principal.ANONYMOUS));
+    channel.run(
+        new CliChatOptions(
+            "agent-alpha",
+            "user-a",
+            false,
+            null,
+            false,
+            null,
+            null,
+            null,
+            TerminalRenderMode.PLAIN,
+            20),
+        new SequentialTerminalInputArbiter(
+            new BufferedReader(new StringReader("/read-report\n/quit\n")),
+            new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8)),
+        new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+
+    ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+    // 展开后仍交给同一个会话（同一 Profile + ToolGrant），CLI 不因命令而扩权。
+    verify(agentService).process(eq(session), prompt.capture());
+    assertThat(prompt.getValue()).contains("file_read").contains("docs/report-public.md");
+    verify(authorization, never()).authorizeExecution(any(), any(), eq("shell_exec"));
+  }
+
+  @Test
   @DisplayName("CUSTOM_TOOL 快捷命令应用 defaultArgs，用户同名参数覆盖默认值")
   void customToolAppliesDefaultArgsAndUserOverride() {
     Profile profile =

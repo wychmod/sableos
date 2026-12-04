@@ -34,9 +34,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -112,6 +114,102 @@ class CliRunEventRenderingAndInputTest {
         .get()
         .extracting(RunRecord::status)
         .isEqualTo(RunStatus.COMPLETED);
+  }
+
+  @Test
+  @DisplayName("事件按 seq 有序渲染、未知非终态事件静默跳过，第二轮对话继续且 /quit 干净退出")
+  void rendersInSeqOrderSkipsUnknownEventsAndContinuesSecondTurn() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    PrintStream out = new PrintStream(buf, true, StandardCharsets.UTF_8);
+    SequentialTerminalInputArbiter arbiter =
+        new SequentialTerminalInputArbiter(
+            new BufferedReader(new StringReader("第一句\nstaging\n继续下一步\n/quit\n")), out);
+
+    RunEventBus bus = new RunEventBus(256);
+    InMemoryRunStore store = new InMemoryRunStore();
+    RunCoordinator coordinator =
+        new RunCoordinator(store, bus, Clock.systemUTC(), Duration.ofMinutes(5), null, false);
+    AgentService agentService = mock(AgentService.class);
+    SessionManager sessionManager = mock(SessionManager.class);
+    Session session = new Session("cli:user-a:agent-alpha:current", "agent-alpha", "cli", "user-a");
+    when(sessionManager.open("cli", "user-a", "agent-alpha", OpenIntent.USAGE)).thenReturn(session);
+    AtomicInteger turn = new AtomicInteger();
+    when(agentService.process(eq(session), anyString()))
+        .thenAnswer(
+            invocation -> {
+              String message = invocation.getArgument(1, String.class);
+              RunContext context = RunContext.current();
+              if (turn.getAndIncrement() == 0) {
+                context.eventSink().emit(RunEventType.TEXT_DELTA, Map.of("text", "第一段进度\n"));
+                context.eventSink().emit(RunEventType.TOOL_STARTED, Map.of("toolName", "ask_user"));
+                String answer = ask(arbiter, "请确认部署环境?");
+                context
+                    .eventSink()
+                    .emit(
+                        RunEventType.TOOL_FINISHED,
+                        Map.of("toolName", "ask_user", "success", true, "durationMs", 5));
+                // 渲染器不认识的前向扩展事件：必须静默跳过，既不抛错也不打断后续事件。
+                context
+                    .eventSink()
+                    .emit(
+                        RunEventType.RECOVERY_STAGE, Map.of("stage", "unknown-forward-extension"));
+                context
+                    .eventSink()
+                    .emit(RunEventType.TEXT_DELTA, Map.of("text", "回答已收到：" + answer + "\n"));
+              } else {
+                context
+                    .eventSink()
+                    .emit(RunEventType.TEXT_DELTA, Map.of("text", "第二轮回复：" + message + "\n"));
+              }
+              coordinator.complete(context.runId());
+              return "最终回复";
+            });
+
+    CliChannel channel =
+        new CliChannel(
+            agentService,
+            sessionManager,
+            new CliChannelDependencies(
+                coordinator, bus, null, null, null, null, Principal.ANONYMOUS));
+    channel.run(
+        new CliChatOptions(
+            "agent-alpha",
+            "user-a",
+            false,
+            null,
+            false,
+            null,
+            null,
+            null,
+            TerminalRenderMode.PLAIN,
+            20),
+        arbiter,
+        out);
+
+    String printed = buf.toString(StandardCharsets.UTF_8);
+    int firstText = printed.indexOf("第一段进度");
+    int toolStarted = printed.indexOf("[工具] ask_user 执行中...");
+    int askPrompt = printed.indexOf("[Agent 提问]");
+    int toolFinished = printed.indexOf("[工具] ask_user 成功");
+    int secondText = printed.indexOf("回答已收到：staging");
+    int secondTurn = printed.indexOf("第二轮回复：继续下一步");
+    assertThat(firstText).isGreaterThanOrEqualTo(0);
+    assertThat(toolStarted).isGreaterThan(firstText);
+    assertThat(askPrompt).isGreaterThan(toolStarted);
+    assertThat(toolFinished).isGreaterThan(askPrompt);
+    assertThat(secondText).isGreaterThan(toolFinished);
+    assertThat(secondTurn).isGreaterThan(secondText);
+    assertThat(printed)
+        .doesNotContain("unknown-forward-extension")
+        .doesNotContain("\u001B")
+        .doesNotContain("[运行结束:")
+        .contains("再见。");
+    verify(agentService, times(1)).process(session, "第一句");
+    verify(agentService, times(1)).process(session, "继续下一步");
+    verify(agentService, never()).process(eq(session), eq("staging"));
+    assertThat(store.all())
+        .hasSize(2)
+        .allSatisfy(record -> assertThat(record.status()).isEqualTo(RunStatus.COMPLETED));
   }
 
   @Test
@@ -244,6 +342,10 @@ class CliRunEventRenderingAndInputTest {
 
     String lastRunId() {
       return records.keySet().stream().reduce((first, second) -> second).orElseThrow();
+    }
+
+    List<RunRecord> all() {
+      return List.copyOf(records.values());
     }
 
     private static RunRecord copy(

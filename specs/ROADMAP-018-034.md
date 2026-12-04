@@ -1,6 +1,6 @@
 # SableOS 018–034 串行开发待办
 
-> 当前进度 **4 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
+> 当前进度 **6 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
 
 ## 1. 开发顺序
 
@@ -23,9 +23,9 @@
 
 ### 第二批 · 交互、委派与文件安全
 
-- [ ] **05 · 026 CLI 与会话体验** — 前置 017、018、021 · 无新增迁移
+- [x] **05 · 026 CLI 与会话体验** — 前置 017、018、021 · 无新增迁移
 
-  跑通按可见范围搜索、分页、选择和继续会话，以及 CLI 运行进度、终端问答与快捷命令权限。此项可独立于 Web 审批交付。[实施计划](026-cli-interactive-experience/plan.md) · [验收指南](026-cli-interactive-experience/quickstart.md)
+  跑通按可见范围搜索、分页、选择和继续会话，以及 CLI 运行进度、终端问答与快捷命令权限。此项可独立于 Web 审批交付。[实施计划](026-cli-interactive-experience/plan.md) · [验收指南](026-cli-interactive-experience/quickstart.md) · [验收报告](026-cli-interactive-experience/acceptance-report.md)
 - [x] **06 · 022 Web 提问与审批** — 前置 017、018、021 · **V11**
 
   在 018 接入的两个管理台入口交付 Agent 提问、用户答复和审批。演示提问挂起、答复后继续原运行、批准后执行前复检，以及拒绝、超时、重复决策和重启后的处理。[实施计划](022-web-interaction-approval/plan.md) · [验收指南](022-web-interaction-approval/quickstart.md)

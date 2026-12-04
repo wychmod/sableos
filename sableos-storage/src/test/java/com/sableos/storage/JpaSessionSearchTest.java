@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.sableos.core.security.Principal;
 import com.sableos.core.security.PrincipalType;
 import com.sableos.core.session.InvalidSessionCursorException;
+import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionListItem;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionPage;
@@ -216,6 +217,49 @@ class JpaSessionSearchTest {
     assertThat(page.hasMore()).isFalse();
     assertThat(page.nextCursor()).isNull();
     assertThat(repository.count()).isEqualTo(before);
+  }
+
+  @Test
+  @DisplayName("排在第 108 位的旧会话超出默认 100 条窗口，只能靠搜索分页命中")
+  void targetBeyondDefaultWindowIsOnlyReachableBySearch() {
+    for (int index = 0; index < 120; index++) {
+      save(
+          "session-" + String.format("%03d", index),
+          "agent-alpha",
+          BASE.plusSeconds(index),
+          "unprotected",
+          null,
+          "active");
+    }
+    // 比 session-012 新、比 session-013 旧：降序整体排第 108 位（其前有 107 条更新的会话）。
+    save(
+        "target-old-108",
+        "agent-alpha",
+        BASE.plusSeconds(12).plusMillis(500),
+        "unprotected",
+        null,
+        "active");
+
+    List<Session> defaultWindow = sessionManager.listRecentVisible(100, null, USER_A);
+    assertThat(defaultWindow).hasSize(100);
+    assertThat(defaultWindow).extracting(Session::id).doesNotContain("target-old-108");
+
+    List<String> paged = new ArrayList<>();
+    String cursor = null;
+    do {
+      SessionPage page =
+          sessionManager.search(new SessionQuery(null, null, null, null, null, cursor, 20), USER_A);
+      paged.addAll(ids(page));
+      cursor = page.nextCursor();
+    } while (cursor != null);
+
+    assertThat(paged).hasSize(121);
+    assertThat(paged.indexOf("target-old-108")).isEqualTo(107);
+    assertThat(
+            ids(
+                sessionManager.search(
+                    new SessionQuery("target-old", null, null, null, null, null, 20), USER_A)))
+        .containsExactly("target-old-108");
   }
 
   private List<String> ids(SessionPage page) {

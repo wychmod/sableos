@@ -1,7 +1,9 @@
 package com.sableos.web.api;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -24,6 +26,7 @@ import com.sableos.core.session.SessionManager.OpenIntent;
 import com.sableos.web.GlobalExceptionHandler;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 /** 会话四端点的 HTTP 契约：校验、404、只调用一次统一入口、历史截断、软归档。 */
@@ -272,6 +276,81 @@ class SessionApiControllerTest {
     mvc.perform(delete("/api/v1/sessions/missing"))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.message").value("会话不存在: missing"));
+  }
+
+  @Test
+  @DisplayName("默认列表_无分页参数仍是 5 字段数组形状，且不泄露他人受保护会话")
+  void defaultListKeepsArrayShapeAndHidesProtectedSessions() throws Exception {
+    List<Session> all = new ArrayList<>();
+    for (int index = 0; index < 5; index++) {
+      all.add(protectedSession("web:user-b:default:secret-" + index, "user-b"));
+    }
+    for (int index = 0; index < 120; index++) {
+      all.add(openSession("web:alice:default:open-" + index));
+    }
+    stubListRecent(all);
+
+    MvcResult result =
+        mvc.perform(get("/api/v1/sessions"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value(0))
+            .andExpect(jsonPath("$.data").isArray())
+            .andExpect(jsonPath("$.data", hasSize(95)))
+            .andExpect(jsonPath("$.data[0].id").value("web:alice:default:open-0"))
+            .andExpect(jsonPath("$.data[0].messages").doesNotExist())
+            .andReturn();
+
+    assertThat(result.getResponse().getContentAsString(StandardCharsets.UTF_8))
+        .contains("\"code\"")
+        .contains("\"message\"")
+        .contains("\"data\"")
+        .contains("\"timestamp\"")
+        .contains("\"traceId\"")
+        .doesNotContain("secret-")
+        .doesNotContain("nextCursor");
+    verify(sessionManager).listRecent(ApiConstraints.MAX_SESSION_LIST, null);
+  }
+
+  @Test
+  @DisplayName("默认列表_120 条样本仍只返回 100 条（上限由存储侧截断）")
+  void defaultListIsCappedAtHundred() throws Exception {
+    List<Session> all = new ArrayList<>();
+    for (int index = 0; index < 120; index++) {
+      all.add(openSession("web:alice:default:open-" + index));
+    }
+    stubListRecent(all);
+
+    mvc.perform(get("/api/v1/sessions"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data", hasSize(100)));
+  }
+
+  /** 存储侧按 limit 截断、可见性过滤走 {@code SessionManager} 的默认实现。 */
+  private void stubListRecent(List<Session> all) {
+    when(sessionManager.listRecent(anyInt(), isNull()))
+        .thenAnswer(
+            invocation -> all.stream().limit(invocation.getArgument(0, Integer.class)).toList());
+    when(sessionManager.listRecentVisible(anyInt(), any(), any())).thenCallRealMethod();
+  }
+
+  private static Session openSession(String id) {
+    return Session.rehydrate(
+        id, "default", "web", "alice", "active", Instant.now(), Instant.now(), null);
+  }
+
+  private static Session protectedSession(String id, String owner) {
+    return Session.rehydrate(
+        id,
+        "default",
+        "web",
+        "user-b",
+        "active",
+        Instant.now(),
+        Instant.now(),
+        null,
+        owner,
+        SessionVisibility.PROTECTED,
+        0L);
   }
 
   private static Session newSession() {

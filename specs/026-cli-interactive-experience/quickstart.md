@@ -9,8 +9,8 @@
 ### TC-026-01 · 搜索、分页和继续（FR-001、FR-002、SC-001）
 
 - **测试类**：
-  - `sableos-storage/src/test/java/com/sableos/storage/JpaSessionSearchPaginationTest.java`
-  - `sableos-web/src/test/java/com/sableos/web/api/SessionSearchApiControllerTest.java`
+  - `sableos-storage/src/test/java/com/sableos/storage/JpaSessionSearchTest.java`
+  - `sableos-web/src/test/java/com/sableos/web/api/SessionSearchApiTest.java`
   - `sableos-channel-cli/src/test/java/com/sableos/channel/cli/CliInteractiveSessionSelectTest.java`
 - **前置夹具**：
   1. 隔离 SQLite 库应用 Flyway V1–V8 迁移后写入 **120 条会话**：
@@ -34,11 +34,12 @@
 ### TC-026-02 · 旧 CLI 与默认列表回归（FR-001、FR-003、SC-001）
 
 - **测试类**：
-  - `sableos-channel-cli/src/test/java/com/sableos/channel/cli/CliChannelTest.java`（既有）
+  - `sableos-channel-cli/src/test/java/com/sableos/channel/cli/CliChannelTest.java`（017 三意图回归 + 未知标识 / 冲突参数零新建）
   - `sableos-channel-cli/src/test/java/com/sableos/channel/cli/CliInteractiveSessionSelectTest.java`
-  - `sableos-cli/src/test/java/com/sableos/cli/command/ChatCommandTest.java`
+  - `sableos-cli/src/test/java/com/sableos/cli/command/ChatCommandTest.java`（冲突参数在启动运行时之前被拒）
   - `sableos-cli/src/test/java/com/sableos/cli/command/SessionListCommandTest.java`（既有 H2 回归）
-  - `sableos-web/src/test/java/com/sableos/web/api/SessionSearchApiControllerTest.java`
+  - `sableos-web/src/test/java/com/sableos/web/api/SessionApiControllerTest.java`（默认列表 5 字段数组形状、≤100、不泄露他人受保护会话）
+  - `sableos-storage/src/test/java/com/sableos/storage/SessionManagerTest.java`（既有 H2 回归：归档粘性按 `OpenIntent.USAGE` 另开且不改归档行）
 - **前置夹具**：
   - 活动粘性会话 `cli:u:default`、带原 ID 的归档会话 `cli:u:archived-agent`、未知 ID `cli:u:does-not-exist`，以及 120 条会话样本（含他人 `protected` 会话）。
 - **执行步骤**：
@@ -110,14 +111,14 @@
 mvn -B -pl sableos-core -Dtest="SessionCursorCodecTest,SequentialTerminalInputArbiterTest,WorkspacePathCompleterTest,ShortcutCommandRegistryTest" test
 
 # 2. Storage：120 条会话多维检索、Keyset 分页、权限过滤与失效游标
-mvn -B -pl sableos-storage -Dtest="JpaSessionSearchPaginationTest" test
+mvn -B -pl sableos-storage -Dtest="JpaSessionSearchTest,JpaSessionSearchPrecisionTest" test
 
 # 3. Channel-CLI：TC-026-01~04 核心交互与 017/CliChannelTest 回归
 mvn -B -pl sableos-channel-cli -Dtest="CliChannelTest,CliInteractiveSessionSelectTest,CliRunEventRenderingAndInputTest,CliCompletionAndShortcutAuthzTest" test
 
 # 4. CLI 与 Web：Picocli 选项、SessionListCommandTest 回归与 REST 搜索/默认列表回归
 mvn -B -pl sableos-cli -Dtest="ChatCommandTest,SessionListCommandTest" test
-mvn -B -pl sableos-web -Dtest="SessionSearchApiControllerTest" test
+mvn -B -pl sableos-web -Dtest="SessionSearchApiTest,SessionApiControllerTest" test
 ```
 
 ### 2.2 全量质量门禁（H5 必跑）
