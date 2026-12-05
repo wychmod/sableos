@@ -422,6 +422,14 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
+  /** 409 — 031：诊断读取期间 Profile 反复换代，调用方可手动重试重新观测。 */
+  @ExceptionHandler(com.sableos.core.diagnostics.DiagnosticsSnapshotConflictException.class)
+  public ResponseEntity<ApiResponse<Void>> handleDiagnosticsSnapshotConflict(
+      com.sableos.core.diagnostics.DiagnosticsSnapshotConflictException ex) {
+    LOG.warn("Agent diagnostics snapshot conflict");
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
   /** 503 — 模型提供方故障（核心阶段不做 fallback，直接暴露）。 */
   @ExceptionHandler(ProviderUnavailableException.class)
   public ResponseEntity<ApiResponse<Void>> handleProviderUnavailable(

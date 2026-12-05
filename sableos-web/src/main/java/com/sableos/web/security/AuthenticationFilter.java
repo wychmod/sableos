@@ -52,6 +52,8 @@ public class AuthenticationFilter extends OncePerRequestFilter {
 
   private void writeUnauthorized(HttpServletResponse response) throws IOException {
     response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+    // 凭证无效时请求不会进入 DispatcherServlet，MVC 拦截器补不了头；401 本身也不应被缓存。
+    response.setHeader("Cache-Control", "no-store");
     response.setContentType("application/json");
     objectMapper.writeValue(
         response.getOutputStream(), ApiResponse.error(401, "Authentication required"));

@@ -4,13 +4,23 @@ import com.sableos.core.agent.AgentLifecycleService;
 import com.sableos.core.agent.AgentLoader;
 import com.sableos.core.agent.AgentStore;
 import com.sableos.core.agent.WorkspaceWatcher;
+import com.sableos.core.context.ContextLoader;
+import com.sableos.core.diagnostics.AgentDiagnosticsService;
+import com.sableos.core.diagnostics.ProviderDiagnosticsSource;
+import com.sableos.core.mcp.McpServerRegistry;
 import com.sableos.core.profile.ProfileRegistry;
+import com.sableos.core.provider.ModelCapabilityRegistry;
 import com.sableos.core.provider.ProviderService;
 import com.sableos.core.scheduler.AgentScheduler;
+import com.sableos.core.security.AccessAuthorizer;
+import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.tool.SableTool;
+import com.sableos.core.tool.ToolAuthorizationService;
+import com.sableos.core.tool.ToolCatalog;
 import com.sableos.provider.ProvidersProperties;
 import com.sableos.tool.ToolRegistry;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -56,6 +66,41 @@ public class AgentConfiguration {
   @Bean
   public AgentStore agentStore(@Value("${workspace.root:.sableos}") String workspaceRoot) {
     return new AgentStore(Path.of(workspaceRoot));
+  }
+
+  /**
+   * 031：只读诊断聚合。
+   *
+   * <p>全部依赖都是 core 端口或既有装配产物：Provider 视图源由 ProviderConfiguration 提供，MCP 状态来自 028 同一权威注册表， 工具范围来自
+   * 021，能力来源来自 020。诊断不写审计、不执行工具、不重连 MCP。
+   */
+  @Bean
+  public AgentDiagnosticsService agentDiagnosticsService(
+      AccessAuthorizer accessAuthorizer,
+      ProfileRegistry profileRegistry,
+      AgentStore agentStore,
+      AgentLoader agentLoader,
+      ContextLoader contextLoader,
+      ProviderDiagnosticsSource providerDiagnosticsSource,
+      ModelCapabilityRegistry modelCapabilityRegistry,
+      ToolCatalog toolCatalog,
+      ToolAuthorizationService toolAuthorizationService,
+      McpServerRegistry mcpServerRegistry,
+      SensitiveDataSanitizer sensitiveDataSanitizer,
+      Clock clock) {
+    return new AgentDiagnosticsService(
+        accessAuthorizer,
+        profileRegistry,
+        agentStore,
+        agentLoader,
+        contextLoader,
+        providerDiagnosticsSource,
+        modelCapabilityRegistry,
+        toolCatalog,
+        toolAuthorizationService,
+        mcpServerRegistry,
+        sensitiveDataSanitizer,
+        clock);
   }
 
   /**

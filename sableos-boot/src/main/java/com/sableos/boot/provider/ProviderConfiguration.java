@@ -60,4 +60,11 @@ public class ProviderConfiguration {
   public ModelCapabilityRegistry modelCapabilityRegistry(ProvidersProperties providersProperties) {
     return new ConfiguredModelCapabilityRegistry(providersProperties);
   }
+
+  /** 031：从同一份 provider 显式清单装配只读诊断视图源（不构造模型、零网络）。 */
+  @Bean
+  public com.sableos.core.diagnostics.ProviderDiagnosticsSource providerDiagnosticsSource(
+      ProvidersProperties providersProperties) {
+    return new ProvidersDiagnosticsSource(providersProperties);
+  }
 }

@@ -47,9 +47,9 @@
 - [x] **11 · 028 Skill 分发与远端 MCP** — 前置 018、021 · **V16**
 
   验收 Skill 包导入与绑定、引用中的删除保护、本地与远端 MCP 服务共存，以及撤权或失联后的工具限制。连接状态快照供 031 读取。[实施计划](028-skill-distribution-remote-mcp/plan.md) · [验收指南](028-skill-distribution-remote-mcp/quickstart.md) · [验收报告](028-skill-distribution-remote-mcp/acceptance-report.md)
-- [ ] **12 · 031 Agent 配置和依赖诊断** — 前置 018、020、021、028 · 无新增迁移
+- [x] **12 · 031 Agent 配置和依赖诊断** — 前置 018、020、021、028 · 无新增迁移
 
-  对比两个 Agent 的实际配置，定位断开的 Skill、失联或未检查的 MCP。验收访问范围、脱敏及零模型调用。排在试跑之前，维护者可先定位配置问题。[实施计划](031-agent-config-diagnostics/plan.md) · [验收指南](031-agent-config-diagnostics/quickstart.md)
+  对比两个 Agent 的实际配置，定位断开的 Skill、失联或未检查的 MCP。验收访问范围、脱敏及零模型调用。排在试跑之前，维护者可先定位配置问题。[实施计划](031-agent-config-diagnostics/plan.md) · [验收指南](031-agent-config-diagnostics/quickstart.md) · [验收报告](031-agent-config-diagnostics/acceptance-report.md)
 - [ ] **13 · 029 生命周期 Hook** — 前置 018、021、022 · **V17**
 
   验收前置阻断、审批后复检、后置失败和唯一终态。核对 Hook 的权限收窄、超时、脱敏与重复执行保护，并为 030 保留试跑外发限制。[实施计划](029-runtime-lifecycle-hooks/plan.md) · [验收指南](029-runtime-lifecycle-hooks/quickstart.md)

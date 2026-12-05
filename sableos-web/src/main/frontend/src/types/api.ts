@@ -241,3 +241,109 @@ export interface WaitingRunView {
   runId: string
   requestId: string
 }
+
+// ---------------------------------------------------------------- 031：Agent 配置与依赖诊断
+// 字段与 specs/031-agent-config-diagnostics/contracts/diagnostics-rest.md 的
+// AgentDiagnosticsReport / ProfileView / ProviderView / ToolView / SkillView / McpView 一一对应。
+// 前三个诊断类型名加了 Diagnostics 前缀，避免与既有 /profiles、/tools 视图的 ProfileView / ToolView 冲突。
+
+/** 磁盘定义与已登记 Profile 的对照结果。 */
+export type AgentDefinitionState =
+  | 'MATCHES_REGISTERED'
+  | 'PENDING_RELOAD'
+  | 'MISSING'
+  | 'INVALID'
+  | 'UNKNOWN'
+
+/** Provider 配置生效状态。 */
+export type AgentProviderConfigState = 'EFFECTIVE' | 'UNCONFIGURED' | 'INVALID'
+
+/** 凭据配置态（028）：只反映「是否配好」，不含明文；null 表示无可验证观测。 */
+export type AgentCredentialStatus = 'CONFIGURED' | 'MISSING' | 'NOT_REQUIRED'
+
+/** 依赖状态：Provider 与 MCP 共用同一口径。 */
+export type AgentDependencyStatus =
+  | 'AVAILABLE'
+  | 'UNREACHABLE'
+  | 'UNCONFIGURED'
+  | 'UNCHECKED'
+  | 'UNKNOWN'
+
+/** 工具在本次诊断中的裁决状态（021）。 */
+export type AgentToolState = 'EAGER' | 'DEFERRED' | 'MISSING' | 'UNAVAILABLE' | 'DENIED'
+
+/** Skill 绑定状态（028）。 */
+export type AgentSkillState = 'EFFECTIVE' | 'MISSING' | 'INVALID' | 'UNKNOWN'
+
+/** MCP 传输类型（028）。 */
+export type McpTransportType = 'STDIO' | 'STREAMABLE_HTTP'
+
+/** MCP 配置来源（028）。 */
+export type McpServerSource = 'YAML_FILE' | 'DATABASE'
+
+/** 模型能力来源（020）。 */
+export type ModelCapabilitySource = 'CONFIGURED' | 'BUILTIN_DEFAULT' | 'CONSERVATIVE_FALLBACK'
+
+/** 对应契约 ProfileView：生效 Profile 的来源、正文可用性与运行参数。 */
+export interface DiagnosticsProfileView {
+  name: string
+  source: string
+  definitionState: AgentDefinitionState
+  bodySource: string | null
+  bodyAvailable: boolean | null
+  maxIterations: number
+  maxHistoryTurns: number
+}
+
+/** 对应契约 ProviderView。 */
+export interface DiagnosticsProviderView {
+  name: string | null
+  model: string | null
+  type: string | null
+  configState: AgentProviderConfigState
+  credentialStatus: AgentCredentialStatus | null
+  dependencyStatus: AgentDependencyStatus
+  capabilitySource: ModelCapabilitySource | null
+}
+
+/** 对应契约 ToolView。ownerServer 为空表示本地内置工具。 */
+export interface DiagnosticsToolView {
+  name: string
+  state: AgentToolState
+  ownerServer: string | null
+}
+
+/** 对应契约 SkillView。目录级问题时 name 可能为 null。 */
+export interface DiagnosticsSkillView {
+  name: string | null
+  source: string | null
+  state: AgentSkillState
+  issueCode: string | null
+  summary: string | null
+}
+
+/** 对应契约 McpView。无快照时 loadedToolCount / lastCheckedAt 等按 null 返回。 */
+export interface DiagnosticsMcpView {
+  name: string
+  transport: McpTransportType | null
+  source: McpServerSource | null
+  status: AgentDependencyStatus
+  credentialStatus: AgentCredentialStatus | null
+  loadedToolCount: number | null
+  lastCheckedAt: string | null
+  configVersion: number | null
+  stale: boolean | null
+  issueCode: string | null
+  summary: string | null
+}
+
+/** GET /api/v1/agents/{name}/diagnostics 的 data 载荷。 */
+export interface AgentDiagnosticsReport {
+  agentName: string
+  observedAt: string
+  profile: DiagnosticsProfileView
+  provider: DiagnosticsProviderView
+  tools: DiagnosticsToolView[]
+  skills: DiagnosticsSkillView[]
+  mcpServers: DiagnosticsMcpView[]
+}
