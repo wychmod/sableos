@@ -57,6 +57,17 @@ public final class MemoryWorkOrderStore implements WorkOrderStore {
   }
 
   @Override
+  public int countActiveByParentRunId(String parentRunId) {
+    int count = 0;
+    for (WorkOrder row : findByParentRunId(parentRunId)) {
+      if (!row.status().isTerminal()) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @Override
   public boolean markRunning(String workOrderId, Instant startedAt, Instant updatedAt) {
     return cas(workOrderId, WorkOrderStatus.CREATED, WorkOrderStatus.RUNNING, startedAt, updatedAt);
   }

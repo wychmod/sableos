@@ -242,7 +242,7 @@ public final class RunCoordinator implements AutoCloseable {
     } finally {
       stripe.unlock();
     }
-    boolean updated = store.resumeFromWaiting(runId, requestId, run.deadline, now);
+    boolean updated = store.resumeFromWaiting(runId, requestId, nextDeadline, now);
     if (updated) {
       store.noteProgress(runId, seq, run.context.hasEmittedText());
       long remaining = Math.max(1L, nextDeadline.toEpochMilli() - now.toEpochMilli());

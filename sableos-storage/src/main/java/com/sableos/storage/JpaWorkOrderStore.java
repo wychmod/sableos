@@ -28,6 +28,11 @@ public class JpaWorkOrderStore implements WorkOrderStore {
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+  private static final List<String> ACTIVE_STATUSES =
+      List.of(
+          WorkOrderStatus.CREATED.name(),
+          WorkOrderStatus.RUNNING.name(),
+          WorkOrderStatus.WAITING_INPUT.name());
 
   private final WorkOrderRepository repository;
 
@@ -91,6 +96,11 @@ public class JpaWorkOrderStore implements WorkOrderStore {
   @Override
   public int countByParentRunId(String parentRunId) {
     return repository.countByParentRunId(parentRunId);
+  }
+
+  @Override
+  public int countActiveByParentRunId(String parentRunId) {
+    return repository.countByParentRunIdAndStatusIn(parentRunId, ACTIVE_STATUSES);
   }
 
   @Override

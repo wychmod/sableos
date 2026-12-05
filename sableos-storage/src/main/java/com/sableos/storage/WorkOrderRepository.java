@@ -20,6 +20,8 @@ public interface WorkOrderRepository extends JpaRepository<WorkOrderEntity, Stri
 
   int countByParentRunId(String parentRunId);
 
+  int countByParentRunIdAndStatusIn(String parentRunId, List<String> statuses);
+
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
       "UPDATE WorkOrderEntity w SET w.status = 'RUNNING', w.startedAt = :startedAt, w.updatedAt = :updatedAt"

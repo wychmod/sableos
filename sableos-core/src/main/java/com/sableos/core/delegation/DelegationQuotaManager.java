@@ -33,7 +33,7 @@ public final class DelegationQuotaManager {
     if (profileLimit != null && profileLimit > 0) {
       limit = Math.min(limit, profileLimit);
     }
-    if (store.countByParentRunId(parentRunId) >= limit) {
+    if (store.countActiveByParentRunId(parentRunId) >= limit) {
       throw new DelegationConflictException(
           DelegationRejectionReason.QUOTA_EXCEEDED, "单父运行工单数量已达上限：" + limit);
     }

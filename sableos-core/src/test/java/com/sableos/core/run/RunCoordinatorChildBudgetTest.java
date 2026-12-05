@@ -71,6 +71,10 @@ class RunCoordinatorChildBudgetTest {
 
     assertThat(coordinator.resumeFromWaiting(runId, "req-1", Map.of())).isTrue();
     assertThat(coordinator.find(runId).orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
+    // 落库截止时间必须是真实值，不能把子暂停期间内存里的 Instant.MAX 写进时间戳列。
+    assertThat(coordinator.find(runId).orElseThrow().deadlineAt())
+        .isNotEqualTo(Instant.MAX)
+        .isEqualTo(clock.instant().plus(Duration.ofSeconds(60)));
 
     // 子运行仍在执行：父运行仍处于子暂停，恢复后并入 10 秒子活跃时间。
     assertThat(coordinator.resumeFromChild(runId, 10_000L)).isTrue();

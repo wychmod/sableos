@@ -13,8 +13,8 @@ public interface WorkOrderStore {
   /**
    * 原子幂等创建：最终裁决是数据库唯一约束 {@code UNIQUE(parent_run_id, idempotency_key)}。
    *
-   * <p>命中既有行且 {@code requestFingerprint} 相同 → {@code CreateResult(existing, false)}； 命中既有行但指纹不同 → 抛
-   * {@link DelegationConflictException}（{@code IDEMPOTENCY_KEY_CONFLICT}）。
+   * <p>命中既有行时返回 {@code CreateResult(existing, false)}；<b>是否构成「同键异参冲突」由调用方比对 {@code
+   * requestFingerprint} 后判定</b>（见 {@code DelegationService} 的 replay 路径），本端口不做业务裁决。
    */
   CreateResult createOrGetExisting(WorkOrder candidate);
 
@@ -25,6 +25,9 @@ public interface WorkOrderStore {
   List<WorkOrder> findByParentRunId(String parentRunId);
 
   int countByParentRunId(String parentRunId);
+
+  /** 统计父运行下<b>仍非终态</b>的工单数（配额口径：终态工单不再占用单父运行名额）。 */
+  int countActiveByParentRunId(String parentRunId);
 
   boolean markRunning(String workOrderId, Instant startedAt, Instant updatedAt);
 

@@ -3,7 +3,7 @@
 **验收日期**：2026-12-05
 **分支**：`023-controlled-agent-delegation`
 **命令**：`mvn -B clean verify -Dowasp.skip=true`（本地跳过 OWASP；CI 独立 job 为权威门禁）
-**结果**：10 个模块全部 SUCCESS，977 项测试全绿（023 前 927 项，本项新增 50 项）
+**结果**：10 个模块全部 SUCCESS，978 项测试全绿（023 前 927 项，本项新增 51 项）
 **环境**：JDK 21（`ms-21.0.12.1`）、Maven 3.9.9、macOS；SQLite 默认档（真 Flyway V12 迁移）
 
 ## H0 开工与依赖
@@ -59,7 +59,7 @@
 ## H5 实现质量
 
 - `mvn -B clean verify` 全绿：Spotless / Checkstyle / 阿里 P3C / SpotBugs（含 Find Security Bugs）全部通过。
-- 本项不引入需 key 的 integration 用例；全部 50 项新增用例随默认构建运行。
+- 本项不引入需 key 的 integration 用例；全部 51 项新增用例随默认构建运行。
 
 ### 条件门禁启用状态
 
@@ -73,10 +73,10 @@
 
 | 用例 | 测试类 / 方法 | 结果 |
 | --- | --- | --- |
-| **TC-023-01** 两张只读工单及重放 | `DefaultDelegationServiceTest#tc023_01_twoWorkOrdersAndReplay`（仅 2 个子会话 / 2 次子运行、重放 `deduplicated=true`、父会话历史未被污染、审计按子 `runId` 零串账）<br>`DefaultDelegationServiceTest#idempotencyKeyWithDifferentParametersRejected`（同键异参 → 409 级冲突，零额外执行） | 通过 |
-| **TC-023-02** 授权交集与跨 Agent | `DefaultDelegationServiceTest#tc023_02_grantIntersectionAndCrossAgentGate`（请求含 `write_file` 时生效集仅 `grep`/`read_file`；跨 Agent 门禁关闭即拒）<br>`DefaultDelegationServiceTest#tc023_02_unauthorizedTargetRejectedWhenGateOpen`<br>`DelegationPolicyTest#resolveGrantIntersection` / `#askUserOnlyWhenInteractive` / `#emptyIntersectionRejected` / `#taskDataFilteredByAllowedFields` | 通过 |
-| **TC-023-03** 配额、预算与取消 | `DefaultDelegationServiceTest#tc023_03_quotaExceededRejectsWithoutExtraExecution`<br>`DefaultDelegationServiceTest#tc023_03_parentCancelCascadesToChild`（父取消 → 子 CANCELLED、工单单终态、取消后新派发被拒）<br>`DefaultDelegationServiceTest#tc023_03_depthLimitBlocksNestedDelegation`<br>`DelegationQuotaManagerTest#concurrencySlotRejectsWhenFull` / `#slotsRecycledAfterRelease` / `#workOrderQuotaUsesSmallerLimit`<br>`RunCoordinatorChildBudgetTest#childPauseSharesBudgetWithoutDoubleCounting` / `#pauseAndResumeAreIdempotent` | 通过 |
-| **TC-023-04** 父会话答复子运行 | `DefaultDelegationServiceTest#tc023_04_interactiveChildQuestionRoutedToParent`（子 WAITING_INPUT → 工单与父运行同步 WAITING_INPUT；推进 90s 不超时；决定只落子 `runId` 一次；恢复后工单 COMPLETED）<br>`DefaultDelegationServiceTest#tc023_04_unattendedChildFailsFastWithoutWaiting`（快速失败、零等待行）<br>`RunCoordinatorChildBudgetTest#waitingWhileChildPausedKeepsBudgetPaused` | 通过 |
+| **TC-023-01** 两张只读工单及重放 | `DefaultDelegationServiceTest#tc023_01_twoWorkOrdersAndReplay`（仅 2 个子会话 / 2 次子运行、重放 `deduplicated=true`、父会话历史未被污染、审计按子 `runId` 零串账）；`DefaultDelegationServiceTest#idempotencyKeyWithDifferentParametersRejected`（同键异参 → 409 级冲突，零额外执行） | 通过 |
+| **TC-023-02** 授权交集与跨 Agent | `DefaultDelegationServiceTest#tc023_02_grantIntersectionAndCrossAgentGate`（请求含 `write_file` 时生效集仅 `grep`/`read_file`；跨 Agent 门禁关闭即拒）；`DefaultDelegationServiceTest#tc023_02_unauthorizedTargetRejectedWhenGateOpen`；`DelegationPolicyTest#resolveGrantIntersection` / `#askUserOnlyWhenInteractive` / `#emptyIntersectionRejected` / `#taskDataFilteredByAllowedFields` | 通过 |
+| **TC-023-03** 配额、预算与取消 | `DefaultDelegationServiceTest#tc023_03_quotaExceededRejectsWithoutExtraExecution`；`DefaultDelegationServiceTest#tc023_03_parentCancelCascadesToChild`（父取消 → 子 CANCELLED、工单单终态、取消后新派发被拒）；`DefaultDelegationServiceTest#tc023_03_parentCancelWhileChildWaiting`（子正处于 022 等待时父被取消 → 工单立即 CANCELLED，不挂到交互到期变 TIMED_OUT）；`DefaultDelegationServiceTest#tc023_03_depthLimitBlocksNestedDelegation`；`DelegationQuotaManagerTest#concurrencySlotRejectsWhenFull` / `#slotsRecycledAfterRelease` / `#workOrderQuotaUsesSmallerLimit`；`RunCoordinatorChildBudgetTest#childPauseSharesBudgetWithoutDoubleCounting` / `#pauseAndResumeAreIdempotent` | 通过 |
+| **TC-023-04** 父会话答复子运行 | `DefaultDelegationServiceTest#tc023_04_interactiveChildQuestionRoutedToParent`（子 WAITING_INPUT → 工单与父运行同步 WAITING_INPUT；推进 90s 不超时；决定只落子 `runId` 一次；恢复后工单 COMPLETED）；`DefaultDelegationServiceTest#tc023_04_unattendedChildFailsFastWithoutWaiting`（快速失败、零等待行）；`RunCoordinatorChildBudgetTest#waitingWhileChildPausedKeepsBudgetPaused` | 通过 |
 | 持久化与单终态 | `JpaWorkOrderStoreTest`（幂等落单、状态迁移 CAS、终态不可覆盖、按父运行列出与计数、非终态入参拒绝） | 通过 |
 | 子会话 | `JpaSessionManagerChildSessionTest`（标识单点、继承属主与可见性、幂等、受保护会话必须带属主） | 通过 |
 | 内置工具边界 | `DelegationToolsTest`（无运行上下文拒绝、子运行再委派拒绝、空 prompt 拒绝、只含引用 / 状态 / 摘要的 JSON、委派异常原样上抛、只读查询） | 通过 |
@@ -88,7 +88,7 @@
 
 | 模块 | 测试数 |
 | --- | --- |
-| sableos-core | 322 |
+| sableos-core | 323 |
 | sableos-provider | 43 |
 | sableos-tool | 234 |
 | sableos-storage | 100 |
@@ -97,10 +97,26 @@
 | sableos-web | 146 |
 | sableos-cli | 14 |
 | sableos-boot | 57 |
-| **合计** | **977** |
+| **合计** | **978** |
 
 ## 已知边界（v1 有意取舍）
 
-- **重启期间的父运行等待**：同步委派中父线程阻塞等待子运行；父进入 WAITING_INPUT 时写入的 `suspended_state_json` 是委派来源标记而非可恢复的 `SuspendedRunState`。进程重启后父运行不会自动恢复，由 022/018 的既有孤儿收敛与子运行真实终态为准。属单实例 v1 的有意取舍。
+- **重启期间的父运行等待**：同步委派中父线程阻塞等待子运行；父进入 WAITING_INPUT 时写入的 `suspended_state_json` 是委派来源标记（`origin=CHILD_WORK_ORDER`）而非可恢复的 `SuspendedRunState`。022 的启动对账只对 `suspended_state_json` 为空的等待运行做收敛，因此**进程重启后该父运行会停在 WAITING_INPUT**，不会自动恢复，须由运维按子运行真实终态处置。属单实例 v1 的有意取舍（v1 未做委派态的跨重启恢复）。
 - **同步委派父线程阻塞**：父线程在 `delegate_task` 内阻塞等待子运行，期间持有父会话条纹锁（但**不**持有子会话锁池的锁）。同一父会话的并发运行按既有串行化规则排队。
 - **`idempotencyKey` 缺省**：由请求指纹派生（`auto-<sha256>`），同父运行内参数完全相同的两次派发视为重放。
+
+## 评审整改（PR #35 独立评审）
+
+评审发现 2 条阻断 + 6 条重要问题，全部已修并补自动化回归：
+
+| 级别 | 问题 | 修法 | 回归证据 |
+| --- | --- | --- | --- |
+| 阻断 | `RunCoordinator.resumeFromWaiting` 在子暂停分支把内存中的 `Instant.MAX` 落库到 `runs.deadline_at`（真实 JPA 档会抛异常或写入垃圾值） | 落库改用按剩余预算算出的真实截止时间，内存仍保持暂停 | `RunCoordinatorChildBudgetTest#waitingWhileChildPausedKeepsBudgetPaused` 断言落库 `deadlineAt` 非 `Instant.MAX` 且等于 `now + 剩余预算` |
+| 阻断 | 父取消级联只传播子令牌；子运行处于 022 WAITING_INPUT 时工单会挂到交互到期被误收成 `TIMED_OUT` | `registerCascade` 回调内显式收口子运行 + 关闭子运行 PENDING 交互 + 工单 `transitionToTerminal(CANCELLED)` | 新增 `DefaultDelegationServiceTest#tc023_03_parentCancelWhileChildWaiting` |
+| 重要 | `execute` 中建子会话 / 受理子运行抛异常时工单永久停在 `CREATED` 并占用配额 | 该阶段包 try/catch，一律收敛为 `FAILED` 后重抛 | 代码路径（异常分支） |
+| 重要 | 鉴权 fail-open：子 / 父运行记录都不存在时静默放行 | `authorizeOnOrder` 改为 fail-closed，拿不到运行记录即 `WorkOrderNotFoundException`（404） | 代码路径 |
+| 重要 | 配额按含终态行计数，一次槽位争用永久吃掉名额 | 端口新增 `countActiveByParentRunId`，配额只计非终态工单 | `DelegationQuotaManagerTest`、`tc023_03_quotaExceededRejectsWithoutExtraExecution`（新增「终态工单不占名额」样本） |
+| 重要 | `awaitChild` 的「子线程已退出但记录未终态」分支无上限，父线程永久持锁 | 加 `MAX_EXITED_ROUNDS` 上限，超限主动取消子运行促收敛 | 代码路径 |
+| 重要 | 请求指纹只取 `taskData` 的键集合、不含标题，同键异参会被误判为重放 | 指纹覆盖标题 + `taskData` 键值（`TreeMap` 规范化） | `idempotencyKeyWithDifferentParametersRejected` |
+| 重要 | `markWaitingInput` / 取消路径把 `active_duration_ms` 覆盖成 0 | 等待写回 `ChildLink.activeMs`；取消保留工单已累计耗时与 token | `tc023_04_interactiveChildQuestionRoutedToParent` |
+| 建议 | `WorkOrderStore` 端口 javadoc 声称指纹不同会抛冲突（实现由调用方裁决）；`finish` 在终态 CAS 输给取消时仍回传子答复 | javadoc 改为与实现一致；`finish` 只在工单真实终态为 `COMPLETED` 时回传子答复 | `tc023_03_parentCancelWhileChildWaiting`（摘要为空） |

@@ -280,7 +280,7 @@ class DefaultDelegationServiceTest {
   // ---------------------------------------------------------------- TC-023-03
 
   @Test
-  @DisplayName("TC-023-03 配额超限即拒绝且零额外执行，超额工单不留非终态")
+  @DisplayName("TC-023-03 配额超限即拒绝且零额外执行；终态工单不再占用名额")
   void tc023_03_quotaExceededRejectsWithoutExtraExecution() {
     DelegationSettings tight =
         new DelegationSettings(true, 1, 1, 1, 1, 1024, false, false, 60_000L, false);
@@ -301,15 +301,22 @@ class DefaultDelegationServiceTest {
             clock);
     try (RunContext.Scope ignored = openParentRun("run-parent-3");
         ProfileScope profileScope = openProfile(PROFILE)) {
+      // 已终结的工单不占名额：T1 完成后 T2 仍可派发。
       limited.dispatch(request("T1", "检索甲", "key-1"));
-      assertThatThrownBy(() -> limited.dispatch(request("T2", "检索乙", "key-2")))
+      assertThat(workOrders.findByParentRunId("run-parent-3").get(0).status().isTerminal())
+          .isTrue();
+      limited.dispatch(request("T2", "检索乙", "key-2"));
+      assertThat(createdChildSessions).hasSize(2);
+
+      // 预置一张仍在飞的工单占用唯一名额：再派发必须被拒且零额外执行。
+      workOrders.createOrGetExisting(
+          inFlightOrder("wo-inflight", "run-parent-3", "key-3", "child-inflight"));
+      assertThatThrownBy(() -> limited.dispatch(request("T3", "检索丙", "key-4")))
           .isInstanceOf(DelegationConflictException.class)
           .extracting(error -> ((DelegationConflictException) error).reason())
           .isEqualTo(DelegationRejectionReason.QUOTA_EXCEEDED);
-      assertThat(createdChildSessions).hasSize(1);
-      assertThat(childProcessCalls.get()).isEqualTo(1);
-      assertThat(workOrders.findByParentRunId("run-parent-3"))
-          .allMatch(order -> order.status().isTerminal());
+      assertThat(createdChildSessions).hasSize(2);
+      assertThat(childProcessCalls.get()).isEqualTo(2);
     }
   }
 
@@ -346,6 +353,39 @@ class DefaultDelegationServiceTest {
         .isInstanceOf(DelegationConflictException.class)
         .extracting(error -> ((DelegationConflictException) error).reason())
         .isEqualTo(DelegationRejectionReason.PARENT_RUN_CANCELLED);
+  }
+
+  @Test
+  @DisplayName("TC-023-03 父取消时子运行正处于等待：工单立即收敛为 CANCELLED，不挂到交互到期变 TIMED_OUT")
+  void tc023_03_parentCancelWhileChildWaiting() throws Exception {
+    CountDownLatch waiting = new CountDownLatch(1);
+    CountDownLatch decision = new CountDownLatch(1);
+    behavior = ChildBehavior.askThenWaitForDecision(waiting, decision, childResumeCalls);
+
+    Thread dispatcher =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try (RunContext.Scope runScope = openParentRun("run-parent-cancel-waiting");
+                      ProfileScope profileScope = openProfile(PROFILE)) {
+                    service.dispatch(request("T1", "需要补充信息", "key-cancel-waiting"));
+                  }
+                });
+    assertThat(waiting.await(10, TimeUnit.SECONDS)).isTrue();
+    awaitUntil(
+        () ->
+            coordinator.find("run-parent-cancel-waiting").orElseThrow().status()
+                == RunStatus.WAITING_INPUT);
+
+    coordinator.cancel("run-parent-cancel-waiting");
+    dispatcher.join(15_000);
+    decision.countDown();
+
+    List<WorkOrder> orders = workOrders.findByParentRunId("run-parent-cancel-waiting");
+    assertThat(orders).hasSize(1);
+    assertThat(orders.get(0).status()).isEqualTo(WorkOrderStatus.CANCELLED);
+    assertThat(coordinator.find(orders.get(0).childRunId()).orElseThrow().status())
+        .isEqualTo(RunStatus.CANCELLED);
   }
 
   @Test
@@ -480,6 +520,42 @@ class DefaultDelegationServiceTest {
   private static WorkOrderRequest request(String title, String prompt, String key) {
     return new WorkOrderRequest(
         key, null, DelegationMode.SYNC, title, prompt, Map.of(), Set.of(), null);
+  }
+
+  /** 预置一张仍在飞（非终态）的工单，用于配额占用样本。 */
+  private static WorkOrder inFlightOrder(
+      String workOrderId, String parentRunId, String idempotencyKey, String childRunId) {
+    Instant now = Instant.parse("2026-01-01T00:00:00Z");
+    return new WorkOrder(
+        workOrderId,
+        parentRunId,
+        PARENT_SESSION_ID,
+        childRunId,
+        "web:u1:agent:wo-" + workOrderId,
+        idempotencyKey,
+        "fp-" + idempotencyKey,
+        PROFILE,
+        PROFILE,
+        DelegationMode.SYNC,
+        1,
+        "u1",
+        "trace-1",
+        "在飞工单",
+        "{\"prompt\":\"p\",\"data\":{}}",
+        List.of("grep"),
+        null,
+        60_000L,
+        WorkOrderStatus.RUNNING,
+        null,
+        null,
+        0L,
+        null,
+        null,
+        null,
+        now,
+        now,
+        null,
+        now);
   }
 
   private static Principal principal() {

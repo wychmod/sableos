@@ -42,10 +42,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -73,6 +75,7 @@ public final class DefaultDelegationServiceImpl
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final long POLL_INTERVAL_MS = 20L;
+  private static final int MAX_EXITED_ROUNDS = 150;
   private static final int TITLE_LIMIT = 255;
   private static final int ERROR_LIMIT = 512;
   private static final String ENTRY_POINT = "delegation";
@@ -311,47 +314,63 @@ public final class DefaultDelegationServiceImpl
     String parentRunId = workOrder.parentRunId();
     String childRunId = workOrder.childRunId();
     Instant startedAt = clock.instant();
-    Session childSession =
-        sessionManager.createChildSession(
-            parentSession.channel(),
-            parentSession.userId(),
-            target.name(),
-            workOrder.workOrderId(),
-            parentSession.ownerPrincipalId(),
-            parentSession.visibility());
-    long budgetMs =
-        workOrder.budgetMs() == null
-            ? runCoordinator.remainingActiveBudgetMs(parentRunId)
-            : workOrder.budgetMs();
-    runCoordinator.accept(
-        new RunCoordinator.Request(
-            childSession.id(),
-            target.name(),
-            ENTRY_POINT,
-            RunMode.NORMAL,
-            parentSession.ownerPrincipalId(),
-            workOrder.traceId(),
-            Duration.ofMillis(Math.max(1L, budgetMs)),
-            parentRunId,
-            interactive,
-            parentContext.waitTimeout(),
-            parentContext.interactionPolicy()),
-        childRunId);
+    Session childSession;
+    try {
+      childSession =
+          sessionManager.createChildSession(
+              parentSession.channel(),
+              parentSession.userId(),
+              target.name(),
+              workOrder.workOrderId(),
+              parentSession.ownerPrincipalId(),
+              parentSession.visibility());
+      long budgetMs =
+          workOrder.budgetMs() == null
+              ? runCoordinator.remainingActiveBudgetMs(parentRunId)
+              : workOrder.budgetMs();
+      runCoordinator.accept(
+          new RunCoordinator.Request(
+              childSession.id(),
+              target.name(),
+              ENTRY_POINT,
+              RunMode.NORMAL,
+              parentSession.ownerPrincipalId(),
+              workOrder.traceId(),
+              Duration.ofMillis(Math.max(1L, budgetMs)),
+              parentRunId,
+              interactive,
+              parentContext.waitTimeout(),
+              parentContext.interactionPolicy()),
+          childRunId);
+    } catch (RuntimeException error) {
+      // 子会话 / 子运行尚未建立：工单收敛为失败终态，避免永久停在 CREATED 占用配额。
+      workOrderStore.transitionToTerminal(
+          workOrder.workOrderId(),
+          WorkOrderStatus.FAILED,
+          null,
+          truncate(safe(error.getMessage()), ERROR_LIMIT),
+          0L,
+          null,
+          null,
+          null,
+          clock.instant());
+      throw error;
+    }
     RunContext childContext = runCoordinator.context(childRunId);
     childContext.toolGrant(
         new ToolGrant(Set.copyOf(grant.effectiveTools()), Set.of(), Set.of(), Set.of()));
     workOrderStore.markRunning(workOrder.workOrderId(), startedAt, startedAt);
 
-    AutoCloseable cascade = registerCascade(parentContext, childContext);
-    activeChildren.put(
-        childRunId, new ChildLink(parentRunId, workOrder.workOrderId(), interactive));
+    AutoCloseable cascade = registerCascade(parentContext, childContext, workOrder);
+    ChildLink link = new ChildLink(parentRunId, workOrder.workOrderId(), interactive);
+    activeChildren.put(childRunId, link);
     boolean paused = runCoordinator.pauseForChild(parentRunId);
     long childActiveMs = 0L;
     try {
       CountDownLatch done = new CountDownLatch(1);
       AtomicReference<String> reply = new AtomicReference<>("");
       startChild(childSession, target, childContext, request.taskPrompt(), reply, done);
-      childActiveMs = awaitChild(parentRunId, childRunId, parentContext, done);
+      childActiveMs = awaitChild(parentRunId, childRunId, parentContext, done, link);
       return finish(workOrder, childSession, reply.get(), childActiveMs);
     } finally {
       activeChildren.remove(childRunId);
@@ -396,11 +415,16 @@ public final class DefaultDelegationServiceImpl
 
   /** 父线程等待子运行：活跃时间按子运行「非等待且非终态」的时段累计，022 等人期两侧都不计时；子进入等待时父同步进入关联等待。 */
   private long awaitChild(
-      String parentRunId, String childRunId, RunContext parentContext, CountDownLatch done) {
+      String parentRunId,
+      String childRunId,
+      RunContext parentContext,
+      CountDownLatch done,
+      ChildLink link) {
     long childActiveMs = 0L;
     Instant last = clock.instant();
     boolean parentWaiting = false;
     String waitingRequestId = null;
+    int exitedRounds = 0;
     while (true) {
       RunRecord record = runCoordinator.find(childRunId).orElse(null);
       boolean terminal = record == null || record.status().isTerminal();
@@ -410,6 +434,7 @@ public final class DefaultDelegationServiceImpl
         childActiveMs += Math.max(0L, now.toEpochMilli() - last.toEpochMilli());
       }
       last = now;
+      link.activeMs().set(childActiveMs);
       if (childWaiting && !parentWaiting) {
         waitingRequestId = record.waitingRequestId();
         onChildWaiting(childRunId, waitingRequestId);
@@ -425,11 +450,22 @@ public final class DefaultDelegationServiceImpl
         }
         return childActiveMs;
       }
-      if (done.getCount() == 0L && !runCoordinator.isWaiting(childRunId)) {
-        // 子线程已退出但记录尚未可见终态：再探一轮即可收敛，避免无限等待。
+      if (done.getCount() == 0L && !childWaiting) {
+        // 子线程已退出但记录尚未可见终态：给有限轮次让 RunCoordinator 收敛，超限则主动取消，避免父线程永久持锁。
+        exitedRounds++;
+        if (exitedRounds > MAX_EXITED_ROUNDS) {
+          LOG.info(
+              "子线程已退出但运行未收敛，主动取消：parentRun={} childRun={}", safe(parentRunId), safe(childRunId));
+          try {
+            runCoordinator.cancel(childRunId);
+          } catch (RuntimeException error) {
+            LOG.info("取消未收敛子运行失败：reason={}", safe(error.getMessage()));
+          }
+        }
         sleep(POLL_INTERVAL_MS);
         continue;
       }
+      exitedRounds = 0;
       CancellationToken parentToken = parentContext.cancellationToken();
       if (parentToken != null && parentToken.isCancelled()) {
         LOG.info("父运行已取消，等待子运行收敛：parentRun={} childRun={}", safe(parentRunId), safe(childRunId));
@@ -457,7 +493,12 @@ public final class DefaultDelegationServiceImpl
         usage[2] < 0 ? null : usage[2],
         now);
     WorkOrder finalOrder = workOrderStore.findById(workOrder.workOrderId()).orElse(workOrder);
-    return new WorkOrderOutcome(finalOrder, false, summary);
+    // 终态 CAS 可能输给取消 / 迟到超时：只有工单真实终态是 COMPLETED 才把子答复回传父会话。
+    String finalSummary =
+        finalOrder.status() == WorkOrderStatus.COMPLETED
+            ? summary
+            : (finalOrder.resultSummary() == null ? "" : finalOrder.resultSummary());
+    return new WorkOrderOutcome(finalOrder, false, finalSummary);
   }
 
   private WorkOrderOutcome replay(WorkOrder existing, String fingerprint) {
@@ -492,7 +533,7 @@ public final class DefaultDelegationServiceImpl
       return;
     }
     Instant now = clock.instant();
-    workOrderStore.markWaitingInput(link.workOrderId(), 0L, now);
+    workOrderStore.markWaitingInput(link.workOrderId(), link.activeMs().get(), now);
     runCoordinator.markWaiting(
         link.parentRunId(),
         interactionRequestId,
@@ -602,27 +643,32 @@ public final class DefaultDelegationServiceImpl
     if (interactionService != null) {
       interactionService.onRunCancelled(order.childRunId(), principalId);
     }
+    // 保留工单已累计的活跃耗时（等待 / 取消路径不得把它覆盖成 0）。
     return workOrderStore.transitionToTerminal(
         order.workOrderId(),
         WorkOrderStatus.CANCELLED,
         null,
         "USER_CANCELLED",
-        0L,
-        null,
-        null,
-        null,
+        order.activeDurationMs(),
+        order.promptTokens(),
+        order.completionTokens(),
+        order.totalTokens(),
         clock.instant());
   }
 
+  /** 鉴权 fail-closed：子 / 父运行记录都不存在时一律按工单不可见处理（404），绝不静默放行。 */
   private void authorizeOnOrder(Principal current, WorkOrder order, RunAction action) {
     Optional<RunRecord> child = runCoordinator.find(order.childRunId());
     if (child.isPresent()) {
       authorizer.requireRunAccess(current, child.get(), action);
       return;
     }
-    runCoordinator
-        .find(order.parentRunId())
-        .ifPresent(record -> authorizer.requireRunAccess(current, record, action));
+    Optional<RunRecord> parent = runCoordinator.find(order.parentRunId());
+    if (parent.isPresent()) {
+      authorizer.requireRunAccess(current, parent.get(), action);
+      return;
+    }
+    throw new WorkOrderNotFoundException(order.workOrderId());
   }
 
   private WorkOrder requireWorkOrder(String workOrderId) {
@@ -636,7 +682,13 @@ public final class DefaultDelegationServiceImpl
 
   // ---------------------------------------------------------------- 辅助
 
-  private AutoCloseable registerCascade(RunContext parentContext, RunContext childContext) {
+  /**
+   * 父取消级联：向子运行传播取消，并<b>立即</b>收口子运行、关闭子运行遗留的 PENDING 交互、把工单收敛为 CANCELLED。
+   *
+   * <p>只取消子令牌不够：子运行若正处于 022 WAITING_INPUT（子线程已退出、无人再轮询令牌），必须由本回调显式收口， 否则工单会挂到交互到期被误收成 TIMED_OUT。
+   */
+  private AutoCloseable registerCascade(
+      RunContext parentContext, RunContext childContext, WorkOrder workOrder) {
     CancellationToken parentToken = parentContext.cancellationToken();
     CancellationToken childToken = childContext.cancellationToken();
     if (parentToken == null || childToken == null) {
@@ -649,6 +701,10 @@ public final class DefaultDelegationServiceImpl
               cause == CancellationToken.Cause.NONE
                   ? CancellationToken.Cause.USER_CANCELLED
                   : cause);
+          workOrderStore
+              .findById(workOrder.workOrderId())
+              .filter(order -> !order.status().isTerminal())
+              .ifPresent(order -> cancelChild(order, null));
         });
   }
 
@@ -755,12 +811,14 @@ public final class DefaultDelegationServiceImpl
     }
   }
 
+  /** 请求指纹：必须覆盖全部影响语义字段（含标题与任务数据的键值），否则同键异参会被误判为合法重放。 */
   private static String fingerprint(WorkOrderRequest request, String targetName) {
     StringBuilder builder = new StringBuilder();
     builder.append(targetName).append('|').append(request.mode()).append('|');
+    builder.append(request.taskTitle() == null ? "" : request.taskTitle()).append('|');
     builder.append(request.taskPrompt() == null ? "" : request.taskPrompt()).append('|');
     builder.append(new TreeSet<>(request.requestedTools())).append('|');
-    builder.append(new TreeSet<>(request.taskData().keySet())).append('|');
+    builder.append(new TreeMap<>(request.taskData())).append('|');
     builder.append(request.asyncBudgetMs());
     return sha256Hex(builder.toString());
   }
@@ -819,6 +877,12 @@ public final class DefaultDelegationServiceImpl
     }
   }
 
-  /** 活跃子运行与父运行 / 工单的映射（用于 022 交互路由）。 */
-  private record ChildLink(String parentRunId, String workOrderId, boolean interactive) {}
+  /** 活跃子运行与父运行 / 工单的映射（用于 022 交互路由与活跃耗时回写）。 */
+  private record ChildLink(
+      String parentRunId, String workOrderId, boolean interactive, AtomicLong activeMs) {
+
+    private ChildLink(String parentRunId, String workOrderId, boolean interactive) {
+      this(parentRunId, workOrderId, interactive, new AtomicLong());
+    }
+  }
 }
