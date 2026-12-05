@@ -274,7 +274,7 @@ public final class AgentDiagnosticsService {
           null,
           ProviderConfigState.UNCONFIGURED,
           null,
-          DependencyStatus.UNCHECKED,
+          DependencyStatus.UNCONFIGURED,
           null);
     }
     String providerName = sanitizeIdentifier(ref.name());
@@ -289,7 +289,7 @@ public final class AgentDiagnosticsService {
           null,
           ProviderConfigState.INVALID,
           null,
-          DependencyStatus.UNCHECKED,
+          DependencyStatus.UNCONFIGURED,
           null);
     }
     if (metadata == null) {
@@ -299,7 +299,7 @@ public final class AgentDiagnosticsService {
           null,
           ProviderConfigState.UNCONFIGURED,
           null,
-          DependencyStatus.UNCHECKED,
+          DependencyStatus.UNCONFIGURED,
           null);
     }
     String type = sanitizeIdentifier(metadata.type());
@@ -310,7 +310,7 @@ public final class AgentDiagnosticsService {
           type,
           ProviderConfigState.INVALID,
           metadata.credentialStatus(),
-          DependencyStatus.UNCHECKED,
+          DependencyStatus.UNCONFIGURED,
           null);
     }
     ModelCapability.CapabilitySource capabilitySource = null;

@@ -447,8 +447,8 @@ onBeforeUnmount(() => {
               <tbody>
                 <tr v-for="server in report.mcpServers" :key="server.name">
                   <td class="mono">{{ server.name }}</td>
-                  <td class="mono">{{ server.transport }}</td>
-                  <td class="mono">{{ server.source }}</td>
+                  <td class="mono">{{ server.transport || '—' }}</td>
+                  <td class="mono">{{ server.source || '—' }}</td>
                   <td>
                     <StatusChip :label="server.status" :tone="dependencyTone(server.status)" />
                   </td>

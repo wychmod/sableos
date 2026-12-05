@@ -150,15 +150,46 @@ public final class ContextLoader {
    * <p>每个绑定依次校验受控相对软链接、真实根边界与 {@code SKILL.md} 可解析性；失败不抛出， 而是返回固定问题码。整个目录不可检查时返回一条 {@code
    * bindingName == null} 的目录级问题。
    *
+   * <p>入口先校验 Agent 名与目录归属：Agent 目录必须是真实 Agent 根的直接子目录且不能是软链接，否则整个目录按不可读处理， 避免通过跨 Agent 软链读到他人的
+   * Skill 绑定名。
+   *
    * @param agentName 当前 Agent 名
    * @return 不可变的问题列表；不存在 skills 目录时为空
    */
   public List<SkillBindingInspection> inspectSkillBindings(String agentName) {
-    Path skillsDir = agentsDir.resolve(agentName).resolve(SKILLS_DIR_NAME);
-    if (!Files.isDirectory(skillsDir)) {
-      return Files.exists(skillsDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-          ? List.of(new SkillBindingInspection(null, null, ISSUE_BINDING_UNREADABLE))
-          : List.of();
+    if (!com.sableos.core.agent.AgentStore.isValidName(agentName)) {
+      return List.of(new SkillBindingInspection(null, null, ISSUE_BINDING_UNREADABLE));
+    }
+    Path agentDir = agentsDir.resolve(agentName);
+    if (!Files.exists(agentDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      return List.of();
+    }
+    if (Files.isSymbolicLink(agentDir)) {
+      return List.of(new SkillBindingInspection(null, null, ISSUE_BINDING_UNREADABLE));
+    }
+    Path realRoot;
+    Path realAgentDir;
+    try {
+      realRoot = agentsDir.toRealPath();
+      realAgentDir = agentDir.toRealPath();
+    } catch (IOException e) {
+      return List.of(new SkillBindingInspection(null, null, ISSUE_BINDING_UNREADABLE));
+    }
+    Path parent = realAgentDir.getParent();
+    Path directoryName = realAgentDir.getFileName();
+    if (parent == null
+        || directoryName == null
+        || !parent.equals(realRoot)
+        || !agentName.equals(directoryName.toString())) {
+      return List.of(new SkillBindingInspection(null, null, ISSUE_BINDING_UNREADABLE));
+    }
+    Path skillsDir = realAgentDir.resolve(SKILLS_DIR_NAME);
+    if (!Files.exists(skillsDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      return List.of();
+    }
+    if (Files.isSymbolicLink(skillsDir)
+        || !Files.isDirectory(skillsDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+      return List.of(new SkillBindingInspection(null, null, ISSUE_BINDING_UNREADABLE));
     }
     List<Path> entries;
     try {

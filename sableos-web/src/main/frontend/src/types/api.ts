@@ -325,8 +325,8 @@ export interface DiagnosticsSkillView {
 /** 对应契约 McpView。无快照时 loadedToolCount / lastCheckedAt 等按 null 返回。 */
 export interface DiagnosticsMcpView {
   name: string
-  transport: McpTransportType
-  source: McpServerSource
+  transport: McpTransportType | null
+  source: McpServerSource | null
   status: AgentDependencyStatus
   credentialStatus: AgentCredentialStatus | null
   loadedToolCount: number | null

@@ -373,6 +373,73 @@ class AgentDiagnosticsServiceTest {
   }
 
   @Test
+  @DisplayName("Provider 缺少配置 / 未注册实例 → UNCONFIGURED，已注册 → UNCHECKED")
+  void classifiesProviderDependencyStatus() {
+    ProfileRegistry local = new ProfileRegistry();
+    local.register(profileWithoutProvider("no-provider"));
+    local.register(manualProfile("ghost-provider", "ghost", "m"));
+    local.register(manualProfile("broken-provider", "broken", "m"));
+    AgentDiagnosticsService localService = newService(local);
+
+    ProviderView noProvider = localService.inspect(ADMIN, "no-provider").orElseThrow().provider();
+    assertThat(noProvider.configState()).isEqualTo(ProviderConfigState.UNCONFIGURED);
+    assertThat(noProvider.dependencyStatus()).isEqualTo(DependencyStatus.UNCONFIGURED);
+
+    ProviderView ghost = localService.inspect(ADMIN, "ghost-provider").orElseThrow().provider();
+    assertThat(ghost.configState()).isEqualTo(ProviderConfigState.UNCONFIGURED);
+    assertThat(ghost.dependencyStatus()).isEqualTo(DependencyStatus.UNCONFIGURED);
+
+    ProviderView broken = localService.inspect(ADMIN, "broken-provider").orElseThrow().provider();
+    assertThat(broken.configState()).isEqualTo(ProviderConfigState.INVALID);
+    assertThat(broken.dependencyStatus()).isEqualTo(DependencyStatus.UNCONFIGURED);
+  }
+
+  @Test
+  @DisplayName("URL / 绝对路径形态的标识整体隐藏，超长标识截断到 160")
+  void hidesLocationLikeIdentifiersAndTruncates() throws IOException {
+    Path agentDir = writeAgent("secret-agent", "report-a", List.of("weird_tool"), List.of());
+    writePublicSkill("url-skill", "https://internal.example/skill?token=SECRET", "x");
+    bindSkill("secret-agent", "url-skill", "../../../skills/url-skill");
+    String longName = "a".repeat(200);
+    writePublicSkill("long-skill", longName, "x");
+    bindSkill("secret-agent", "long-skill", "../../../skills/long-skill");
+    registry.register(loader.deriveProfile(agentDir));
+    mcp.owners.put("weird_tool", "/srv/mcp?api_key=SECRET");
+
+    AgentDiagnosticsReport report = inspect(ADMIN, "secret-agent");
+
+    assertThat(report.skills())
+        .extracting(SkillView::name)
+        .contains("[HIDDEN]")
+        .anyMatch(name -> name != null && name.length() == 160);
+    assertThat(report.tools())
+        .filteredOn(tool -> "weird_tool".equals(tool.name()))
+        .extracting(ToolView::ownerServer)
+        .containsExactly("[HIDDEN]");
+    assertThat(report.mcpServers()).extracting(McpView::name).containsExactly("[HIDDEN]");
+    assertThat(report.toString()).doesNotContain("SECRET").doesNotContain("/srv/");
+  }
+
+  @Test
+  @DisplayName("Agent 目录是软链接时不读取他人的 Skill 绑定")
+  void doesNotExposeSkillsThroughSymlinkedAgentDirectory() throws IOException {
+    Files.createSymbolicLink(agentsDir.resolve("alias-agent"), agentsDir.resolve(AGENT_A));
+    registry.register(manualProfile("alias-agent", "report-a"));
+
+    AgentDiagnosticsReport report = inspect(ADMIN, "alias-agent");
+
+    assertThat(report.profile().definitionState()).isEqualTo(DefinitionState.INVALID);
+    assertThat(report.skills())
+        .singleElement()
+        .satisfies(
+            skill -> {
+              assertThat(skill.name()).isNull();
+              assertThat(skill.state()).isEqualTo(SkillState.UNKNOWN);
+              assertThat(skill.issueCode()).isEqualTo(ContextLoader.ISSUE_BINDING_UNREADABLE);
+            });
+  }
+
+  @Test
   @DisplayName("只读诊断不执行工具、不写 MCP 状态、不更改登记引用")
   void readsWithoutSideEffects() {
     Profile before = registry.get(AGENT_A);
@@ -494,11 +561,29 @@ class AgentDiagnosticsServiceTest {
   }
 
   private static Profile manualProfile(String name, String model) {
+    return manualProfile(name, "fixture", model);
+  }
+
+  private static Profile manualProfile(String name, String providerName, String model) {
     return new Profile(
         name,
         null,
         null,
-        new Profile.ProviderRef("fixture", model, null),
+        new Profile.ProviderRef(providerName, model, null),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        new Profile.Settings(null, null));
+  }
+
+  private static Profile profileWithoutProvider(String name) {
+    return new Profile(
+        name,
+        null,
+        null,
+        null,
         List.of(),
         List.of(),
         List.of(),

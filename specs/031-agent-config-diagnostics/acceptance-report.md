@@ -23,7 +23,7 @@
 | TC-031-01 对照两个 Agent 的生效版本 | `AgentDiagnosticsServiceTest`、`AgentDiagnosticsIT.reportsRegisteredProfileAndPendingDiskChanges` | A / B 各自显示已登记模型、工具、Skill 与 `observedAt`；A 的断链为 `MISSING/BROKEN_LINK` 且同目录有效绑定仍 `EFFECTIVE`；磁盘改为可解析新模型后为 `PENDING_RELOAD` 且仍用登记对象；改为不可解析后为 `INVALID`；登记刷新后回到 `MATCHES_REGISTERED` | 通过 |
 | TC-031-02 服务状态来源和数量 | `AgentDiagnosticsServiceTest`、`AgentDiagnosticsIT.reportsAuthoritativeMcpStatusAndFreshness` | 同一 `McpServerRegistry` 快照给出 `AVAILABLE(2)` / `UNREACHABLE` / `UNCHECKED` / 禁用 `UNCONFIGURED`；缺配置与缺快照分别 `MCP_CONFIG_MISSING` / `MCP_STATUS_UNAVAILABLE`；观测超过 5 分钟 `stale=true`；无关服务不出现；`findStatus` 被读取而变更计数为 0 | 通过 |
 | TC-031-03 净化与范围 | `AgentDiagnosticsServiceTest`、`AgentDiagnosticsApiControllerTest`、`AgentDiagnosticsIT.redactsReportAndLogs` | A 管理员 / A 终端 200，B 管理员与隐藏名 403（同一固定文案，且目标不存在时相同），匿名 401；越权在读取来源前结束；假凭据、URL 查询参数、绝对路径与 CR/LF 在响应和日志中出现 0 次；所有结果 `Cache-Control: no-store` | 通过 |
-| TC-031-04 只读与可选探测 | `AgentDiagnosticsServiceTest`、`AgentDiagnosticsIT.readsWithoutModelProbesOrMutations`、`AgentDiagnosticsApiControllerTest` | 重复查询模型调用、工具执行、MCP 连接/刷新、审计写入与配置文件均不变；Provider 默认 `UNCHECKED`、MCP 用既有快照；管理台诊断路由只调用诊断 GET 与 `/health`，不进入会主动探测 Provider 的 `/info` | 通过 |
+| TC-031-04 只读与可选探测 | `AgentDiagnosticsServiceTest`、`AgentDiagnosticsIT.readsWithoutModelProbesOrMutations` | 重复查询模型调用、工具执行、MCP 连接/刷新、审计写入与配置文件均不变；Provider 默认 `UNCHECKED`、MCP 用既有快照；管理台诊断路由只调用诊断 GET 与 `/health`、不进入 `/info`，该浏览器网络行为按 §5 人工复验 | 通过 |
 
 ## 3. 门禁与回归（H2 / H4 / H5）
 
@@ -55,11 +55,24 @@ mvn -B -pl sableos-boot -am -Dtest=AgentDiagnosticsIT -DexcludedGroups= -Dgroups
 - **草稿诊断**：条件未启用；报告只针对已登记 Profile。
 - **Provider `INVALID`**：真实装配中显式清单为每个合法 provider 构建实例，该分支主要由 core 单测 stub 覆盖，保留为防御性状态。
 - **并发换代**：core 单测与 web mock 覆盖两次换代 409；未在 boot IT 中制造真实 Watcher 竞态。
-- **管理台页面**：`npm run build` 通过；页面可见性、越权直达清空旧报告等交互留待部署实例人工复验。
+- **管理台页面**：`npm run build` 通过；页面可见性、越权直达清空旧报告、诊断路由不触发 `/info` 等浏览器行为留待部署实例人工复验（无浏览器自动化用例）。
+
+## 5.1 独立评审与整改
+
+评审由上下文干净的子代理只读执行，覆盖授权、路径边界、状态映射、脱敏、只读性、装配、前端与测试有效性。无阻断项，已整改：
+
+| 严重度 | 问题 | 整改 |
+| --- | --- | --- |
+| 重要 | 无效 `Authorization` 由 `AuthenticationFilter` 直出 401，未进入 DispatcherServlet，`NoStoreCacheInterceptor` 不执行，违反「各结果均 no-store」 | 过滤器写 401 时同时设置 `Cache-Control: no-store`；新增 `AuthenticationFilterTest` 断言状态、头与信封 |
+| 重要 | URL / 绝对路径隐藏与 160 截断没有自动化证据（原 IT 把敏感串放在不投影的字段里） | core 新增夹具：Skill 声明名是 URL、超长名 200 字符、工具归属是绝对路径查询串，断言输出 `[HIDDEN]` 与 160 截断 |
+| 重要 | Provider 缺配置 / 无实例仍报 `UNCHECKED`，与 data-model「UNCONFIGURED 包含实际 Provider 缺少有效实例」不一致 | 三个缺失分支改 `UNCONFIGURED`；新增 Provider 三态测试 |
+| 建议 | 前端 `DiagnosticsMcpView.transport/source` 非空，后端无定义时为 null | 类型改可空，页面空值显示 `—`，重新生成静态资源 |
+| 建议 | `inspectSkillBindings` 未校验 Agent 目录归属，跨 Agent 软链可读到他人 Skill 绑定名 | 入口校验名称、拒绝软链 Agent 目录、要求真实路径是 Agent 根的直接子目录；新增软链 Agent 目录测试 |
+| 建议 | 验收报告把管理台 `/info` 规避追溯到纯后端 MockMvc 用例 | TC-031-04 追溯改为服务端自动化 + §5 人工浏览器复验 |
 
 ## 6. 构建实跑记录
 
-`mvn -B clean verify -Dowasp.skip=true` 结果：**BUILD SUCCESS**，9 个模块全绿，测试总数 **1281**（core 439 / provider 43 / tool 255 / storage 141 / memory 83 / channel-cli 17 / web 222 / cli 14 / boot 67），SpotBugs / PMD / Checkstyle / Spotless 全部通过。
+`mvn -B clean verify -Dowasp.skip=true` 结果：**BUILD SUCCESS**，9 个模块全绿，测试总数 **1285**（core 442 / provider 43 / tool 255 / storage 141 / memory 83 / channel-cli 17 / web 223 / cli 14 / boot 67），SpotBugs / PMD / Checkstyle / Spotless 全部通过。
 
 `AgentDiagnosticsIT` 显式 integration 实跑：**Tests run: 4, Failures: 0, Errors: 0, Skipped: 0**。
 
