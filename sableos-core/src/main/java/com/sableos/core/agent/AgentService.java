@@ -73,6 +73,14 @@ public final class AgentService {
   private final ReentrantLock[] sessionLocks = new ReentrantLock[LOCK_STRIPES];
 
   /**
+   * 023：委派子运行专用的条纹锁池。
+   *
+   * <p><b>为什么必须与父池隔离</b>：同步委派时父线程持有父会话的某条纹锁并阻塞等待子线程结束；若子线程去取子会话的锁时两者哈希到同一条纹（1/64 概率），
+   * 就构成死锁。两套互不相交的锁池从数学上消除该碰撞，同时对既有顶层并发串行化零破坏。
+   */
+  private final ReentrantLock[] childSessionLocks = new ReentrantLock[LOCK_STRIPES];
+
+  /**
    * 第 29 节起 {@code ProfileRegistry} 支持运行期 {@code remove}，SpotBugs 据此把它判为可变类型， 于是「构造器持有它」被报
    * EI_EXPOSE_REP2。
    *
@@ -130,12 +138,20 @@ public final class AgentService {
         new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     for (int i = 0; i < LOCK_STRIPES; i++) {
       sessionLocks[i] = new ReentrantLock();
+      childSessionLocks[i] = new ReentrantLock();
     }
   }
 
-  /** 取会话对应的条纹锁（哈希取模，稳定且无界不增长）。 */
+  /**
+   * 取会话对应的条纹锁（哈希取模，稳定且无界不增长）。
+   *
+   * <p>023：当前运行是委派子运行（{@code RunContext.parentRunId() != null}）时改用子锁池，避免与父线程持有的父条纹锁碰撞死锁。
+   */
   private Lock lockFor(String sessionId) {
-    return sessionLocks[Math.floorMod(sessionId.hashCode(), LOCK_STRIPES)];
+    RunContext context = RunContext.current();
+    ReentrantLock[] pool =
+        (context != null && context.parentRunId() != null) ? childSessionLocks : sessionLocks;
+    return pool[Math.floorMod(sessionId.hashCode(), LOCK_STRIPES)];
   }
 
   /**

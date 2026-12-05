@@ -126,6 +126,12 @@ public class AgentLoader {
         LOG.warn("Agent 引用了未注册的能力，仍完成登记：name={} tool={}", safe(profile.name()), safe(tool));
       }
     }
+    // 023：可委派池同样只告警——运行期仍由 ToolAuthorizationService 按目录可用性实时拦截。
+    for (String tool : profile.delegation().delegatableTools()) {
+      if (!knownTools.contains(tool)) {
+        LOG.warn("Agent 声明了未注册的可委派能力，仍完成登记：name={} tool={}", safe(profile.name()), safe(tool));
+      }
+    }
   }
 
   private static String dirName(Path dir) {
@@ -196,6 +202,7 @@ public class AgentLoader {
     List<String> tools = asTextList(frontmatter.get("tools"));
     Profile.ToolDiscoveryConfig toolDiscovery =
         parseToolDiscovery(frontmatter.get("tool_discovery"), tools);
+    Profile.DelegationConfig delegation = parseDelegation(frontmatter.get("delegation"), name);
 
     return new Profile(
         name,
@@ -208,7 +215,88 @@ public class AgentLoader {
         parseSchedules(frontmatter.get("schedules")),
         asTextList(frontmatter.get("bootstrap")),
         settings,
-        toolDiscovery);
+        toolDiscovery,
+        delegation);
+  }
+
+  /** {@code delegation} 段键名（PMD 常量规则；全类只此一处拼写）。 */
+  private static final String KEY_DELEGATION_ENABLED = "enabled";
+
+  private static final String KEY_DELEGATION_MAX_WORK_ORDERS = "max_work_orders";
+  private static final String KEY_DELEGATION_ALLOW_INTERACTION = "allow_interaction";
+  private static final String KEY_DELEGATION_DELEGATABLE_TOOLS = "delegatable_tools";
+  private static final String KEY_DELEGATION_ALLOWED_TARGETS = "allowed_targets";
+  private static final String KEY_DELEGATION_TARGET = "target";
+  private static final String KEY_DELEGATION_ALLOWED_TOOLS = "allowed_tools";
+  private static final String KEY_DELEGATION_ALLOWED_DATA_FIELDS = "allowed_data_fields";
+
+  /**
+   * 023：解析可选 {@code delegation} 段。缺失时派生为 {@link Profile.DelegationConfig#DISABLED}，对既有 {@code
+   * AGENT.md} 100% 向后兼容；结构违规抛 {@link IllegalArgumentException}（与本类既有单目录容错一致）。
+   */
+  private static Profile.DelegationConfig parseDelegation(Object value, String agentName) {
+    Map<String, Object> delegationMap = asMap(value);
+    if (delegationMap == null) {
+      return Profile.DelegationConfig.DISABLED;
+    }
+    boolean enabled = Boolean.TRUE.equals(delegationMap.get(KEY_DELEGATION_ENABLED));
+    Integer maxWorkOrders = intValue(delegationMap.get(KEY_DELEGATION_MAX_WORK_ORDERS));
+    if (maxWorkOrders != null && maxWorkOrders < 1) {
+      throw new IllegalArgumentException(
+          "Agent " + agentName + " 的 delegation.max_work_orders 必须为正整数");
+    }
+    boolean allowInteraction =
+        Boolean.TRUE.equals(delegationMap.get(KEY_DELEGATION_ALLOW_INTERACTION));
+    java.util.LinkedHashSet<String> delegatableTools =
+        new java.util.LinkedHashSet<>(
+            asTextList(delegationMap.get(KEY_DELEGATION_DELEGATABLE_TOOLS)));
+    if (delegatableTools.contains(Profile.TOOL_DELEGATE_TASK)) {
+      throw new IllegalArgumentException(
+          "Agent " + agentName + " 的 delegation.delegatable_tools 不得包含 delegate_task（首版深度 1）");
+    }
+    List<Profile.DelegationTargetRule> targets =
+        parseDelegationTargets(delegationMap.get(KEY_DELEGATION_ALLOWED_TARGETS), agentName);
+    return new Profile.DelegationConfig(
+        enabled, maxWorkOrders, allowInteraction, delegatableTools, targets);
+  }
+
+  private static List<Profile.DelegationTargetRule> parseDelegationTargets(
+      Object value, String agentName) {
+    if (!(value instanceof List<?> list)) {
+      return List.of();
+    }
+    List<Profile.DelegationTargetRule> rules = new ArrayList<>(list.size());
+    java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+    for (Object item : list) {
+      Map<String, Object> ruleMap = asMap(item);
+      if (ruleMap == null) {
+        continue;
+      }
+      String target = asText(ruleMap.get(KEY_DELEGATION_TARGET));
+      if (target == null) {
+        throw new IllegalArgumentException(
+            "Agent " + agentName + " 的 delegation.allowed_targets 每项必须给出非空 target");
+      }
+      if (!seen.add(target)) {
+        throw new IllegalArgumentException(
+            "Agent " + agentName + " 的 delegation.allowed_targets 目标重复：" + target);
+      }
+      java.util.LinkedHashSet<String> allowedTools =
+          new java.util.LinkedHashSet<>(asTextList(ruleMap.get(KEY_DELEGATION_ALLOWED_TOOLS)));
+      if (allowedTools.contains(Profile.TOOL_DELEGATE_TASK)) {
+        throw new IllegalArgumentException(
+            "Agent "
+                + agentName
+                + " 的 delegation.allowed_targets["
+                + target
+                + "] 不得包含 delegate_task");
+      }
+      java.util.LinkedHashSet<String> allowedFields =
+          new java.util.LinkedHashSet<>(
+              asTextList(ruleMap.get(KEY_DELEGATION_ALLOWED_DATA_FIELDS)));
+      rules.add(new Profile.DelegationTargetRule(target, allowedTools, allowedFields));
+    }
+    return List.copyOf(rules);
   }
 
   /** {@code tool_discovery} 段键名（PMD 常量规则；全类只此两处拼写）。 */

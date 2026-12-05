@@ -1,6 +1,7 @@
 package com.sableos.core.profile;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * 一个 Agent 的完整运行声明：由 {@code AgentLoader} 从 {@code .sableos/agents/<name>/AGENT.md} 的 frontmatter
@@ -19,6 +20,7 @@ import java.util.List;
  * @param bootstrap Bootstrap 文件名列表（17 节起消费）
  * @param settings 运行参数（含默认值，恒非 null）
  * @param toolDiscovery 按需工具发现配置（021，缺省 DISABLED，既有行为不变）
+ * @param delegation 受控子 Agent 委派配置（023，缺省 DISABLED，既有行为不变）
  */
 public record Profile(
     String name,
@@ -31,7 +33,8 @@ public record Profile(
     List<ScheduleConfig> schedules,
     List<String> bootstrap,
     Settings settings,
-    ToolDiscoveryConfig toolDiscovery) {
+    ToolDiscoveryConfig toolDiscovery,
+    DelegationConfig delegation) {
 
   public Profile {
     // 内联 List.copyOf：SpotBugs 经 helper 间接调用无法识别不可变包装（EI_EXPOSE_REP），勿改回抽方法
@@ -42,9 +45,10 @@ public record Profile(
     bootstrap = (bootstrap == null) ? List.of() : List.copyOf(bootstrap);
     settings = (settings == null) ? new Settings(null, null) : settings;
     toolDiscovery = (toolDiscovery == null) ? ToolDiscoveryConfig.DISABLED : toolDiscovery;
+    delegation = (delegation == null) ? DelegationConfig.DISABLED : delegation;
   }
 
-  /** 021 前既有 10 参构造：发现默认关闭。 */
+  /** 021 前既有 10 参构造：发现与委派默认关闭。 */
   public Profile(
       String name,
       String description,
@@ -70,6 +74,34 @@ public record Profile(
         ToolDiscoveryConfig.DISABLED);
   }
 
+  /** 023 前既有 11 参构造：委派默认关闭。 */
+  public Profile(
+      String name,
+      String description,
+      Identity identity,
+      ProviderRef provider,
+      List<String> tools,
+      List<String> mcpServers,
+      List<String> channels,
+      List<ScheduleConfig> schedules,
+      List<String> bootstrap,
+      Settings settings,
+      ToolDiscoveryConfig toolDiscovery) {
+    this(
+        name,
+        description,
+        identity,
+        provider,
+        tools,
+        mcpServers,
+        channels,
+        schedules,
+        bootstrap,
+        settings,
+        toolDiscovery,
+        DelegationConfig.DISABLED);
+  }
+
   /**
    * 当前 Agent 声明的全部直接工具（021）：未启用发现时等于 {@code tools}；启用时并入延迟目录与内置 {@code
    * discover_tools}。顺序稳定（常用在前、延迟按声明序），不重复。
@@ -86,6 +118,12 @@ public record Profile(
 
   /** 021：内置按需发现工具名（契约固定，全仓库只此一处字面量）。 */
   public static final String TOOL_DISCOVERY_TOOL = "discover_tools";
+
+  /** 023：内置派工工具名（契约固定，全仓库只此一处字面量）。 */
+  public static final String TOOL_DELEGATE_TASK = "delegate_task";
+
+  /** 023：内置工单查询工具名（契约固定，全仓库只此一处字面量）。 */
+  public static final String TOOL_QUERY_WORK_ORDER = "query_work_order";
 
   /** Agent 身份：展示用名与主提示词。 */
   public record Identity(String agentName, String prompt) {}
@@ -114,6 +152,64 @@ public record Profile(
     /** 启用发现并给出延迟目录。 */
     public static ToolDiscoveryConfig enabled(List<String> deferredTools) {
       return new ToolDiscoveryConfig(true, deferredTools);
+    }
+  }
+
+  /**
+   * 受控子 Agent 委派配置（023）：严格 opt-in，缺省关闭时既有 Agent 的工具顺序、可见性与执行权完全不变。
+   *
+   * <p>{@code delegatableTools} 与 {@link #tools()} 在内存模型与运行期 {@code ToolGrant} 中完全独立：前者只进入 {@code
+   * delegatableTools}（委派上限），永不并入直调；父能直调某工具不代表有权把它委派给子运行。
+   *
+   * @param enabled 是否具备派工权（必须显式开启）
+   * @param maxWorkOrders 可选：进一步收窄单父运行工单上限（最终取 min(全局配额, 本值)）
+   * @param allowInteraction 是否允许同步子运行经父会话发起 022 提问 / 审批
+   * @param delegatableTools 父方获准委派给同 Agent 子运行的工具集合
+   * @param allowedTargets 跨业务 Agent 委派规则（仅在 {@code cross-agent-enabled=true} 时生效）
+   */
+  public record DelegationConfig(
+      boolean enabled,
+      Integer maxWorkOrders,
+      boolean allowInteraction,
+      Set<String> delegatableTools,
+      List<DelegationTargetRule> allowedTargets) {
+
+    /** 默认关闭。 */
+    public static final DelegationConfig DISABLED =
+        new DelegationConfig(false, null, false, Set.of(), List.of());
+
+    public DelegationConfig {
+      delegatableTools = (delegatableTools == null) ? Set.of() : Set.copyOf(delegatableTools);
+      allowedTargets = (allowedTargets == null) ? List.of() : List.copyOf(allowedTargets);
+    }
+
+    /** 按目标名取规则；未登记返回 null。 */
+    public DelegationTargetRule ruleFor(String targetProfileName) {
+      if (targetProfileName == null) {
+        return null;
+      }
+      for (DelegationTargetRule rule : allowedTargets) {
+        if (targetProfileName.equals(rule.targetProfileName())) {
+          return rule;
+        }
+      }
+      return null;
+    }
+  }
+
+  /**
+   * 跨业务 Agent 委派规则（023）：显式授权目标、最小可传递数据字段与允许委派工具集。
+   *
+   * @param targetProfileName 目标 Agent 名
+   * @param allowedTools 允许委派给该目标的工具
+   * @param allowedDataFields 允许透传的任务数据字段白名单
+   */
+  public record DelegationTargetRule(
+      String targetProfileName, Set<String> allowedTools, Set<String> allowedDataFields) {
+
+    public DelegationTargetRule {
+      allowedTools = (allowedTools == null) ? Set.of() : Set.copyOf(allowedTools);
+      allowedDataFields = (allowedDataFields == null) ? Set.of() : Set.copyOf(allowedDataFields);
     }
   }
 

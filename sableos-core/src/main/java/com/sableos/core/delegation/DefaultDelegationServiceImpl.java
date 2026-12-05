@@ -1,0 +1,888 @@
+package com.sableos.core.delegation;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.agent.AgentService;
+import com.sableos.core.interaction.InteractionService;
+import com.sableos.core.profile.Profile;
+import com.sableos.core.profile.ProfileContext;
+import com.sableos.core.profile.ProfileRegistry;
+import com.sableos.core.provider.Usage;
+import com.sableos.core.run.CancellationToken;
+import com.sableos.core.run.RunAuditReader;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunIds;
+import com.sableos.core.run.RunMode;
+import com.sableos.core.run.RunRecord;
+import com.sableos.core.run.RunStatus;
+import com.sableos.core.run.RuntimeContextSnapshot;
+import com.sableos.core.security.AccessAuthorizer;
+import com.sableos.core.security.Principal;
+import com.sableos.core.security.PrincipalContext;
+import com.sableos.core.security.RunAction;
+import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.session.MessageRole;
+import com.sableos.core.session.Session;
+import com.sableos.core.session.SessionManager;
+import com.sableos.core.session.SessionMessage;
+import com.sableos.core.tool.ToolCatalog;
+import com.sableos.core.tool.ToolGrant;
+import com.sableos.core.trace.TraceContext;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 受控子 Agent 委派主编排（v1：同 Agent、只读、同步、depth = 1）。
+ *
+ * <p>关键不变量：
+ *
+ * <ul>
+ *   <li><b>幂等零额外执行</b>：{@code child_run_id} 由调用方先确定，工单行是唯一裁决点；命中既有行时子会话 / 子运行尚未创建。
+ *   <li><b>单终态</b>：工单只经 {@code transitionToTerminal} 的条件 CAS 进入终态，重复取消 / 迟到超时不会写第二条终态。
+ *   <li><b>预算不双计</b>：同步委派期间父运行 {@code pauseForChild}，子运行活跃时间经 {@code resumeFromChild} 并入父预算；022
+ *       等人期两侧都不计时。
+ *   <li><b>跨线程显式传播</b>：子虚拟线程经 {@link RuntimeContextSnapshot} 安装上下文，禁 {@code
+ *       InheritableThreadLocal}、禁第二个 {@code TaskDecorator}。
+ *   <li><b>授权交集</b>：子运行 {@code ToolGrant} 只含 {@link DelegationGrant#effectiveTools()}，运行期仍逐次过 021
+ *       {@code ToolAuthorizationService}。
+ * </ul>
+ */
+public final class DefaultDelegationServiceImpl
+    implements DelegationService, ChildInteractionRouter {
+
+  private static final Logger LOG = LoggerFactory.getLogger(DefaultDelegationServiceImpl.class);
+
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+  private static final long POLL_INTERVAL_MS = 20L;
+  private static final int MAX_EXITED_ROUNDS = 150;
+  private static final int TITLE_LIMIT = 255;
+  private static final int ERROR_LIMIT = 512;
+  private static final String ENTRY_POINT = "delegation";
+  private static final String ORIGIN_CHILD_WORK_ORDER = "CHILD_WORK_ORDER";
+  private static final String CHILD_THREAD_PREFIX = "sableos-delegation-";
+
+  private final ProfileRegistry profileRegistry;
+  private final SessionManager sessionManager;
+  private final AgentService agentService;
+  private final RunCoordinator runCoordinator;
+  private final WorkOrderStore workOrderStore;
+  private final ToolCatalog toolCatalog;
+  private final DelegationSettings settings;
+  private final DelegationQuotaManager quotaManager;
+  private final RunAuditReader auditReader;
+  private final AccessAuthorizer authorizer;
+  private final InteractionService interactionService;
+  private final SensitiveDataSanitizer sanitizer;
+  private final Clock clock;
+  private final ConcurrentMap<String, ChildLink> activeChildren = new ConcurrentHashMap<>();
+
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "编排服务持有这些单例/端口（ProfileRegistry、SessionManager、RunCoordinator、WorkOrderStore 等），"
+              + "与 AgentService / ToolExecutor 既有装配口径一致；无按请求新建的短生命周期状态可被外部别名篡改。")
+  public DefaultDelegationServiceImpl(
+      ProfileRegistry profileRegistry,
+      SessionManager sessionManager,
+      AgentService agentService,
+      RunCoordinator runCoordinator,
+      WorkOrderStore workOrderStore,
+      ToolCatalog toolCatalog,
+      DelegationSettings settings,
+      DelegationQuotaManager quotaManager,
+      RunAuditReader auditReader,
+      AccessAuthorizer authorizer,
+      InteractionService interactionService,
+      SensitiveDataSanitizer sanitizer,
+      Clock clock) {
+    this.profileRegistry = profileRegistry;
+    this.sessionManager = sessionManager;
+    this.agentService = agentService;
+    this.runCoordinator = runCoordinator;
+    this.workOrderStore = workOrderStore;
+    this.toolCatalog = toolCatalog;
+    this.settings = settings;
+    this.quotaManager = quotaManager;
+    this.auditReader = auditReader;
+    this.authorizer = authorizer;
+    this.interactionService = interactionService;
+    this.sanitizer = sanitizer;
+    this.clock = clock;
+  }
+
+  // ---------------------------------------------------------------- 派发
+
+  @Override
+  public WorkOrderOutcome dispatch(WorkOrderRequest request) {
+    Objects.requireNonNull(request, "request 不能为空");
+    RunContext parentContext = requireParentContext();
+    Profile parent = ProfileContext.current();
+    DelegationPolicy.requireEnabled(parent, settings);
+    String parentRunId = parentContext.runId();
+    List<String> ancestors =
+        DelegationPolicy.ancestorChain(workOrderStore, parentRunId, settings.maxDepth() + 1);
+    DelegationPolicy.requireDepth(ancestors.size(), settings);
+    DelegationPolicy.requireMode(request, settings);
+
+    DispatchPlan plan = plan(request, parent, parentContext);
+    Optional<WorkOrder> existing = findByKey(parentRunId, plan.idempotencyKey());
+    if (existing.isPresent()) {
+      return replay(existing.get(), plan.fingerprint());
+    }
+
+    DelegationQuotaManager.requireWorkOrderQuota(workOrderStore, parent, parentRunId, settings);
+    Session parentSession =
+        sessionManager
+            .get(parentContext.sessionId())
+            .orElseThrow(() -> new IllegalStateException("父会话不存在：" + parentContext.sessionId()));
+    long remainingBudgetMs = runCoordinator.remainingActiveBudgetMs(parentRunId);
+    WorkOrder candidate =
+        buildCandidate(
+            request,
+            parent,
+            plan,
+            parentSession,
+            parentRunId,
+            ancestors.size() + 1,
+            remainingBudgetMs);
+
+    WorkOrderStore.CreateResult created = workOrderStore.createOrGetExisting(candidate);
+    if (!created.created()) {
+      return replay(created.workOrder(), plan.fingerprint());
+    }
+    return runWithPermit(
+        created.workOrder(), parentSession, plan, parentContext, request, remainingBudgetMs);
+  }
+
+  private RunContext requireParentContext() {
+    RunContext parentContext = RunContext.current();
+    if (parentContext == null) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.DELEGATION_DISABLED, "委派必须在运行上下文内发起");
+    }
+    CancellationToken parentToken = parentContext.cancellationToken();
+    if (parentToken != null && parentToken.isCancelled()) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.PARENT_RUN_CANCELLED, "父运行已取消，停止派发新工单");
+    }
+    return parentContext;
+  }
+
+  /** 解析目标 Agent、交互能力、三方交集授权与幂等键。 */
+  private DispatchPlan plan(WorkOrderRequest request, Profile parent, RunContext parentContext) {
+    String targetName =
+        (request.targetProfileName() == null || request.targetProfileName().isBlank())
+            ? parent.name()
+            : request.targetProfileName().trim();
+    Profile target = profileRegistry.get(targetName);
+    Profile.DelegationTargetRule rule =
+        DelegationPolicy.requireTarget(parent, request.targetProfileName(), target, settings);
+    boolean interactive =
+        parentContext.interactiveEnabled() && parent.delegation().allowInteraction();
+    DelegationGrant grant =
+        DelegationPolicy.resolveGrant(
+            parent, target, rule, request, toolCatalog, interactive, settings);
+    String fingerprint = fingerprint(request, targetName);
+    String idempotencyKey =
+        (request.idempotencyKey() == null || request.idempotencyKey().isBlank())
+            ? "auto-" + fingerprint
+            : request.idempotencyKey().trim();
+    return new DispatchPlan(target, grant, interactive, fingerprint, idempotencyKey);
+  }
+
+  /** 申请并发槽位并执行；槽位不足时把已落库工单收敛为失败终态（零子运行、零额外执行）。 */
+  private WorkOrderOutcome runWithPermit(
+      WorkOrder workOrder,
+      Session parentSession,
+      DispatchPlan plan,
+      RunContext parentContext,
+      WorkOrderRequest request,
+      long remainingBudgetMs) {
+    try (DelegationQuotaManager.Permit permit =
+        quotaManager.acquire(workOrder.parentRunId(), Math.max(0L, remainingBudgetMs))) {
+      return execute(
+          workOrder,
+          parentSession,
+          plan.target(),
+          parentContext,
+          plan.grant(),
+          plan.interactive(),
+          request);
+    } catch (DelegationConflictException conflict) {
+      workOrderStore.transitionToTerminal(
+          workOrder.workOrderId(),
+          WorkOrderStatus.FAILED,
+          null,
+          truncate(conflict.getMessage(), ERROR_LIMIT),
+          0L,
+          null,
+          null,
+          null,
+          clock.instant());
+      throw conflict;
+    }
+  }
+
+  /** 派发计划：目标、授权快照、交互能力与幂等标识。 */
+  private record DispatchPlan(
+      Profile target,
+      DelegationGrant grant,
+      boolean interactive,
+      String fingerprint,
+      String idempotencyKey) {}
+
+  /** 组装待落库的工单行（CREATED）。子运行 / 子会话标识在此先确定，幂等冲突时零子运行、零额外执行。 */
+  private WorkOrder buildCandidate(
+      WorkOrderRequest request,
+      Profile parent,
+      DispatchPlan plan,
+      Session parentSession,
+      String parentRunId,
+      int depth,
+      long remainingBudgetMs) {
+    Profile target = plan.target();
+    DelegationGrant grant = plan.grant();
+    String workOrderId = WorkOrderIds.newWorkOrderId();
+    String childRunId = RunIds.newRunId();
+    String childSessionId =
+        SessionManager.childSessionId(
+            parentSession.channel(), parentSession.userId(), target.name(), workOrderId);
+    Map<String, Object> taskData =
+        DelegationPolicy.filterTaskData(request.taskData(), grant.allowedDataFields());
+    Instant now = clock.instant();
+    return new WorkOrder(
+        workOrderId,
+        parentRunId,
+        parentSession.id(),
+        childRunId,
+        childSessionId,
+        plan.idempotencyKey(),
+        plan.fingerprint(),
+        parent.name(),
+        target.name(),
+        request.mode(),
+        depth,
+        parentSession.ownerPrincipalId(),
+        TraceContext.traceId(),
+        title(request.taskTitle()),
+        taskInputJson(request.taskPrompt(), taskData),
+        List.copyOf(new TreeSet<>(grant.effectiveTools())),
+        null,
+        request.mode() == DelegationMode.ASYNC ? request.asyncBudgetMs() : remainingBudgetMs,
+        WorkOrderStatus.CREATED,
+        null,
+        null,
+        0L,
+        null,
+        null,
+        null,
+        now,
+        null,
+        null,
+        now);
+  }
+
+  private WorkOrderOutcome execute(
+      WorkOrder workOrder,
+      Session parentSession,
+      Profile target,
+      RunContext parentContext,
+      DelegationGrant grant,
+      boolean interactive,
+      WorkOrderRequest request) {
+    String parentRunId = workOrder.parentRunId();
+    String childRunId = workOrder.childRunId();
+    Instant startedAt = clock.instant();
+    Session childSession;
+    try {
+      childSession =
+          sessionManager.createChildSession(
+              parentSession.channel(),
+              parentSession.userId(),
+              target.name(),
+              workOrder.workOrderId(),
+              parentSession.ownerPrincipalId(),
+              parentSession.visibility());
+      long budgetMs =
+          workOrder.budgetMs() == null
+              ? runCoordinator.remainingActiveBudgetMs(parentRunId)
+              : workOrder.budgetMs();
+      runCoordinator.accept(
+          new RunCoordinator.Request(
+              childSession.id(),
+              target.name(),
+              ENTRY_POINT,
+              RunMode.NORMAL,
+              parentSession.ownerPrincipalId(),
+              workOrder.traceId(),
+              Duration.ofMillis(Math.max(1L, budgetMs)),
+              parentRunId,
+              interactive,
+              parentContext.waitTimeout(),
+              parentContext.interactionPolicy()),
+          childRunId);
+    } catch (RuntimeException error) {
+      // 子会话 / 子运行尚未建立：工单收敛为失败终态，避免永久停在 CREATED 占用配额。
+      workOrderStore.transitionToTerminal(
+          workOrder.workOrderId(),
+          WorkOrderStatus.FAILED,
+          null,
+          truncate(safe(error.getMessage()), ERROR_LIMIT),
+          0L,
+          null,
+          null,
+          null,
+          clock.instant());
+      throw error;
+    }
+    RunContext childContext = runCoordinator.context(childRunId);
+    childContext.toolGrant(
+        new ToolGrant(Set.copyOf(grant.effectiveTools()), Set.of(), Set.of(), Set.of()));
+    workOrderStore.markRunning(workOrder.workOrderId(), startedAt, startedAt);
+
+    AutoCloseable cascade = registerCascade(parentContext, childContext, workOrder);
+    ChildLink link = new ChildLink(parentRunId, workOrder.workOrderId(), interactive);
+    activeChildren.put(childRunId, link);
+    boolean paused = runCoordinator.pauseForChild(parentRunId);
+    long childActiveMs = 0L;
+    try {
+      CountDownLatch done = new CountDownLatch(1);
+      AtomicReference<String> reply = new AtomicReference<>("");
+      startChild(childSession, target, childContext, request.taskPrompt(), reply, done);
+      childActiveMs = awaitChild(parentRunId, childRunId, parentContext, done, link);
+      return finish(workOrder, childSession, reply.get(), childActiveMs);
+    } finally {
+      activeChildren.remove(childRunId);
+      closeQuietly(cascade);
+      if (paused) {
+        runCoordinator.resumeFromChild(parentRunId, childActiveMs);
+      }
+    }
+  }
+
+  private void startChild(
+      Session childSession,
+      Profile target,
+      RunContext childContext,
+      String taskPrompt,
+      AtomicReference<String> reply,
+      CountDownLatch done) {
+    RuntimeContextSnapshot snapshot =
+        new RuntimeContextSnapshot(
+            TraceContext.snapshot(),
+            target,
+            target.name(),
+            PrincipalContext.currentOrNull(),
+            childContext);
+    Thread.ofVirtual()
+        .name(CHILD_THREAD_PREFIX + childSession.id())
+        .start(
+            () -> {
+              try (RuntimeContextSnapshot.Scope ignored = snapshot.openInCurrentThread()) {
+                reply.set(agentService.process(childSession, taskPrompt));
+              } catch (RuntimeException error) {
+                // 终态由 AgentService / RunCoordinator 收敛，这里只保留可读原因供工单摘要兜底。
+                LOG.info(
+                    "委派子运行异常收敛：session={} reason={}",
+                    safe(childSession.id()),
+                    safe(error.getMessage()));
+              } finally {
+                done.countDown();
+              }
+            });
+  }
+
+  /** 父线程等待子运行：活跃时间按子运行「非等待且非终态」的时段累计，022 等人期两侧都不计时；子进入等待时父同步进入关联等待。 */
+  private long awaitChild(
+      String parentRunId,
+      String childRunId,
+      RunContext parentContext,
+      CountDownLatch done,
+      ChildLink link) {
+    long childActiveMs = 0L;
+    Instant last = clock.instant();
+    boolean parentWaiting = false;
+    String waitingRequestId = null;
+    int exitedRounds = 0;
+    while (true) {
+      RunRecord record = runCoordinator.find(childRunId).orElse(null);
+      boolean terminal = record == null || record.status().isTerminal();
+      boolean childWaiting = !terminal && runCoordinator.isWaiting(childRunId);
+      Instant now = clock.instant();
+      if (!terminal && !childWaiting) {
+        childActiveMs += Math.max(0L, now.toEpochMilli() - last.toEpochMilli());
+      }
+      last = now;
+      link.activeMs().set(childActiveMs);
+      if (childWaiting && !parentWaiting) {
+        waitingRequestId = record.waitingRequestId();
+        onChildWaiting(childRunId, waitingRequestId);
+        parentWaiting = true;
+      } else if (!childWaiting && parentWaiting) {
+        onChildResumed(childRunId, waitingRequestId);
+        parentWaiting = false;
+        waitingRequestId = null;
+      }
+      if (terminal) {
+        if (parentWaiting) {
+          onChildResumed(childRunId, waitingRequestId);
+        }
+        return childActiveMs;
+      }
+      if (done.getCount() == 0L && !childWaiting) {
+        // 子线程已退出但记录尚未可见终态：给有限轮次让 RunCoordinator 收敛，超限则主动取消，避免父线程永久持锁。
+        exitedRounds++;
+        if (exitedRounds > MAX_EXITED_ROUNDS) {
+          LOG.info(
+              "子线程已退出但运行未收敛，主动取消：parentRun={} childRun={}", safe(parentRunId), safe(childRunId));
+          try {
+            runCoordinator.cancel(childRunId);
+          } catch (RuntimeException error) {
+            LOG.info("取消未收敛子运行失败：reason={}", safe(error.getMessage()));
+          }
+        }
+        sleep(POLL_INTERVAL_MS);
+        continue;
+      }
+      exitedRounds = 0;
+      CancellationToken parentToken = parentContext.cancellationToken();
+      if (parentToken != null && parentToken.isCancelled()) {
+        LOG.info("父运行已取消，等待子运行收敛：parentRun={} childRun={}", safe(parentRunId), safe(childRunId));
+      }
+      sleep(POLL_INTERVAL_MS);
+    }
+  }
+
+  private WorkOrderOutcome finish(
+      WorkOrder workOrder, Session childSession, String reply, long childActiveMs) {
+    Instant now = clock.instant();
+    RunRecord childRun = runCoordinator.find(workOrder.childRunId()).orElse(null);
+    WorkOrderStatus terminal = toWorkOrderStatus(childRun);
+    String summary = summarize(childSession, reply);
+    String error = errorMessage(childRun);
+    int[] usage = usageOf(workOrder.childRunId());
+    workOrderStore.transitionToTerminal(
+        workOrder.workOrderId(),
+        terminal,
+        terminal == WorkOrderStatus.COMPLETED ? summary : null,
+        error,
+        childActiveMs,
+        usage[0] < 0 ? null : usage[0],
+        usage[1] < 0 ? null : usage[1],
+        usage[2] < 0 ? null : usage[2],
+        now);
+    WorkOrder finalOrder = workOrderStore.findById(workOrder.workOrderId()).orElse(workOrder);
+    // 终态 CAS 可能输给取消 / 迟到超时：只有工单真实终态是 COMPLETED 才把子答复回传父会话。
+    String finalSummary =
+        finalOrder.status() == WorkOrderStatus.COMPLETED
+            ? summary
+            : (finalOrder.resultSummary() == null ? "" : finalOrder.resultSummary());
+    return new WorkOrderOutcome(finalOrder, false, finalSummary);
+  }
+
+  private WorkOrderOutcome replay(WorkOrder existing, String fingerprint) {
+    if (!existing.requestFingerprint().equals(fingerprint)) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.IDEMPOTENCY_KEY_CONFLICT, "同一幂等键已绑定不同请求参数，已拒绝重复派发");
+    }
+    return new WorkOrderOutcome(existing, true, existing.resultSummary());
+  }
+
+  private Optional<WorkOrder> findByKey(String parentRunId, String idempotencyKey) {
+    for (WorkOrder order : workOrderStore.findByParentRunId(parentRunId)) {
+      if (order.idempotencyKey().equals(idempotencyKey)) {
+        return Optional.of(order);
+      }
+    }
+    return Optional.empty();
+  }
+
+  // ---------------------------------------------------------------- 子交互路由（022 衔接）
+
+  @Override
+  public boolean isInteractiveSupported(String childRunId) {
+    ChildLink link = activeChildren.get(childRunId);
+    return link != null && link.interactive();
+  }
+
+  @Override
+  public void onChildWaiting(String childRunId, String interactionRequestId) {
+    ChildLink link = activeChildren.get(childRunId);
+    if (link == null) {
+      return;
+    }
+    Instant now = clock.instant();
+    workOrderStore.markWaitingInput(link.workOrderId(), link.activeMs().get(), now);
+    runCoordinator.markWaiting(
+        link.parentRunId(),
+        interactionRequestId,
+        suspendedStateJson(link),
+        Map.of(
+            "origin", ORIGIN_CHILD_WORK_ORDER,
+            "workOrderId", link.workOrderId(),
+            "childRunId", childRunId));
+    LOG.info(
+        "委派子运行进入等待：workOrder={} childRun={} request={}",
+        safe(link.workOrderId()),
+        safe(childRunId),
+        safe(interactionRequestId));
+  }
+
+  @Override
+  public void onChildResumed(String childRunId, String interactionRequestId) {
+    ChildLink link = activeChildren.get(childRunId);
+    if (link == null) {
+      return;
+    }
+    workOrderStore.resumeRunning(link.workOrderId(), clock.instant());
+    runCoordinator.resumeFromWaiting(
+        link.parentRunId(),
+        interactionRequestId,
+        Map.of(
+            "origin", ORIGIN_CHILD_WORK_ORDER,
+            "workOrderId", link.workOrderId(),
+            "childRunId", childRunId));
+    LOG.info(
+        "委派子运行恢复：workOrder={} childRun={} request={}",
+        safe(link.workOrderId()),
+        safe(childRunId),
+        safe(interactionRequestId));
+  }
+
+  // ---------------------------------------------------------------- 查询 / 取消
+
+  @Override
+  public WorkOrder getWorkOrder(Principal principal, String workOrderId) {
+    Principal current = authorizer.requireAuthenticated(principal);
+    WorkOrder order = requireWorkOrder(workOrderId);
+    authorizeOnOrder(current, order, RunAction.READ);
+    return order;
+  }
+
+  @Override
+  public List<WorkOrder> listByParentRun(Principal principal, String parentRunId) {
+    Principal current = authorizer.requireAuthenticated(principal);
+    runCoordinator
+        .find(parentRunId)
+        .ifPresent(record -> authorizer.requireRunAccess(current, record, RunAction.READ));
+    return workOrderStore.findByParentRunId(parentRunId);
+  }
+
+  @Override
+  public WorkOrderAuditView readAudit(Principal principal, String workOrderId) {
+    Principal current = authorizer.requireAuthenticated(principal);
+    WorkOrder order = requireWorkOrder(workOrderId);
+    authorizeOnOrder(current, order, RunAction.READ);
+    RunRecord childRun = runCoordinator.find(order.childRunId()).orElse(null);
+    return new WorkOrderAuditView(order, childRun, auditReader.readByRunId(order.childRunId()));
+  }
+
+  @Override
+  public WorkOrder cancelWorkOrder(Principal principal, String workOrderId) {
+    Principal current = authorizer.requireAuthenticated(principal);
+    WorkOrder order = requireWorkOrder(workOrderId);
+    authorizeOnOrder(current, order, RunAction.CANCEL);
+    if (order.status().isTerminal()) {
+      return order;
+    }
+    cancelChild(order, current.id());
+    return workOrderStore.findById(workOrderId).orElse(order);
+  }
+
+  @Override
+  public int cancelControlledChildren(String parentRunId, CancellationToken.Cause cause) {
+    int cancelled = 0;
+    for (WorkOrder order : workOrderStore.findByParentRunId(parentRunId)) {
+      if (order.status().isTerminal()) {
+        continue;
+      }
+      if (cancelChild(order, null)) {
+        cancelled++;
+      }
+    }
+    if (cancelled > 0) {
+      LOG.info(
+          "父运行取消已级联到子工单：parentRun={} count={} cause={}",
+          safe(parentRunId),
+          safe(String.valueOf(cancelled)),
+          safe(String.valueOf(cause)));
+    }
+    return cancelled;
+  }
+
+  private boolean cancelChild(WorkOrder order, String principalId) {
+    if (runCoordinator.find(order.childRunId()).isPresent()) {
+      try {
+        runCoordinator.cancel(order.childRunId());
+      } catch (RuntimeException error) {
+        LOG.info(
+            "取消子运行失败：workOrder={} reason={}", safe(order.workOrderId()), safe(error.getMessage()));
+      }
+    }
+    if (interactionService != null) {
+      interactionService.onRunCancelled(order.childRunId(), principalId);
+    }
+    // 保留工单已累计的活跃耗时（等待 / 取消路径不得把它覆盖成 0）。
+    return workOrderStore.transitionToTerminal(
+        order.workOrderId(),
+        WorkOrderStatus.CANCELLED,
+        null,
+        "USER_CANCELLED",
+        order.activeDurationMs(),
+        order.promptTokens(),
+        order.completionTokens(),
+        order.totalTokens(),
+        clock.instant());
+  }
+
+  /** 鉴权 fail-closed：子 / 父运行记录都不存在时一律按工单不可见处理（404），绝不静默放行。 */
+  private void authorizeOnOrder(Principal current, WorkOrder order, RunAction action) {
+    Optional<RunRecord> child = runCoordinator.find(order.childRunId());
+    if (child.isPresent()) {
+      authorizer.requireRunAccess(current, child.get(), action);
+      return;
+    }
+    Optional<RunRecord> parent = runCoordinator.find(order.parentRunId());
+    if (parent.isPresent()) {
+      authorizer.requireRunAccess(current, parent.get(), action);
+      return;
+    }
+    throw new WorkOrderNotFoundException(order.workOrderId());
+  }
+
+  private WorkOrder requireWorkOrder(String workOrderId) {
+    if (workOrderId == null || workOrderId.isBlank()) {
+      throw new WorkOrderNotFoundException(workOrderId);
+    }
+    return workOrderStore
+        .findById(workOrderId)
+        .orElseThrow(() -> new WorkOrderNotFoundException(workOrderId));
+  }
+
+  // ---------------------------------------------------------------- 辅助
+
+  /**
+   * 父取消级联：向子运行传播取消，并<b>立即</b>收口子运行、关闭子运行遗留的 PENDING 交互、把工单收敛为 CANCELLED。
+   *
+   * <p>只取消子令牌不够：子运行若正处于 022 WAITING_INPUT（子线程已退出、无人再轮询令牌），必须由本回调显式收口， 否则工单会挂到交互到期被误收成 TIMED_OUT。
+   */
+  private AutoCloseable registerCascade(
+      RunContext parentContext, RunContext childContext, WorkOrder workOrder) {
+    CancellationToken parentToken = parentContext.cancellationToken();
+    CancellationToken childToken = childContext.cancellationToken();
+    if (parentToken == null || childToken == null) {
+      return () -> {};
+    }
+    return parentToken.onCancel(
+        () -> {
+          CancellationToken.Cause cause = parentToken.cause();
+          childToken.cancel(
+              cause == CancellationToken.Cause.NONE
+                  ? CancellationToken.Cause.USER_CANCELLED
+                  : cause);
+          workOrderStore
+              .findById(workOrder.workOrderId())
+              .filter(order -> !order.status().isTerminal())
+              .ifPresent(order -> cancelChild(order, null));
+        });
+  }
+
+  private static WorkOrderStatus toWorkOrderStatus(RunRecord childRun) {
+    if (childRun == null) {
+      return WorkOrderStatus.FAILED;
+    }
+    RunStatus status = childRun.status();
+    if (status == RunStatus.COMPLETED) {
+      return WorkOrderStatus.COMPLETED;
+    }
+    if (status == RunStatus.TIMED_OUT) {
+      return WorkOrderStatus.TIMED_OUT;
+    }
+    if (status == RunStatus.CANCELLED) {
+      return WorkOrderStatus.CANCELLED;
+    }
+    return WorkOrderStatus.FAILED;
+  }
+
+  private String summarize(Session childSession, String reply) {
+    String text = reply;
+    if (text == null || text.isBlank()) {
+      text = lastAssistantText(childSession);
+    }
+    if (text == null || text.isBlank()) {
+      return "";
+    }
+    return truncate(redact(text), settings.summaryMaxChars());
+  }
+
+  private String lastAssistantText(Session childSession) {
+    Optional<Session> reloaded = sessionManager.get(childSession.id());
+    if (reloaded.isEmpty()) {
+      return null;
+    }
+    List<SessionMessage> messages = reloaded.get().messages();
+    for (int i = messages.size() - 1; i >= 0; i--) {
+      SessionMessage message = messages.get(i);
+      if (message.role() == MessageRole.ASSISTANT
+          && message.content() != null
+          && !message.content().isBlank()) {
+        return message.content();
+      }
+    }
+    return null;
+  }
+
+  private String errorMessage(RunRecord childRun) {
+    if (childRun == null) {
+      return "子运行记录缺失";
+    }
+    String reason = childRun.errorMessage();
+    if (reason == null || reason.isBlank()) {
+      return null;
+    }
+    return truncate(redact(reason), ERROR_LIMIT);
+  }
+
+  /** 脱敏：摘要与错误原因进父会话前必须过一遍敏感值净化。 */
+  private String redact(String text) {
+    if (sanitizer == null || text == null) {
+      return text;
+    }
+    return sanitizer.sanitize(text).text();
+  }
+
+  /** 按子 runId 汇总 token 用量；未上报时保持 null（与 020 口径一致）。 */
+  private int[] usageOf(String childRunId) {
+    int[] sums = {-1, -1, -1};
+    RunAuditReader.RunAuditSnapshot snapshot = auditReader.readByRunId(childRunId);
+    for (RunAuditReader.LlmCallAuditRecord record : snapshot.llmCalls()) {
+      Usage usage = record.usage();
+      if (usage == null) {
+        continue;
+      }
+      sums[0] = add(sums[0], usage.promptTokens());
+      sums[1] = add(sums[1], usage.completionTokens());
+      sums[2] = add(sums[2], usage.totalTokens());
+    }
+    return sums;
+  }
+
+  private static int add(int current, Integer value) {
+    if (value == null) {
+      return current;
+    }
+    return current < 0 ? value : current + value;
+  }
+
+  private String title(String taskTitle) {
+    String text = (taskTitle == null || taskTitle.isBlank()) ? "未命名工单" : taskTitle;
+    return truncate(redact(text), TITLE_LIMIT);
+  }
+
+  private static String taskInputJson(String taskPrompt, Map<String, Object> taskData) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("prompt", taskPrompt == null ? "" : taskPrompt);
+    payload.put("data", taskData == null ? Map.of() : taskData);
+    try {
+      return MAPPER.writeValueAsString(payload);
+    } catch (JsonProcessingException e) {
+      throw new IllegalArgumentException("任务输入无法序列化", e);
+    }
+  }
+
+  /** 请求指纹：必须覆盖全部影响语义字段（含标题与任务数据的键值），否则同键异参会被误判为合法重放。 */
+  private static String fingerprint(WorkOrderRequest request, String targetName) {
+    StringBuilder builder = new StringBuilder();
+    builder.append(targetName).append('|').append(request.mode()).append('|');
+    builder.append(request.taskTitle() == null ? "" : request.taskTitle()).append('|');
+    builder.append(request.taskPrompt() == null ? "" : request.taskPrompt()).append('|');
+    builder.append(new TreeSet<>(request.requestedTools())).append('|');
+    builder.append(new TreeMap<>(request.taskData())).append('|');
+    builder.append(request.asyncBudgetMs());
+    return sha256Hex(builder.toString());
+  }
+
+  private static String sha256Hex(String text) {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      byte[] hash = digest.digest(text.getBytes(StandardCharsets.UTF_8));
+      StringBuilder hex = new StringBuilder(hash.length * 2);
+      for (byte b : hash) {
+        hex.append(String.format("%02x", b));
+      }
+      return hex.toString();
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 不可用", e);
+    }
+  }
+
+  private String suspendedStateJson(ChildLink link) {
+    Map<String, Object> state = new LinkedHashMap<>();
+    state.put("origin", ORIGIN_CHILD_WORK_ORDER);
+    state.put("workOrderId", link.workOrderId());
+    state.put("parentRunId", link.parentRunId());
+    try {
+      return MAPPER.writeValueAsString(state);
+    } catch (JsonProcessingException e) {
+      return "{\"origin\":\"" + ORIGIN_CHILD_WORK_ORDER + "\"}";
+    }
+  }
+
+  private static String truncate(String text, int limit) {
+    if (text == null) {
+      return null;
+    }
+    return text.length() <= limit ? text : text.substring(0, limit);
+  }
+
+  private static String safe(String value) {
+    return value == null ? "" : value.replaceAll("[\r\n]", "_");
+  }
+
+  private static void sleep(long millis) {
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private static void closeQuietly(AutoCloseable closeable) {
+    try {
+      closeable.close();
+    } catch (Exception error) {
+      // 取消级联句柄释放失败不影响终态收敛，只留一条可读线索。
+      LOG.debug("释放取消级联句柄失败：reason={}", safe(error.getMessage()));
+    }
+  }
+
+  /** 活跃子运行与父运行 / 工单的映射（用于 022 交互路由与活跃耗时回写）。 */
+  private record ChildLink(
+      String parentRunId, String workOrderId, boolean interactive, AtomicLong activeMs) {
+
+    private ChildLink(String parentRunId, String workOrderId, boolean interactive) {
+      this(parentRunId, workOrderId, interactive, new AtomicLong());
+    }
+  }
+}
