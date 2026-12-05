@@ -1,10 +1,27 @@
 package com.sableos.tool.builtin;
 
+import com.sableos.core.filechange.ApprovalBindingContext;
+import com.sableos.core.filechange.ContentTransformResult;
+import com.sableos.core.filechange.FileChangePolicy;
+import com.sableos.core.filechange.FileCommitRequest;
+import com.sableos.core.filechange.FileCommitResult;
+import com.sableos.core.filechange.FileOperationType;
+import com.sableos.core.filechange.FilePaths;
+import com.sableos.core.filechange.FileVersion;
+import com.sableos.core.filechange.FileVersionConflictException;
+import com.sableos.core.filechange.FileVersionTracker;
+import com.sableos.core.filechange.ProtectedFileCommitter;
+import com.sableos.core.filechange.TaskWorkspace;
+import com.sableos.core.filechange.TaskWorkspaceContext;
+import com.sableos.core.filechange.TrackedFileVersion;
+import com.sableos.core.filechange.VersionCheckMode;
+import com.sableos.core.run.RunContext;
 import com.sableos.core.tool.SideEffectClass;
 import com.sableos.core.tool.ToolAttributes;
 import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.SandboxAction;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -14,6 +31,7 @@ import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -23,7 +41,12 @@ import org.springframework.ai.tool.annotation.ToolParam;
 /**
  * 内置文件工具（read_file / write_file / list_dir / edit_file / multi_edit / grep / glob）。
  *
- * <p>硬规矩：每个方法第一行过 {@code sandbox.enforce} 路径白名单——校验不过异常拦下，文件根本不碰（契约 S1）。
+ * <p>硬规矩：每个方法第一行过 {@code sandbox.enforce} 路径白名单——校验不过异常拦下，文件根本不碰（契约 S1）。 7 个 {@code @Tool}
+ * 方法的名称、参数与返回文案在 025 中<b>零变化</b>。
+ *
+ * <p>025 起写类方法经 {@link ProtectedFileCommitter} 提交：先读后写校验、版本校验、审批绑定复核、写前快照与原子落盘。 生产装配用 {@link
+ * #FileTools(Sandbox, ProtectedFileCommitter, FileVersionTracker, FileChangePolicy)}；
+ * 单参构造只为既有测试与遗留装配保留（直写、不留快照与回退记录）。
  */
 public class FileTools {
 
@@ -36,9 +59,6 @@ public class FileTools {
   /** read_file 单次最多返回的行数，也是缺省 limit。 */
   private static final int MAX_READ_LINES = 2000;
 
-  /** multi_edit 一次调用允许的编辑条数。空列表或超过此数直接拒绝，避免一次塞爆审计。 */
-  private static final int MAX_EDITS = 50;
-
   /** 行号右对齐宽度：{@code %6d}。 */
   private static final int LINE_NUMBER_WIDTH = 6;
 
@@ -48,10 +68,34 @@ public class FileTools {
   /** glob 递归前缀；Java PathMatcher 对根下单段相对路径需去掉后再补匹配。 */
   private static final String GLOB_RECURSIVE_PREFIX = "**/";
 
-  private final Sandbox sandbox;
+  private static final String WRITE_FILE = "write_file";
+  private static final String EDIT_FILE = "edit_file";
+  private static final String MULTI_EDIT = "multi_edit";
+  private static final String STANDALONE_RUN = "standalone";
 
+  private final Sandbox sandbox;
+  private final ProtectedFileCommitter committer;
+  private final FileVersionTracker versionTracker;
+  private final FileChangePolicy policy;
+
+  /** 遗留构造：直写，不走受保护提交（仅供既有测试与遗留装配）。 */
   public FileTools(Sandbox sandbox) {
+    this(sandbox, null, null, null);
+  }
+
+  /** 生产构造：写类方法走受保护提交链路。 */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "确认误报：全部参数都是注入的协作者，本类不暴露它们、也不返回其内部集合。" + "撤销条件：新增暴露这些字段的 getter。")
+  public FileTools(
+      Sandbox sandbox,
+      ProtectedFileCommitter committer,
+      FileVersionTracker versionTracker,
+      FileChangePolicy policy) {
     this.sandbox = sandbox;
+    this.committer = committer;
+    this.versionTracker = versionTracker;
+    this.policy = policy;
   }
 
   @Tool(name = "read_file", description = "读取文本文件的指定行范围，返回带行号的内容")
@@ -73,6 +117,7 @@ public class FileTools {
       throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
     }
     ReadWindow window = readWindow(file, path, start, maxLines);
+    recordVersion(path);
     if (window.lines().isEmpty()) {
       // 空文件优先于「起始行超出范围」：默认从第 1 行读一个 0 行文件，应告诉模型它是空的。
       if (start == DEFAULT_READ_OFFSET) {
@@ -168,13 +213,12 @@ public class FileTools {
       @ToolParam(description = "要写入的文件路径") String path,
       @ToolParam(description = "要写入的内容") String content) {
     sandbox.enforce(new SandboxAction(ActionType.FILE_WRITE, path));
-    try {
-      // 不自动建父目录（spec 边界）：父目录缺失即失败点名，由模型显式决定目录结构
-      Files.writeString(Path.of(path), content);
-      return "已写入: " + path;
-    } catch (IOException e) {
-      throw new UncheckedIOException("写入文件失败: " + path, e);
-    }
+    String target = FileEditTransformer.writeContent(content);
+    return commitWrite(
+        path,
+        WRITE_FILE,
+        FileOperationType.WRITE,
+        before -> new ContentTransformResult(target, "已写入: " + path));
   }
 
   @Tool(name = "list_dir", description = "列出指定目录下的文件和子目录名")
@@ -205,25 +249,22 @@ public class FileTools {
       @ToolParam(description = "要被替换的原文本（必须在文件中唯一出现）") String oldString,
       @ToolParam(description = "替换后的新文本") String newString) {
     sandbox.enforce(new SandboxAction(ActionType.FILE_WRITE, path));
-    Path file = Path.of(path);
-    if (!Files.isRegularFile(file)) {
-      throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
-    }
-    try {
-      String content = Files.readString(file);
-      int first = content.indexOf(oldString);
-      if (first < 0) {
-        throw new IllegalArgumentException("原文本在文件中未找到: " + path);
-      }
-      if (content.indexOf(oldString, first + 1) >= 0) {
-        // 多处匹配会改错地方——要求唯一，逼调用方给足上下文
-        throw new IllegalArgumentException("原文本在文件中出现多次，无法定位唯一编辑点: " + path);
-      }
-      Files.writeString(file, content.replace(oldString, newString));
-      return "已编辑: " + path;
-    } catch (IOException e) {
-      throw new UncheckedIOException("编辑文件失败: " + path, e);
-    }
+    return commitWrite(
+        path,
+        EDIT_FILE,
+        FileOperationType.EDIT,
+        before -> {
+          if (!Files.isRegularFile(Path.of(path))) {
+            throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
+          }
+          String updated;
+          try {
+            updated = FileEditTransformer.applyEdit(before, oldString, newString);
+          } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(e.getMessage() + ": " + path);
+          }
+          return new ContentTransformResult(updated, "已编辑: " + path);
+        });
   }
 
   /**
@@ -238,11 +279,19 @@ public class FileTools {
       @ToolParam(description = "文件路径") String path,
       @ToolParam(description = "编辑列表，按顺序应用") List<Edit> edits) {
     sandbox.enforce(new SandboxAction(ActionType.FILE_WRITE, path));
-    rejectEditCount(edits);
-    int[] counts = new int[edits.size()];
-    String updated = applyAll(readWholeFile(path), edits, counts);
-    writeWholeFile(path, updated);
-    return formatMultiEditResult(path, counts);
+    return commitWrite(
+        path,
+        MULTI_EDIT,
+        FileOperationType.MULTI_EDIT,
+        before -> {
+          if (!Files.isRegularFile(Path.of(path))) {
+            throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
+          }
+          FileEditTransformer.MultiEditResult applied =
+              FileEditTransformer.applyMultiEdit(before, edits);
+          return new ContentTransformResult(
+              applied.content(), FileEditTransformer.formatMultiEditResult(path, applied.counts()));
+        });
   }
 
   @Tool(name = "grep", description = "在指定路径下按正则搜索文件内容，返回匹配的 文件:行号:内容")
@@ -306,112 +355,124 @@ public class FileTools {
     return hits.isEmpty() ? "（无匹配）" : String.join("\n", hits);
   }
 
-  /** 空列表或超过 {@link #MAX_EDITS} 直接拒绝。调用点必须在 {@code sandbox.enforce} 之后。 */
-  private static void rejectEditCount(List<Edit> edits) {
-    if (edits == null || edits.isEmpty()) {
-      throw new IllegalArgumentException("edits 为空，拒绝执行（允许 1~" + MAX_EDITS + " 条）");
+  // ---------- 025 受保护提交 ----------
+
+  /**
+   * 写类方法的统一入口：受保护装配下走 {@link ProtectedFileCommitter}，遗留构造下退化为直写（行为与 025 之前一致）。
+   *
+   * <p>{@code before} 入参是临界区锁内读到的当前全文；变换失败直接抛出，磁盘零写入。
+   */
+  private String commitWrite(
+      String path,
+      String toolName,
+      FileOperationType operationType,
+      java.util.function.Function<String, ContentTransformResult> transformer) {
+    if (!protectionEnabled()) {
+      // 应急止血开关（sableos.filechange.enabled=false）：退回直写，只保留沙箱边界。
+      return legacyWrite(path, transformer);
     }
-    if (edits.size() > MAX_EDITS) {
-      throw new IllegalArgumentException(
-          "edits 超过 " + MAX_EDITS + " 条上限，实际为 " + edits.size() + " 条");
+    Path requested = Path.of(path);
+    FileVersion current = committer.inspect(requested);
+    VersionCheckMode mode = resolveMode(requested, current);
+    FileVersion expected =
+        mode == VersionCheckMode.REQUIRE_VERSION_MATCH ? trackedVersion(path) : null;
+    if (mode == VersionCheckMode.REQUIRE_VERSION_MATCH && expected == null) {
+      throw new FileVersionConflictException(
+          FilePaths.normalize(FilePaths.resolveRealPath(requested.toAbsolutePath().normalize())),
+          FileVersion.ABSENT_HASH,
+          current.hashOrAbsent());
     }
+    RunContext run = RunContext.current();
+    TaskWorkspace workspace = TaskWorkspaceContext.current();
+    FileOperationType resolvedOperation =
+        operationType == FileOperationType.WRITE && !current.exists()
+            ? FileOperationType.CREATE
+            : operationType;
+    FileCommitResult result =
+        committer.commit(
+            new FileCommitRequest(
+                run == null ? STANDALONE_RUN : run.runId(),
+                run == null ? STANDALONE_RUN : run.sessionId(),
+                workspace == null ? null : workspace.workspaceId(),
+                null,
+                toolName,
+                resolvedOperation,
+                requested,
+                mode,
+                expected,
+                ApprovalBindingContext.current(),
+                false,
+                transformer));
+    return result.summaryMessage();
   }
 
-  /** 读全文。文件不存在或不是普通文件时点名路径，且不进入写入。 */
-  private static String readWholeFile(String path) {
+  private VersionCheckMode resolveMode(Path requested, FileVersion current) {
+    if (policy == null) {
+      return current.exists()
+          ? VersionCheckMode.UNATTENDED_OVERWRITE
+          : VersionCheckMode.MUST_NOT_EXIST;
+    }
+    boolean interactive = RunContext.current() != null && RunContext.current().interactiveEnabled();
+    return policy.resolveMode(
+        FilePaths.resolveRealPath(requested.toAbsolutePath().normalize()),
+        current.exists(),
+        interactive);
+  }
+
+  /** 会话已读 / 已提交版本；未读过即返回 {@code null}，由调用方转成版本冲突。 */
+  private FileVersion trackedVersion(String path) {
+    if (versionTracker == null) {
+      return null;
+    }
+    RunContext run = RunContext.current();
+    String sessionId = run == null ? STANDALONE_RUN : run.sessionId();
+    Optional<TrackedFileVersion> tracked =
+        versionTracker.find(
+            sessionId, FilePaths.resolveRealPath(Path.of(path).toAbsolutePath().normalize()));
+    return tracked.map(TrackedFileVersion::version).orElse(null);
+  }
+
+  /** 受保护提交是否启用：未装配提交器或总开关关闭时退回直写。 */
+  private boolean protectionEnabled() {
+    if (committer == null) {
+      return false;
+    }
+    return policy == null || policy.protectionEnabled();
+  }
+
+  /** read_file 之后把当前版本记进会话追踪器，供后续写操作做「先读后写」校验。 */
+  private void recordVersion(String path) {
+    if (!protectionEnabled() || versionTracker == null) {
+      return;
+    }
+    RunContext run = RunContext.current();
+    versionTracker.record(
+        run == null ? STANDALONE_RUN : run.sessionId(),
+        run == null ? null : run.runId(),
+        committer.inspect(Path.of(path)));
+  }
+
+  /** 遗留直写路径（无受保护提交器时）：保持 025 之前的行为，不留快照与回退记录。 */
+  private static String legacyWrite(
+      String path, java.util.function.Function<String, ContentTransformResult> transformer) {
+    String before = "";
     Path file = Path.of(path);
-    if (!Files.isRegularFile(file)) {
-      throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
-    }
-    try {
-      return Files.readString(file);
-    } catch (IOException e) {
-      throw new UncheckedIOException("读取文件失败: " + path, e);
-    }
-  }
-
-  /** 在内存里按顺序应用全部 edit。任一失败直接抛出，调用方不得写盘。出现次数按不重叠替换计，与 {@code String#replace} 一致。 */
-  private static String applyAll(String original, List<Edit> edits, int[] counts) {
-    String current = original;
-    for (int i = 0; i < edits.size(); i++) {
-      Applied applied = applyOne(current, edits.get(i), i + 1);
-      current = applied.content();
-      counts[i] = applied.replacements();
-    }
-    return current;
-  }
-
-  private static Applied applyOne(String content, Edit edit, int index) {
-    if (edit == null || edit.oldString() == null || edit.oldString().isEmpty()) {
-      throw new IllegalArgumentException("第 " + index + " 个 edit 空 oldString");
-    }
-    String oldString = edit.oldString();
-    // 缺省新文本视为删掉这段：模型省略 newString 时仍是一次明确替换，不是失败。
-    String newString = edit.newString() == null ? "" : edit.newString();
-    int count = countOccurrences(content, oldString);
-    if (count == 0) {
-      throw new IllegalArgumentException("第 " + index + " 个 edit 未找到原文本");
-    }
-    boolean replaceAll = Boolean.TRUE.equals(edit.replaceAll());
-    if (!replaceAll && count > 1) {
-      throw new IllegalArgumentException(
-          "第 "
-              + index
-              + " 个 edit 多处匹配：原文本出现 "
-              + count
-              + " 次，第 2 次出现于偏移 "
-              + secondOccurrence(content, oldString)
-              + "，未开启 replaceAll");
-    }
-    int replacements = replaceAll ? count : 1;
-    return new Applied(content.replace(oldString, newString), replacements);
-  }
-
-  /** 不重叠出现次数。空 needle 由调用方提前拒绝，这里的步长至少为 1。 */
-  private static int countOccurrences(String content, String needle) {
-    int count = 0;
-    int from = 0;
-    int step = needle.length();
-    while (from <= content.length() - step) {
-      int found = content.indexOf(needle, from);
-      if (found < 0) {
-        return count;
+    if (Files.isRegularFile(file)) {
+      try {
+        before = Files.readString(file);
+      } catch (IOException e) {
+        throw new UncheckedIOException("读取文件失败: " + path, e);
       }
-      count++;
-      from = found + step;
     }
-    return count;
-  }
-
-  private static int secondOccurrence(String content, String needle) {
-    int first = content.indexOf(needle);
-    return content.indexOf(needle, first + needle.length());
-  }
-
-  private static void writeWholeFile(String path, String content) {
+    ContentTransformResult transformed = transformer.apply(before);
     try {
-      Files.writeString(Path.of(path), content);
+      // 不自动建父目录（spec 边界）：父目录缺失即失败点名，由模型显式决定目录结构
+      Files.writeString(file, transformed.newContent());
+      return transformed.summaryMessage();
     } catch (IOException e) {
-      throw new UncheckedIOException("编辑文件失败: " + path, e);
+      throw new UncheckedIOException("写入文件失败: " + path, e);
     }
   }
-
-  /** {@code 已编辑 N 处} 的 N 是 edit 条数；每一行再给出该条实际替换了几次。 */
-  private static String formatMultiEditResult(String path, int[] counts) {
-    StringBuilder out = new StringBuilder();
-    out.append("已编辑 ").append(counts.length).append(" 处: ").append(path);
-    for (int i = 0; i < counts.length; i++) {
-      out.append('\n')
-          .append("第 ")
-          .append(i + 1)
-          .append(" 个 edit 替换 ")
-          .append(counts[i])
-          .append(" 次");
-    }
-    return out.toString();
-  }
-
-  private record Applied(String content, int replacements) {}
 
   /** 一次分页读取的结果：窗口内容、文件总行数、窗口后是否还有内容。 */
   private record ReadWindow(List<String> lines, int total, boolean truncated) {}

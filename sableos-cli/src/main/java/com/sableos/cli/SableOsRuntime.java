@@ -4,6 +4,9 @@ import com.sableos.channel.cli.CliChannel;
 import com.sableos.channel.cli.CliChannelDependencies;
 import com.sableos.cli.runtime.SandboxWhitelistBootstrap;
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.filechange.FileChangeStore;
+import com.sableos.core.filechange.TaskWorkspaceStore;
+import com.sableos.core.filechange.UncoveredChangeDetector;
 import com.sableos.core.notify.NotifyChannelStore;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.run.RunCoordinator;
@@ -21,6 +24,7 @@ import com.sableos.core.terminal.TerminalInputArbiter;
 import com.sableos.core.terminal.WorkspacePathCompleter;
 import com.sableos.core.tool.ToolAuthorizationService;
 import com.sableos.core.tool.ToolInvocationAuditor;
+import com.sableos.storage.ToolInvocationRepository;
 import com.sableos.storage.notify.JpaNotifyChannelStore;
 import com.sableos.storage.notify.NotifyChannelRepository;
 import com.sableos.storage.sandbox.JpaSandboxWhitelistStore;
@@ -145,6 +149,31 @@ public class SableOsRuntime {
       PlatformTransactionManager transactionManager) {
     return new JpaTeamTaskStore(
         taskRepository, dependencyRepository, auditRepository, transactionManager);
+  }
+
+  /** 文件变更记录持久化（025）：按 runId 单调 changeSeq + 回退结果回写。 */
+  @Bean
+  public FileChangeStore fileChangeStore(
+      com.sableos.storage.filechange.FileChangeRecordRepository repository,
+      ObjectProvider<Clock> clockProvider,
+      PlatformTransactionManager transactionManager) {
+    return new com.sableos.storage.filechange.JpaFileChangeStore(
+        repository, clockProvider.getIfAvailable(Clock::systemUTC), transactionManager);
+  }
+
+  /** 任务隔离工作区持久化（025）：活动根路径在表内唯一。 */
+  @Bean
+  public TaskWorkspaceStore taskWorkspaceStore(
+      com.sableos.storage.filechange.TaskWorkspaceRepository repository,
+      ObjectProvider<Clock> clockProvider) {
+    return new com.sableos.storage.filechange.JpaTaskWorkspaceStore(
+        repository, clockProvider.getIfAvailable(Clock::systemUTC));
+  }
+
+  /** 未确认归属变更探测（025）：按 tool_invocations 找出 Shell / MCP 等非文件工具的改动。 */
+  @Bean
+  public UncoveredChangeDetector uncoveredChangeDetector(ToolInvocationRepository repository) {
+    return new com.sableos.storage.filechange.JpaUncoveredChangeDetector(repository);
   }
 
   /**

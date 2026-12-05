@@ -1,5 +1,7 @@
 package com.sableos.tool.builtin;
 
+import com.sableos.core.filechange.TaskWorkspace;
+import com.sableos.core.filechange.TaskWorkspaceContext;
 import com.sableos.core.tool.SideEffectClass;
 import com.sableos.core.tool.ToolAttributes;
 import com.sableos.tool.sandbox.ActionType;
@@ -68,9 +70,15 @@ public class ShellTools {
     if (arguments != null) {
       command.addAll(arguments);
     }
+    ProcessBuilder builder = new ProcessBuilder(command);
+    // 025：有活动任务工作区时把子进程工作目录钉到任务根，避免相对路径写回共享工作区。
+    TaskWorkspace workspace = TaskWorkspaceContext.current();
+    if (workspace != null) {
+      builder.directory(workspace.rootPath().toFile());
+    }
     Process process;
     try {
-      process = new ProcessBuilder(command).start();
+      process = builder.start();
     } catch (IOException e) {
       throw new UncheckedIOException("命令启动失败: " + executable, e);
     }

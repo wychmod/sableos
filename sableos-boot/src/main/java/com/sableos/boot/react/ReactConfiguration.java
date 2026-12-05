@@ -107,7 +107,8 @@ public class ReactConfiguration {
       com.sableos.core.interaction.InteractionSandboxChecker interactionSandboxChecker,
       com.sableos.core.interaction.InteractionStore interactionStore,
       java.time.Clock clock,
-      com.sableos.core.tool.ToolInvocationIdLookup toolInvocationIdLookup) {
+      com.sableos.core.tool.ToolInvocationIdLookup toolInvocationIdLookup,
+      com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore) {
     return new ToolExecutor(
         toolCatalog,
         toolInvocationAuditor,
@@ -118,7 +119,8 @@ public class ReactConfiguration {
         interactionSandboxChecker,
         interactionStore,
         clock,
-        toolInvocationIdLookup);
+        toolInvocationIdLookup,
+        taskWorkspaceStore);
   }
 
   /** 021：单轮工具并行调度器（连续只读有界并发 + 写屏障 + 原序回填 + 取消门禁）。 */
