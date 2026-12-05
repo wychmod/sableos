@@ -7,6 +7,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,14 @@ public final class ContextLoader {
   private static final String CRLF = "\r\n";
   private static final String SECTION_SEPARATOR = "\n\n";
   private static final String SKILLS_HEADING = "## Skills";
+
+  /** 031：Skill 绑定问题码（固定值，诊断报告与固定中文文案一一对应）。 */
+  public static final String ISSUE_BROKEN_LINK = "BROKEN_LINK";
+
+  public static final String ISSUE_MISSING_SKILL_FILE = "MISSING_SKILL_FILE";
+  public static final String ISSUE_BINDING_OUTSIDE_ROOT = "BINDING_OUTSIDE_ROOT";
+  public static final String ISSUE_INVALID_SKILL_METADATA = "INVALID_SKILL_METADATA";
+  public static final String ISSUE_BINDING_UNREADABLE = "BINDING_UNREADABLE";
 
   private final Path agentsDir;
   private final Path bootstrapDir;
@@ -120,42 +129,123 @@ public final class ContextLoader {
   }
 
   private String renderSkill(Path entry) {
-    Path resolved = resolveSkill(entry);
-    Path skillFile = resolved.resolve(SKILL_FILE_NAME);
-    if (!Files.isRegularFile(skillFile)) {
-      throw new IllegalArgumentException(
-          "Skill 绑定缺失 " + SKILL_FILE_NAME + "：" + safe(skillName(entry)));
+    ResolvedSkillBinding binding = resolveSkillBinding(entry);
+    if (binding.issueCode() != null) {
+      throw binding.failure();
     }
-    Map<String, Object> frontmatter = parseFrontmatter(readFile(skillFile));
-    String name = asText(frontmatter.get("name"));
-    String description = asText(frontmatter.get("description"));
+    String displayName =
+        (binding.declaredName() == null) ? binding.bindingName() : binding.declaredName();
     return "- "
-        + (name == null ? skillName(entry) : name)
+        + displayName
         + ": "
-        + (description == null ? "" : description)
+        + (binding.description() == null ? "" : binding.description())
         + " (path: "
-        + resolved
+        + binding.resolvedPath()
         + ")";
   }
 
-  /** 解析软连接目标并校验其落 {@code skillsRoot} 内；断裂或越界一律报错点名。 */
-  private Path resolveSkill(Path entry) {
+  /**
+   * 031：逐绑定只读解析，供诊断复用运行提示词同一套规则。
+   *
+   * <p>每个绑定依次校验受控相对软链接、真实根边界与 {@code SKILL.md} 可解析性；失败不抛出， 而是返回固定问题码。整个目录不可检查时返回一条 {@code
+   * bindingName == null} 的目录级问题。
+   *
+   * @param agentName 当前 Agent 名
+   * @return 不可变的问题列表；不存在 skills 目录时为空
+   */
+  public List<SkillBindingInspection> inspectSkillBindings(String agentName) {
+    Path skillsDir = agentsDir.resolve(agentName).resolve(SKILLS_DIR_NAME);
+    if (!Files.isDirectory(skillsDir)) {
+      return Files.exists(skillsDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+          ? List.of(new SkillBindingInspection(null, null, ISSUE_BINDING_UNREADABLE))
+          : List.of();
+    }
+    List<Path> entries;
+    try {
+      entries = listSorted(skillsDir);
+    } catch (RuntimeException e) {
+      return List.of(new SkillBindingInspection(null, null, ISSUE_BINDING_UNREADABLE));
+    }
+    List<SkillBindingInspection> result = new ArrayList<>(entries.size());
+    for (Path entry : entries) {
+      ResolvedSkillBinding resolved = resolveSkillBinding(entry);
+      result.add(
+          new SkillBindingInspection(
+              resolved.bindingName(), resolved.declaredName(), resolved.issueCode()));
+    }
+    return List.copyOf(result);
+  }
+
+  /**
+   * 解析单个绑定：真实路径、根边界与 {@code SKILL.md} 元信息。
+   *
+   * <p>运行提示词与诊断共用本方法；运行路径在失败时抛回原异常，保持既有报错行为不变。
+   */
+  private ResolvedSkillBinding resolveSkillBinding(Path entry) {
+    String bindingName = skillName(entry);
     Path resolved;
     try {
       resolved = entry.toRealPath();
     } catch (IOException e) {
-      throw new IllegalArgumentException("Skill 软连接断裂或不可读：" + safe(skillName(entry)), e);
+      return new ResolvedSkillBinding(
+          bindingName,
+          null,
+          null,
+          null,
+          ISSUE_BROKEN_LINK,
+          new IllegalArgumentException("Skill 软连接断裂或不可读：" + safe(bindingName), e));
     }
     Path root;
     try {
       root = skillsRoot.toRealPath();
     } catch (IOException e) {
-      throw new IllegalStateException("Skill 根目录不可读：" + safe(skillsRoot.toString()), e);
+      return new ResolvedSkillBinding(
+          bindingName,
+          null,
+          null,
+          null,
+          ISSUE_BINDING_UNREADABLE,
+          new IllegalStateException("Skill 根目录不可读：" + safe(skillsRoot.toString()), e));
     }
     if (!resolved.startsWith(root)) {
-      throw new IllegalArgumentException("Skill 绑定越界（目标不在 Skill 根目录内）：" + safe(skillName(entry)));
+      return new ResolvedSkillBinding(
+          bindingName,
+          null,
+          null,
+          null,
+          ISSUE_BINDING_OUTSIDE_ROOT,
+          new IllegalArgumentException("Skill 绑定越界（目标不在 Skill 根目录内）：" + safe(bindingName)));
     }
-    return resolved;
+    Path skillFile = resolved.resolve(SKILL_FILE_NAME);
+    if (!Files.isRegularFile(skillFile)) {
+      return new ResolvedSkillBinding(
+          bindingName,
+          null,
+          null,
+          null,
+          ISSUE_MISSING_SKILL_FILE,
+          new IllegalArgumentException("Skill 绑定缺失 " + SKILL_FILE_NAME + "：" + safe(bindingName)));
+    }
+    String markdown;
+    try {
+      markdown = readFile(skillFile);
+    } catch (RuntimeException e) {
+      return new ResolvedSkillBinding(bindingName, null, null, null, ISSUE_BINDING_UNREADABLE, e);
+    }
+    Map<String, Object> frontmatter;
+    try {
+      frontmatter = parseFrontmatter(markdown);
+    } catch (RuntimeException e) {
+      return new ResolvedSkillBinding(
+          bindingName, null, null, null, ISSUE_INVALID_SKILL_METADATA, e);
+    }
+    return new ResolvedSkillBinding(
+        bindingName,
+        asText(frontmatter.get("name")),
+        asText(frontmatter.get("description")),
+        resolved.toString(),
+        null,
+        null);
   }
 
   private static String skillName(Path entry) {
@@ -295,4 +385,22 @@ public final class ContextLoader {
   private static String safe(String value) {
     return (value == null) ? null : value.replaceAll("[\r\n]", "_");
   }
+
+  /**
+   * 单条 Skill 绑定的只读检查结果（031）。
+   *
+   * @param bindingName 绑定目录名；目录级问题为 {@code null}
+   * @param declaredName {@code SKILL.md} 里声明的名字；不可用时为 {@code null}
+   * @param issueCode 固定问题码；有效绑定为 {@code null}
+   */
+  public record SkillBindingInspection(String bindingName, String declaredName, String issueCode) {}
+
+  /** 运行提示词与诊断共用的内部解析结果；{@code failure} 只用于运行路径原样重抛。 */
+  private record ResolvedSkillBinding(
+      String bindingName,
+      String declaredName,
+      String description,
+      String resolvedPath,
+      String issueCode,
+      RuntimeException failure) {}
 }

@@ -3,6 +3,7 @@ package com.sableos.web;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
@@ -29,5 +30,13 @@ public class WebConfiguration implements WebMvcConfigurer {
         .allowedMethods("GET", "POST", "DELETE", "OPTIONS")
         .allowedHeaders("*")
         .allowCredentials(false);
+  }
+
+  /** 031：诊断读取是一次性的配置观测，成功与错误响应都禁止缓存。 */
+  @Override
+  public void addInterceptors(InterceptorRegistry registry) {
+    registry
+        .addInterceptor(new NoStoreCacheInterceptor())
+        .addPathPatterns("/api/v1/agents/*/diagnostics");
   }
 }

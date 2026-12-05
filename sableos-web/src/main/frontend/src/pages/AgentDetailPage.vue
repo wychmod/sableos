@@ -48,6 +48,10 @@ const route = useRoute()
 const router = useRouter()
 
 const agentName = computed(() => String(route.params.name ?? ''))
+/** 031：独立诊断视图，只读取诊断 GET，不触发 /info 或 Provider 探测。 */
+const diagnosticsPath = computed(
+  () => `/agents/${encodeURIComponent(agentName.value)}/diagnostics`,
+)
 
 const detail = shallowRef<AgentDetailView | null>(null)
 const loading = ref(false)
@@ -470,6 +474,10 @@ onMounted(() => {
         <RouterLink class="btn btn--secondary btn--sm" to="/agents">
           <AppIcon name="chevron-right" size="14" />
           {{ t('返回列表') }}
+        </RouterLink>
+        <RouterLink class="btn btn--secondary btn--sm" :to="diagnosticsPath">
+          <AppIcon name="pulse" size="14" />
+          {{ t('诊断') }}
         </RouterLink>
         <button type="button" class="btn btn--danger-ghost btn--sm" :disabled="deletePending" @click="removeAgent">
           <AppIcon name="close" size="12" />

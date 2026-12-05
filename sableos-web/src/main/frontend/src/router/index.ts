@@ -29,6 +29,12 @@ const router = createRouter({
       meta: { title: '定时任务' },
     },
     {
+      path: '/agents/:name/diagnostics',
+      name: 'agent-diagnostics',
+      component: () => import('../pages/AgentDiagnosticsPage.vue'),
+      meta: { title: 'Agent 诊断' },
+    },
+    {
       path: '/agents/:name',
       name: 'agent-detail',
       component: () => import('../pages/AgentDetailPage.vue'),

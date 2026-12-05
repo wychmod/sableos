@@ -41,4 +41,27 @@ public interface AccessAuthorizer {
       Principal principal, RunRecord run, com.sableos.core.interaction.RunInteraction interaction) {
     requireRunAccess(principal, run, RunAction.READ);
   }
+
+  /**
+   * 031：诊断入口的对象级管理权。
+   *
+   * <p>全局管理员（无 {@code allowedAgents} 限制）可诊断任意 Agent；带非空 {@code allowedAgents} 的管理员与 {@code
+   * AGENT_ADMIN} 只能诊断显式列出的 Agent，{@code AGENT_ADMIN} 的空集合不授予权限。判定先于目标查找， 因此 403 与目标是否存在无关。
+   *
+   * <p>Agent 名按既有授权实现精确比较（大小写敏感），不做归一。
+   */
+  default Principal requireAgentAdmin(Principal principal, String agentName) {
+    Principal current = requireAuthenticated(principal);
+    boolean admin = current.isAdmin();
+    if (admin && current.allowedAgents().isEmpty()) {
+      return current;
+    }
+    boolean listed = agentName != null && current.allowedAgents().contains(agentName);
+    boolean scopedAdmin = admin && listed;
+    boolean scopedAgentAdmin = current.roles().contains("AGENT_ADMIN") && listed;
+    if (scopedAdmin || scopedAgentAdmin) {
+      return current;
+    }
+    throw new ForbiddenException("Access denied");
+  }
 }

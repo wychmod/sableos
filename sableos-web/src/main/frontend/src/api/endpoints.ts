@@ -2,6 +2,7 @@ import { API_BASE_V2, request } from './client'
 import { readEventStream } from './sse'
 import type {
   AgentDetailView,
+  AgentDiagnosticsReport,
   AgentView,
   CreateSessionPayload,
   GeneratedFilesView,
@@ -255,6 +256,15 @@ export function saveAgentFiles(
 
 export function getAgentMemory(name: string): Promise<MemoryView> {
   return request<MemoryView>(`${agentPath(name)}/memory`, { timeoutMs: 15_000 })
+}
+
+/**
+ * 031：读取单个 Agent 的配置与依赖诊断报告。
+ *
+ * <p>这是诊断页唯一的请求入口：只调用本 GET，不触达 /info、模型或 MCP 探测。
+ */
+export function getAgentDiagnostics(name: string): Promise<AgentDiagnosticsReport> {
+  return request<AgentDiagnosticsReport>(`${agentPath(name)}/diagnostics`, { timeoutMs: 20_000 })
 }
 
 export function getAgentSession(name: string): Promise<SessionView> {

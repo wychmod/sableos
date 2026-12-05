@@ -69,3 +69,24 @@ export async function refreshSystem(): Promise<SystemRefreshResult> {
     inflight = null
   }
 }
+
+/**
+ * 只刷新后端健康，不调用 `/info`。
+ *
+ * <p>`/info` 会经 `HttpProviderHealthProbe` 主动探测整个 Provider 清单；031 诊断路由要求
+ * 挂载与刷新都不进入该探测路径，因此布局在诊断路由改用本函数。其它页面仍走 {@link refreshSystem}。
+ */
+export async function refreshHealthOnly(): Promise<ApiError | null> {
+  healthLoading.value = true
+  healthError.value = null
+  try {
+    health.value = await getHealth()
+    return null
+  } catch (error) {
+    healthError.value = normalizeError(error)
+    return healthError.value
+  } finally {
+    healthLoading.value = false
+    lastRefreshedAt.value = new Date()
+  }
+}

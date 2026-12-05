@@ -8,6 +8,7 @@ import { signalRefresh } from '../composables/useRefreshSignal'
 import {
   healthState,
   lastRefreshedAt,
+  refreshHealthOnly,
   refreshSystem,
   systemInfo,
 } from '../composables/useSystemStatus'
@@ -38,6 +39,12 @@ const refreshing = ref(false)
 const menuButton = ref<HTMLButtonElement | null>(null)
 const sidebar = ref<HTMLElement | null>(null)
 const tokenDraft = ref(bearerToken())
+
+/**
+ * 诊断路由不走 `/info`：该端点会主动探测全部 Provider，031 要求诊断页只读取诊断 GET。
+ * 判断放在路由名上，其它页面的刷新行为不变。
+ */
+const onDiagnosticsRoute = computed(() => route.name === 'agent-diagnostics')
 
 const currentTitle = computed(() =>
   typeof route.meta.title === 'string' ? t(route.meta.title) : t('控制台'),
@@ -79,7 +86,7 @@ async function handleGlobalRefresh(): Promise<void> {
   refreshing.value = true
   sidebarOpen.value = false
   signalRefresh()
-  const result = await refreshSystem()
+  const result = await refreshLayoutStatus()
   const issue = result.infoError ?? result.healthError
   if (issue) {
     reportError(issue, { toast: false })
@@ -88,6 +95,14 @@ async function handleGlobalRefresh(): Promise<void> {
     pushToast(t('控制台数据已刷新'), 'success')
   }
   refreshing.value = false
+}
+
+/** 诊断路由只刷新后端健康，避免 `/info` 的 Provider 主动探测。 */
+async function refreshLayoutStatus() {
+  if (onDiagnosticsRoute.value) {
+    return { infoError: null, healthError: await refreshHealthOnly() }
+  }
+  return refreshSystem()
 }
 
 function closeSidebar(): void {
@@ -111,7 +126,7 @@ watch(sidebarOpen, async (open) => {
 })
 
 onMounted(() => {
-  void refreshSystem()
+  void refreshLayoutStatus()
 })
 </script>
 
