@@ -88,4 +88,27 @@ public class StorageTestApplication {
     return new com.sableos.storage.task.JpaTeamTaskStore(
         taskRepository, dependencyRepository, auditRepository, transactionManager);
   }
+
+  /** 025：受保护文件变更记录持久化。 */
+  @Bean
+  public com.sableos.storage.filechange.JpaFileChangeStore fileChangeStore(
+      com.sableos.storage.filechange.FileChangeRecordRepository repository,
+      java.time.Clock taskClock) {
+    return new com.sableos.storage.filechange.JpaFileChangeStore(repository, taskClock);
+  }
+
+  /** 025：任务隔离工作区持久化。 */
+  @Bean
+  public com.sableos.storage.filechange.JpaTaskWorkspaceStore taskWorkspaceStore(
+      com.sableos.storage.filechange.TaskWorkspaceRepository repository,
+      java.time.Clock taskClock) {
+    return new com.sableos.storage.filechange.JpaTaskWorkspaceStore(repository, taskClock);
+  }
+
+  /** 025：按 tool_invocations 探测未确认归属的改动。 */
+  @Bean
+  public com.sableos.storage.filechange.JpaUncoveredChangeDetector uncoveredChangeDetector(
+      ToolInvocationRepository toolInvocationRepository) {
+    return new com.sableos.storage.filechange.JpaUncoveredChangeDetector(toolInvocationRepository);
+  }
 }

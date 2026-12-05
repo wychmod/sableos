@@ -1,6 +1,6 @@
 # SableOS 018–034 串行开发待办
 
-> 当前进度 **8 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
+> 当前进度 **9 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
 
 ## 1. 开发顺序
 
@@ -35,9 +35,9 @@
 - [x] **08 · 024 任务清单与团队协作** — 前置 018、023 · **V13**
 
   演示 todo 持久化、依赖阻塞、领取权限和工单对账。回归并发更新、重复请求与跨会话隔离。[实施计划](024-persistent-team-tasks/plan.md) · [验收指南](024-persistent-team-tasks/quickstart.md) · [验收报告](024-persistent-team-tasks/acceptance-report.md)
-- [ ] **09 · 025 文件编辑保护、预览与回退** — 前置 021、022、023 · **V14**
+- [x] **09 · 025 文件编辑保护、预览与回退** — 前置 021、022、023 · **V14**
 
-  演示版本校验、变更预览、安全回退和任务目录隔离。用受控竞态验证从校验到提交的保护。Git worktree 按计划的配置和环境条件验收。[实施计划](025-safe-file-changes/plan.md) · [验收指南](025-safe-file-changes/quickstart.md)
+  演示版本校验、变更预览、安全回退和任务目录隔离。用受控竞态验证从校验到提交的保护。Git worktree 按计划的配置和环境条件验收。[实施计划](025-safe-file-changes/plan.md) · [验收指南](025-safe-file-changes/quickstart.md) · [验收报告](025-safe-file-changes/acceptance-report.md)
 
 ### 第三批 · 记忆、依赖与试跑
 

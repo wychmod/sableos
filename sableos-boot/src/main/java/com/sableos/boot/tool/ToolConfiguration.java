@@ -157,10 +157,16 @@ public class ToolConfiguration {
       com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState,
       com.sableos.core.task.SessionTodoStore sessionTodoStore,
       com.sableos.core.task.TeamTaskService teamTaskService,
+      // 025 三个参数刻意不加 @Lazy：它们与 ToolRegistry 无构造期环，而 FileChangePolicy 是 final 类，
+      // 延迟注入会走 CGLIB 代理并直接启动失败（Cannot subclass final class）。
+      com.sableos.core.filechange.ProtectedFileCommitter protectedFileCommitter,
+      com.sableos.core.filechange.FileVersionTracker fileVersionTracker,
+      com.sableos.core.filechange.FileChangePolicy fileChangePolicy,
       @org.springframework.context.annotation.Lazy
           com.sableos.core.delegation.DelegationService delegationService) {
     ToolRegistry registry = new ToolRegistry();
-    registry.registerAnnotated(new FileTools(sandbox));
+    registry.registerAnnotated(
+        new FileTools(sandbox, protectedFileCommitter, fileVersionTracker, fileChangePolicy));
     registry.registerAnnotated(new ShellTools(sandbox));
     registry.registerAnnotated(new HttpTools(sandbox, restClient));
     registry.registerAnnotated(new InteractionTools(userInteraction));

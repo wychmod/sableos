@@ -200,6 +200,78 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
+  /** 404 — 运行不存在（025 变更查询 / 预览 / 回退按 runId 定位）。 */
+  @ExceptionHandler(com.sableos.core.run.RunNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleRunNotFound(
+      com.sableos.core.run.RunNotFoundException ex) {
+    LOG.warn("Run not found: runId={}", sanitize(ex.runId()));
+    return error(HttpStatus.NOT_FOUND, ex.getMessage());
+  }
+
+  /** 409 — 文件已读版本与当前磁盘不匹配，或新建目标已被并发创建（025）。message 固定话术，不含文件内容。 */
+  @ExceptionHandler(com.sableos.core.filechange.FileVersionConflictException.class)
+  public ResponseEntity<ApiResponse<Void>> handleFileVersionConflict(
+      com.sableos.core.filechange.FileVersionConflictException ex) {
+    LOG.warn(
+        "File version conflict: expected={} actual={}",
+        sanitize(ex.expectedHash()),
+        sanitize(ex.actualHash()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /** 409 — 目标所在文件系统或共享路径无法提供受并发保护的提交（025，fail-closed）。 */
+  @ExceptionHandler(com.sableos.core.filechange.UnprotectedFilesystemException.class)
+  public ResponseEntity<ApiResponse<Void>> handleUnprotectedFilesystem(
+      com.sableos.core.filechange.UnprotectedFilesystemException ex) {
+    LOG.warn("Unprotected filesystem: reason={}", sanitize(ex.reasonCode()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /** 409 — 022 批准后的实际目标、基准版本或 diff 已变化，原批准失效（025）。 */
+  @ExceptionHandler(com.sableos.core.filechange.ApprovalTargetMismatchException.class)
+  public ResponseEntity<ApiResponse<Void>> handleApprovalTargetMismatch(
+      com.sableos.core.filechange.ApprovalTargetMismatchException ex) {
+    LOG.warn(
+        "Approval target mismatch: interactionId={} reason={}",
+        sanitize(ex.interactionId()),
+        sanitize(ex.reasonCode()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /** 409 — 任务工作区标识或根目录已被其他活动配置占用（025）。 */
+  @ExceptionHandler(com.sableos.core.filechange.WorkspaceConflictException.class)
+  public ResponseEntity<ApiResponse<Void>> handleWorkspaceConflict(
+      com.sableos.core.filechange.WorkspaceConflictException ex) {
+    LOG.warn("Task workspace conflict: workspaceId={}", sanitize(ex.workspaceId()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /**
+   * 409 — 任务工作区存在活动引用或未提交改动，拒绝无确认清理（025）。
+   *
+   * <p>{@code data} 带阻断明细（引用 ID / 脏文件清单 / 未合入提交数），零删除。
+   */
+  @ExceptionHandler(com.sableos.core.filechange.WorkspaceCleanupBlockedException.class)
+  public ResponseEntity<ApiResponse<com.sableos.core.filechange.WorkspaceCleanupResult>>
+      handleWorkspaceCleanupBlocked(
+          com.sableos.core.filechange.WorkspaceCleanupBlockedException ex) {
+    LOG.warn(
+        "Task workspace cleanup blocked: workspaceId={} reason={}",
+        sanitize(ex.workspaceId()),
+        sanitize(ex.reasonCode()));
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(ApiResponse.error(409, ex.getMessage(), ex.result()));
+  }
+
+  /** 403 — 文件或目录访问试图越出当前活动任务工作区边界（025）。 */
+  @ExceptionHandler(com.sableos.core.filechange.TaskWorkspaceBoundaryException.class)
+  public ResponseEntity<ApiResponse<Void>> handleTaskWorkspaceBoundary(
+      com.sableos.core.filechange.TaskWorkspaceBoundaryException ex) {
+    LOG.warn("Task workspace boundary violation: workspaceId={}", sanitize(ex.workspaceId()));
+    return error(HttpStatus.FORBIDDEN, ex.getMessage());
+  }
+
   /**
    * 409 / 429 — 委派被拒（023）：幂等键参数冲突、深度超限、越权目标 → 409；配额与并发槽位不足 → 429。
    *

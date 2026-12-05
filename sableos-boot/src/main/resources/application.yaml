@@ -172,6 +172,33 @@ sableos:
     default-timeout: 60s
     subscriber-queue-capacity: 256
 
+  # --- 文件编辑保护、预览与回退（025）---
+  # 交互模式下覆写存量文件必须先 read_file；版本不符即 409 且零写入。
+  # 锁文件、快照与任务目录一律落在 .sableos/ 下，不污染业务仓库目录。
+  filechange:
+    enabled: true
+    interactive-write-requires-read: true
+    # 无人值守入口（定时等）允许不先读就覆盖的路径 glob
+    unattended-overwrite-paths: []
+    # 优先级高于无人值守覆盖：生成类路径同样要求先读后写
+    version-checked-generated-paths: []
+    # 显式标记为无法并发保护的共享目录前缀（fail-closed，写入直接 409）
+    unprotected-paths: []
+    # 追加信任的本地文件系统类型（FileStore.type() 小写）
+    extra-trusted-fs-types: []
+    # 需要经过 022 审批的文件工具名
+    approval-required-tools: []
+    # 单文件写前快照体积上限与超限处置（SKIP_SNAPSHOT_NON_ROLLBACKABLE | REJECT_WRITE）
+    max-snapshot-bytes: 10485760
+    oversized-snapshot-behavior: SKIP_SNAPSHOT_NON_ROLLBACKABLE
+    max-diff-preview-bytes: 8192
+    max-tracked-versions-per-session: 1024
+    # 条件式 Git worktree 隔离工作区（默认关闭）
+    git-worktree:
+      enabled: false
+      command-timeout: 30s
+      branch-prefix: sableos/task-
+
   # --- 上下文预算与大结果引用（019）---
   # 以模型窗口为上限分配输入预算：必需段（系统指令 / 核心记忆 / 工具定义 / 当前任务）永不截断；
   # 超限时零次模型调用直接失败（Web 400 / 018 运行 FAILED + errorCode=CONTEXT_BUDGET_EXCEEDED）。

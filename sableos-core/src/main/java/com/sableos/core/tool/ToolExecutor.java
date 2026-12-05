@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.agent.ToolExecutionContext;
+import com.sableos.core.filechange.ApprovalBinding;
+import com.sableos.core.filechange.ApprovalBindingContext;
 import com.sableos.core.interaction.ExecutionOutcome;
 import com.sableos.core.interaction.ExecutionPhase;
 import com.sableos.core.interaction.InteractionPolicy;
@@ -350,7 +352,16 @@ public final class ToolExecutor {
             interaction.requestId(), interaction.version(), now)) {
       return auditedFailure(sessionId, call, "审批执行状态冲突，未执行", false);
     }
-    ToolResult result = execute(sessionId, call);
+    ToolResult result;
+    // 025：把已批准的文件绑定带进受保护提交临界区，由提交器在锁内按最新实盘重算后逐项比对，
+    // 堵住「执行前复核通过 → 写盘前文件又被改」的时间窗。
+    try (ApprovalBindingContext.Scope ignored =
+        ApprovalBindingContext.open(
+            ApprovalBinding.fromTargetVersionToken(
+                    interaction.requestId(), interaction.targetVersion())
+                .orElse(null))) {
+      result = execute(sessionId, call);
+    }
     if (interactionStore != null) {
       if (result.success()) {
         interactionStore.markExecutionConfirmed(
