@@ -64,3 +64,16 @@
 - [x] T036 `mvn -B spotless:apply` → `mvn -B clean verify -Dowasp.skip=true` 全绿（含 `ArchitectureTest` / `ToolSandboxWiringTest`）
 - [x] T037 `acceptance-report.md`（H0–H6、每个 TC 的测试类 / 方法证据、命令、环境、各模块测试数）
 - [x] T038 `spec.md` 状态 → `Implemented`；`specs/ROADMAP-018-034.md` 第 09 项勾选；`AGENTS.md` §5 首行 / §10.B / §10.C / §10.D 同步
+
+## Phase 8 · 评审整改（干净上下文只读评审：4 阻断 + 12 重要 + 3 建议）
+
+- [x] T039 `ToolExecutor.withAgentContext` 绑定活动任务工作区（FR-006 生产成立）+ `ToolExecutorTaskWorkspaceTest`（3 项）
+- [x] T040 `FileChangeConfiguration` 新增生产 `WorkspaceReferenceChecker`（不排除属主运行、无 `RunStore` 时 fail-closed）+ `SafeFileChangesIntegrationTest.productionReferenceCheckerBlocksCleanupWhileRunIsActive`
+- [x] T041 哈希口径单点化：流式 `FilePaths.sha256(Path)`（64 KiB 缓冲）+ `FileChangePolicy.maxTargetBytes()`（32 MiB）守卫，提交器与 `FileTargetVersionResolver` 共用
+- [x] T042 Git worktree 源仓库白名单 `allowed-repo-roots`（空 = 全拒）+ `baseRef` 格式校验（挡选项注入）+ 3 个新用例
+- [x] T043 保护级别探测移入锁内；条带键与跨进程锁键统一取实路径；`OverlappingFileLockException` → `LOCK_CONTENTION_IN_JVM`
+- [x] T044 回退加固：快照内容必须匹配 `preVersion.sha256()`（`SNAPSHOT_MISMATCH`）；`ROLLBACK_*` 记录自动与显式都不可回退
+- [x] T045 `(run_id, change_seq)` 改 UNIQUE 索引 + `JpaFileChangeStore` 独立事务（`REQUIRES_NEW`）重取号重试；回退结论改带状态前置的条件 `update`
+- [x] T046 `GitWorktreeOperations` 状态读取 fail-closed；会话版本桶与快照目录有界（`BoundedSessionMap` + `pruneExpired` / `maybePrune`）
+- [x] T047 落盘保留 POSIX 权限；删除死配置 `approval-required-tools`；`FileTools.protectionEnabled()` 让 `enabled` 成为真开关；`MultiEditResult` 防御性拷贝
+- [x] T048 采纳建议 S1（回退端点 javadoc 口径）；S2 / S3 保留并写明理由；整改后 `mvn -B clean verify` 1125 项全绿

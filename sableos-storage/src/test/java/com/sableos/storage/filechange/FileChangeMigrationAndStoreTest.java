@@ -266,6 +266,44 @@ class FileChangeMigrationAndStoreTest {
   }
 
   @Test
+  @DisplayName("TC-025-03：同一 run 的重复 change_seq 被唯一索引兜住并重新取号")
+  void duplicateChangeSeqIsRetriedWithFreshNumber() {
+    FileChangeStore store = start("seq-unique.db").getBean(FileChangeStore.class);
+    store.insert(record("chg_1", RUN_A, 1));
+
+    // 模拟并发：另一个条带算出同一个 seq
+    store.insert(record("chg_2", RUN_A, 1));
+
+    assertThat(store.findByRunIdOrderBySeqAsc(RUN_A))
+        .extracting(FileChangeRecord::changeId)
+        .containsExactly("chg_1", "chg_2");
+    assertThat(store.findById("chg_2").orElseThrow().changeSeq()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("TC-025-03：回退结论已定的记录不再被并发改判")
+  void rollbackOutcomeCannotBeOverwritten() {
+    FileChangeStore store = start("rollback-guard.db").getBean(FileChangeStore.class);
+    store.insert(record("chg_1", RUN_A, 1));
+
+    store.updateRollbackOutcome(
+        "chg_1", RollbackStatus.ROLLED_BACK, null, null, OWNER_ID, NOW.plusSeconds(60), "t1");
+    store.updateRollbackOutcome(
+        "chg_1",
+        RollbackStatus.ROLLBACK_CONFLICT,
+        "USER_MODIFIED",
+        ACTUAL_HASH,
+        OWNER_ID,
+        NOW.plusSeconds(120),
+        "t2");
+
+    FileChangeRecord loaded = store.findById("chg_1").orElseThrow();
+    assertThat(loaded.rollbackStatus()).isEqualTo(RollbackStatus.ROLLED_BACK);
+    assertThat(loaded.rollbackConflictReason()).isNull();
+    assertThat(loaded.rollbackTraceId()).isEqualTo("t1");
+  }
+
+  @Test
   @DisplayName("TC-025-03：未覆盖探测只点名非文件提交器工具，受保护文件工具零提示")
   void uncoveredDetectorFlagsOnlyNonFileTools() {
     ConfigurableApplicationContext started = start("uncovered.db");

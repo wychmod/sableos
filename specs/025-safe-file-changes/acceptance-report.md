@@ -2,7 +2,7 @@
 
 **Feature**: `025-safe-file-changes` · **验收日期**: 2026-12-05 · **分支**: `025-safe-file-changes`
 
-**结论**：**全部必验用例实跑通过，H0–H6 有据可查。** `mvn -B clean verify` 全绿（**1114 项测试，0 失败 0 错误 0 跳过**，9 个模块 SpotBugs `BugInstance size is 0`）。
+**结论**：**全部必验用例实跑通过，H0–H6 有据可查。** 干净上下文只读评审后完成整改，最终 `mvn -B clean verify` 全绿（**1125 项测试，0 失败 0 错误 0 跳过**，9 个模块 SpotBugs `BugInstance size is 0`）。
 
 ## H0 开工与依赖
 
@@ -85,7 +85,7 @@ mvn -B spotless:apply
 mvn -B clean verify -Dowasp.skip=true
 ```
 
-实跑结果：**BUILD SUCCESS，10 个模块全绿，1114 项测试**（0 失败 / 0 错误 / 0 跳过），Spotless / Checkstyle（0 违规）/ PMD（8 个 `ali-*` ruleset）/ SpotBugs+findsecbugs 全部 `BugInstance size is 0`。本规格没有新增 `@Tag("integration")` 用例，默认构建即覆盖全部必验断言。独立 OWASP Dependency-Check job 由 CI 强制执行（本地按 `AGENTS.md` §5.3 结论默认 `-Dowasp.skip=true`）。
+实跑结果：**BUILD SUCCESS，10 个模块全绿，1125 项测试**（0 失败 / 0 错误 / 0 跳过），Spotless / Checkstyle（0 违规）/ PMD（8 个 `ali-*` ruleset）/ SpotBugs+findsecbugs 全部 `BugInstance size is 0`。本规格没有新增 `@Tag("integration")` 用例，默认构建即覆盖全部必验断言。独立 OWASP Dependency-Check job 由 CI 强制执行（本地按 `AGENTS.md` §5.3 结论默认 `-Dowasp.skip=true`）。
 
 门禁过程中实跑发现并修掉的实现问题（均已进本 PR）：
 
@@ -117,7 +117,7 @@ mvn -B clean verify -Dowasp.skip=true
 | TC-025-03 | 重复回退幂等：第二次返回 `ALREADY_ROLLED_BACK` 且零磁盘写入 | `repeatedRollbackIsIdempotent` |
 | TC-025-03 | 回退按 `changeSeq` 逆序处理（后做的先撤） | `rollbackProcessesInReverseOrder` |
 | TC-025-03 | 鉴权：非运行发起人 403、运行不存在 404、`changeIds` 越出该运行 400；预览与清单都要 018 运行级 READ | `authorizationAndValidation` / `previewRequiresRunReadAccess` |
-| TC-025-03 | V14 迁移后变更记录全字段往返、序号按 run 单调且跨 run 隔离、回退结果回写、重启留存 | `FileChangeMigrationAndStoreTest`（6 项，两个独立 Spring 上下文模拟重启） |
+| TC-025-03 | V14 迁移后变更记录全字段往返、序号按 run 单调且跨 run 隔离、回退结果回写、重启留存 | `FileChangeMigrationAndStoreTest`（8 项，两个独立 Spring 上下文模拟重启） |
 | TC-025-03 | HTTP：清单 / 预览 / 回退三端点 5 字段信封、401 / 403 / 404 | `FileChangeApiControllerTest`（6 项） |
 | TC-025-03 | 整机：受保护提交落库后经 HTTP 可查、可预览、可回退，文件回到写前内容 | `SafeFileChangesIntegrationTest.fileChangesPreviewAndRollbackOverHttp` |
 | TC-025-04 | 双任务目录隔离：各自只写获准目录，跨目录写入零落盘 | `TaskWorkspaceServiceTest.twoTaskWorkspacesStayIsolated` / `FileToolsProtectionTest.writesOutsideActiveTaskWorkspaceAreRejected` |
@@ -137,22 +137,35 @@ mvn -B clean verify -Dowasp.skip=true
 - **预览判定**：磁盘版本仍等于写后版本才标可回退，用户改动后给出原因码（`previewReportsEligibility`）。
 - **活动根唯一**：并发第二个 ACTIVE 冲突翻成 409，清理后同一根路径可复用（`activeRootPathIsUniqueUntilCleaned`）。
 - **装配**：025 两个存储端口都是 JPA 实现，7 个文件工具注册不变（`wiringUsesPersistentImplementations`）。
-- **空配置**：glob / 前缀 / 审批清单为 null 时不抛异常，退化为空集合。
+- **空配置**：glob / 前缀为 null 时不抛异常，退化为空集合。
+
+### 评审整改新增证据
+
+| 断言 | 测试类 / 方法 |
+| --- | --- |
+| 生产侧工作区绑定：运行绑定工作区时工具看到它、无绑定时不收紧、外层绑定不被覆盖（FR-006 在生产上成立） | `ToolExecutorTaskWorkspaceTest`（3 项） |
+| 生产 `WorkspaceReferenceChecker`：属主运行处于 `ACCEPTED` / `RUNNING` / `WAITING_INPUT` 时 `force=false` 与 `force=true` 均 409 且 `activeReferenceIds` 含 runId，转终态后放行 | `SafeFileChangesIntegrationTest.productionReferenceCheckerBlocksCleanupWhileRunIsActive` |
+| Git worktree 源仓库白名单：白名单外仓库 400、空白名单全拒、`baseRef` 选项注入（`-` 开头）400 | `TaskWorkspaceServiceTest.sourceRepoOutsideAllowlistIsRejected` / `emptyAllowlistDeniesEveryRepository` / `baseRefOptionInjectionIsRejected` |
+| 快照内容与 `preVersion.sha256()` 不一致时拒绝恢复（恢复错版本比不恢复更糟） | `FileRollbackServiceTest.tamperedSnapshotIsRejected` |
+| `ROLLBACK_*` 记录显式点名也不可回退（否则撤销上一次恢复） | `FileRollbackServiceTest.explicitRollbackOfRollbackRecordIsRejected` |
+| 同 run 并发提交撞 `(run_id, change_seq)` 唯一索引后换独立事务重取号成功 | `FileChangeMigrationAndStoreTest.duplicateChangeSeqIsRetriedWithFreshNumber` |
+| 已定回退结论（`ROLLED_BACK` / `CONFLICT` / `SNAPSHOT_EXPIRED`）不被并发回退改写 | `FileChangeMigrationAndStoreTest.rollbackOutcomeCannotBeOverwritten` |
+| 保护开关关闭时 `FileTools` 退回直写且不记版本；目标超过 32 MiB 被拒 | `FileChangePolicyTest.protectionSwitchAndTargetSizeCap` + `FileToolsProtectionTest` |
 
 ### 各模块测试数
 
-| 模块 | 025 前 | 025 后 | 新增 |
+| 模块 | 025 前 | 025 后（含评审整改） | 新增 |
 | --- | --- | --- | --- |
-| sableos-core | 350 | **385** | +35 |
+| sableos-core | 350 | **393** | +43 |
 | sableos-provider | 43 | 43 | 0 |
 | sableos-tool | 240 | **246** | +6 |
-| sableos-storage | 112 | **118** | +6 |
+| sableos-storage | 112 | **120** | +8 |
 | sableos-memory | 44 | 44 | 0 |
 | sableos-channel-cli | 17 | 17 | 0 |
 | sableos-web | 169 | **181** | +12 |
 | sableos-cli | 14 | 14 | 0 |
-| sableos-boot | 63 | **66** | +3 |
-| **合计** | **1052** | **1114** | **+62** |
+| sableos-boot | 63 | **67** | +4 |
+| **合计** | **1052** | **1125** | **+73** |
 
 ### 环境与提交
 
@@ -162,4 +175,42 @@ mvn -B clean verify -Dowasp.skip=true
 
 ### 评审整改
 
-子代理（上下文干净、只读）评审 PR 后逐条修复，处置表贴在 PR 评论里。
+首版实现开 PR 后，由**上下文干净的只读子代理**评审（只读 diff + `AGENTS.md` §5/§8/§10 口径，禁止改文件与任何 git/gh 写操作）。评审结论：**4 条阻断 + 12 条重要 + 3 条建议**，全部处置完毕；逐条处置同时贴在 PR 评论里。
+
+#### 阻断（4 条，全部修复）
+
+| # | 问题 | 处置 | 证据 |
+| --- | --- | --- | --- |
+| B1 | `TaskWorkspaceContext` 在生产链路里**从未 `open`**——FR-006 的任务目录隔离在生产上不成立（只有测试手动绑定才生效） | `ToolExecutor.withAgentContext` 改为实例方法，按 `RunContext.current().runId()` 查 `TaskWorkspaceStore.findActiveByRunId` 后用 `TaskWorkspaceContext.open(...)` 包住执行；外层已绑定时不覆盖 | `ToolExecutorTaskWorkspaceTest`（3 项） |
+| B2 | 没有生产 `WorkspaceReferenceChecker` bean，清理落到「零引用」默认实现 —— 等于允许删掉**运行中**的任务目录 | `FileChangeConfiguration` 新增生产 bean：工作区绑定的运行处于 `ACCEPTED` / `RUNNING` / `WAITING_INPUT` 即返回引用，**不排除属主运行**；无 `RunStore` 时 fail-closed 返回 runId | `SafeFileChangesIntegrationTest.productionReferenceCheckerBlocksCleanupWhileRunIsActive` |
+| B3 | `FileTargetVersionResolver` 对 >1 MiB 文件返回 `null` 哈希（与提交器整读摘要口径不一致）→ 大文件 022 审批绑定必然失败 | 哈希口径单点化为流式 `FilePaths.sha256(Path)`（64 KiB 缓冲），解析器与提交器共用；超 `FileChangePolicy.maxTargetBytes()`（32 MiB）解析器返回 `UNRESOLVABLE`、提交器 400 | `FileChangePolicyTest.protectionSwitchAndTargetSizeCap`、`FileToolsProtectionTest` |
+| B4 | `sourceRepoPath` 完全未校验 —— `git worktree add` 以该仓库为 cwd 并触发其 `post-checkout` 钩子，任意路径等于**主机 RCE**；`baseRef` 作为独立 argv token 未挡选项注入 | 新增 `sableos.filechange.git-worktree.allowed-repo-roots`（**空列表 = 全部拒绝**）+ `BASE_REF = [A-Za-z0-9][A-Za-z0-9._/+-]{0,127}` 格式校验 | `TaskWorkspaceServiceTest` 新增 3 项 |
+
+#### 重要（12 条，全部修复）
+
+| # | 问题 | 处置 |
+| --- | --- | --- |
+| I1 | 保护级别在**锁外**探测（TOCTOU：探测后、取锁前把软链改指向网络盘即可绕过） | 探测移入 `commitLocked`，按锁内重解析的实路径 `probeProtection(resolvedReal)` |
+| I2 | 条带键与跨进程锁键取**请求路径**——同实文件经不同请求路径进来落不同条带，同 JVM 抢同一把 `FileChannel` 锁抛 `OverlappingFileLockException` | 两处键统一改 `FilePaths.resolveRealPath(...)`；`OverlappingFileLockException` 单独捕获翻成 `UnprotectedFilesystemException("LOCK_CONTENTION_IN_JVM")` |
+| I3 | 回退未校验快照内容与 `preVersion.sha256()` 一致，可能恢复错版本 | `rollbackActive` 复核 `snapshotMatchesPreVersion`，不一致返回 `SNAPSHOT_MISMATCH` 且状态落 `SNAPSHOT_EXPIRED`（`tamperedSnapshotIsRejected`） |
+| I4 | `ROLLBACK_*` 记录可被显式 `changeIds` 回退 → 撤销上一次恢复 | 自动与显式两条路径都拒，返回 `INELIGIBLE_ROLLBACK_ORIGINATED`（`explicitRollbackOfRollbackRecordIsRejected`） |
+| I5 | `(run_id, change_seq)` 只有普通索引，且同事务内重试必然再撞（EntityManager 已 rollback-only） | V14 双轨改为 **UNIQUE** 索引；`JpaFileChangeStore.insert` 改 `TransactionTemplate`，撞唯一约束后用 `REQUIRES_NEW` 独立事务重取 `findMaxChangeSeq + 1` 重试 |
+| I6 | 回退结论 `update` 无状态前置条件 → 并发回退会改写已定结论 | `updateRollbackOutcome` 的 `where` 增加 `rollback_status in ('ACTIVE','NOT_APPLICABLE')` |
+| I7 | `git status` / `rev-list` 读不到状态时按「干净」处理（fail-open） | 新增 `runOrThrow`，非零退出或 IO 异常一律抛 `IllegalStateException`（fail-closed）；`isGitRepository` 改 `"true".equals(...)` |
+| I8 | 会话版本桶无界增长 | `DefaultFileVersionTracker` 改 `BoundedSessionMap`（静态嵌套、按访问序淘汰、`DEFAULT_MAX_SESSIONS = 512`）+ 新增 3 参构造器 |
+| I9 | 快照目录从不清理 | `FileSnapshotManager` 新增 `pruneExpired()`（按 7 天保留期删过期快照）与 `maybePrune()`（1 小时节流），`capture` 入口触发 |
+| I10 | 落盘丢失 POSIX 权限（可执行位被抹掉） | `writeCooperative` 成功后 `copyPosixPermissions` 保留原权限 |
+| I11 | 死配置 `sableos.filechange.approval-required-tools`（与 022 重复且无人读）+ `enabled` 不是真开关 | 删除该配置与 `FileChangePolicy.requiresApproval()`；新增 `FileTools.protectionEnabled()`，关闭时退回 `legacyWrite` 且不记版本 |
+| I12 | `MultiEditResult` 直接暴露内部 `int[]`（`EI_EXPOSE_REP` / `EI_EXPOSE_REP2`） | 紧凑构造器与 `counts()` 两侧都 `clone()` |
+
+#### 建议（3 条：1 条采纳、2 条保留并写明理由）
+
+| # | 建议 | 处置 |
+| --- | --- | --- |
+| S1 | `FileChangeApiController.rollback` 的 javadoc 与实际「恒 200、只有鉴权 / 404 / 400 才是错误状态」不符 | 采纳，已改 javadoc |
+| S2 | `TaskWorkspaceApiController` 先 `get` 再 `cleanup` 存在 TOCTOU | **保留**：`cleanup` 内部会重新校验引用与脏改动，前置 `get` 只用于 404 与鉴权，不构成放行路径 |
+| S3 | `TaskWorkspaceView` 回显服务器绝对 `rootPath` | **保留**：管理端需要用绝对路径定位任务目录，且该端点已受 018 身份 + 属主 / 管理员授权约束 |
+
+#### 整改后门禁
+
+`mvn -B spotless:apply` → `mvn -B clean verify -Dowasp.skip=true`：**BUILD SUCCESS**，10 个模块全绿，**1125 项测试**（0 失败 / 0 错误 / 0 跳过），Spotless / Checkstyle / PMD / SpotBugs+findsecbugs 全部 `BugInstance size is 0`。整改涉及的硬约定已同步进 `AGENTS.md` §10.C「文件保护与任务工作区（025）」（15 条）。

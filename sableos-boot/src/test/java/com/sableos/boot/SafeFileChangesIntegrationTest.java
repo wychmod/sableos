@@ -204,6 +204,46 @@ class SafeFileChangesIntegrationTest {
     assertThat(missing.getStatusCode().value()).isEqualTo(404);
   }
 
+  @Test
+  @DisplayName("TC-025-04：生产引用检查——运行仍在推进时清理 409（force 也拒），运行终态后才放行")
+  void productionReferenceCheckerBlocksCleanupWhileRunIsActive() {
+    String runId = "run-025-ref";
+    String workspaceId = "ws-025-ref";
+    runStore.insert(run(runId, "lead-a"));
+    postJson(
+        "/api/v1/workspaces/tasks/" + workspaceId,
+        LEAD_TOKEN,
+        Map.of("runId", runId, "sessionId", SESSION_ID));
+
+    for (String force : List.of("false", "true")) {
+      ResponseEntity<String> blocked =
+          rest.exchange(
+              "/api/v1/workspaces/tasks/" + workspaceId + "?force=" + force,
+              HttpMethod.DELETE,
+              new HttpEntity<>(bearer(LEAD_TOKEN)),
+              String.class);
+      assertThat(blocked.getStatusCode().value()).isEqualTo(409);
+      JsonNode body = readJson(blocked);
+      assertThat(body.path("code").asInt()).isEqualTo(409);
+      assertThat(body.path("data").path("activeReferenceIds").get(0).asText()).isEqualTo(runId);
+      assertThat(body.path("data").path("cleaned").asBoolean()).isFalse();
+    }
+
+    assertThat(
+            runStore.transitionToTerminal(
+                runId, RunStatus.COMPLETED, "COMPLETED", null, false, 0L, NOW.plusSeconds(1)))
+        .isTrue();
+
+    ResponseEntity<String> cleaned =
+        rest.exchange(
+            "/api/v1/workspaces/tasks/" + workspaceId,
+            HttpMethod.DELETE,
+            new HttpEntity<>(bearer(LEAD_TOKEN)),
+            String.class);
+    assertThat(cleaned.getStatusCode().value()).isEqualTo(200);
+    assertThat(readJson(cleaned).path("data").path("status").asText()).isEqualTo("CLEANED");
+  }
+
   // ---------- 辅助 ----------
 
   private static RunRecord run(String runId, String owner) {

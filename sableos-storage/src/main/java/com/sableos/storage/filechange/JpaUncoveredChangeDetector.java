@@ -20,7 +20,6 @@ public class JpaUncoveredChangeDetector implements UncoveredChangeDetector {
 
   private static final String SOURCE_SHELL_TOOL = "SHELL_TOOL";
   private static final String SOURCE_EXTERNAL_PROCESS = "EXTERNAL_PROCESS";
-  private static final String CONTROL_CHARS = "[\\r\\n]";
   private static final String SHELL_TOOL_NAMES = "shell";
   private static final Set<String> CONFIRMED_FILE_TOOLS =
       Set.of("write_file", "edit_file", "multi_edit", "file_change_rollback");
@@ -57,7 +56,7 @@ public class JpaUncoveredChangeDetector implements UncoveredChangeDetector {
   /** 脱敏摘要：只点名工具名，不回显调用入参。 */
   private static String summary(String toolName) {
     String text = "本次运行含未经文件提交器确认的改动（工具：" + toolName + "），不在自动回退覆盖范围内";
-    String safe = text.replaceAll(CONTROL_CHARS, "_");
+    String safe = text.replaceAll("[\r\n]", "_");
     return safe.length() <= MAX_SUMMARY_LENGTH ? safe : safe.substring(0, MAX_SUMMARY_LENGTH);
   }
 }

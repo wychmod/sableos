@@ -13,8 +13,6 @@ import java.util.Objects;
  */
 public final class ToolInvocationFileChangeAuditSink implements FileChangeAuditSink {
 
-  private static final String CONTROL_CHARS = "[\\r\\n]";
-
   private final ToolInvocationAuditor auditor;
 
   @SuppressFBWarnings(
@@ -57,6 +55,6 @@ public final class ToolInvocationFileChangeAuditSink implements FileChangeAuditS
   }
 
   private static String sanitize(String value) {
-    return value == null ? "" : value.replaceAll(CONTROL_CHARS, "_").replace("\"", "'");
+    return value == null ? "" : value.replaceAll("[\r\n]", "_").replace("\"", "'");
   }
 }

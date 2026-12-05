@@ -38,6 +38,8 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
   private static final String DETAIL_CONFLICT = "文件已被外部修改，已保留当前内容未覆盖";
   private static final String DETAIL_BLOCKED = "目标路径已不在沙箱或受保护文件系统内，已阻断回退";
   private static final String DETAIL_SNAPSHOT_GONE = "写前快照已不可用，无法回退";
+  private static final String DETAIL_SNAPSHOT_MISMATCH = "写前快照内容与记录的写前版本哈希不一致，拒绝恢复";
+  private static final String DETAIL_ROLLBACK_ORIGINATED = "该记录本身是回退产生的，不允许再回退";
   private static final String DETAIL_UNCONFIRMED = "该变更归属未确认，不在自动回退覆盖范围内";
   private static final String DETAIL_NOT_APPLICABLE = "该变更未留存可回退快照";
   private static final String DETAIL_ALREADY = "该变更此前已回退，本次零写入";
@@ -240,6 +242,16 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
           null,
           DETAIL_UNCONFIRMED);
     }
+    if (record.operationType().isRollback()) {
+      // 显式 changeIds 也拒绝对「回退记录」再回退，否则会撤销上一次恢复（与 previewOne 的判定保持一致）。
+      return item(
+          record,
+          RollbackItemOutcome.INELIGIBLE_ROLLBACK_ORIGINATED,
+          expected,
+          null,
+          null,
+          DETAIL_ROLLBACK_ORIGINATED);
+    }
     if (record.rollbackStatus() == RollbackStatus.ROLLED_BACK) {
       return item(
           record,
@@ -280,6 +292,23 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
       return item(
           record, RollbackItemOutcome.SNAPSHOT_EXPIRED, expected, null, null, DETAIL_SNAPSHOT_GONE);
     }
+    if (!deleteTarget && !snapshotMatchesPreVersion(record, snapshot.get())) {
+      // 快照内容必须就是写前版本：外部进程在「读版本」与「落快照」之间改过文件时，恢复错版本比不恢复更糟。
+      markOutcome(
+          record,
+          RollbackStatus.SNAPSHOT_EXPIRED,
+          DETAIL_SNAPSHOT_MISMATCH,
+          null,
+          operator,
+          rollbackTraceId);
+      return item(
+          record,
+          RollbackItemOutcome.SNAPSHOT_MISMATCH,
+          expected,
+          null,
+          null,
+          DETAIL_SNAPSHOT_MISMATCH);
+    }
     String actual = currentHash(record);
     if (actual == null) {
       markOutcome(
@@ -305,6 +334,10 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
     }
     return restore(
         run, record, operator, rollbackTraceId, expected, actual, snapshot.get(), deleteTarget);
+  }
+
+  private static boolean snapshotMatchesPreVersion(FileChangeRecord record, byte[] snapshotBytes) {
+    return UnifiedDiffGenerator.sha256Hex(snapshotBytes).equals(record.preVersion().sha256());
   }
 
   private String currentHash(FileChangeRecord record) {

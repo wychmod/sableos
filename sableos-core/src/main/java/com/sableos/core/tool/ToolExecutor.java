@@ -77,6 +77,7 @@ public final class ToolExecutor {
   private final InteractionStore interactionStore;
   private final Clock clock;
   private final ToolInvocationIdLookup invocationIdLookup;
+  private final com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore;
 
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
@@ -151,6 +152,37 @@ public final class ToolExecutor {
       InteractionStore interactionStore,
       Clock clock,
       ToolInvocationIdLookup invocationIdLookup) {
+    this(
+        toolCatalog,
+        auditor,
+        sanitizer,
+        authorizationService,
+        interactionPolicy,
+        targetVersionResolver,
+        sandboxChecker,
+        interactionStore,
+        clock,
+        invocationIdLookup,
+        null);
+  }
+
+  /**
+   * 025 生产装配：工具执行期按当前运行绑定活动任务工作区（FR-006 的目录隔离靠这一绑定在生产成立）。
+   *
+   * @param taskWorkspaceStore 任务工作区存储；null 时不绑定（轻量上下文 / 既有单测零破坏）
+   */
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService,
+      InteractionPolicy interactionPolicy,
+      TargetVersionResolver targetVersionResolver,
+      InteractionSandboxChecker sandboxChecker,
+      InteractionStore interactionStore,
+      Clock clock,
+      ToolInvocationIdLookup invocationIdLookup,
+      com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
@@ -163,6 +195,7 @@ public final class ToolExecutor {
     this.interactionStore = interactionStore;
     this.clock = clock == null ? Clock.systemUTC() : clock;
     this.invocationIdLookup = invocationIdLookup;
+    this.taskWorkspaceStore = taskWorkspaceStore;
   }
 
   /**
@@ -526,19 +559,40 @@ public final class ToolExecutor {
   }
 
   /**
-   * 在「当前 Agent」上下文里执行工具：{@code save_memory} / {@code recall_memory} 据此落到该 Agent 自己的记忆文件（第 30 节）。
+   * 在「当前 Agent + 当前任务工作区」上下文里执行工具。
    *
-   * <p>取值来自 {@link ProfileContext#current()}——{@code AgentService}
-   * 在进入处理链时已置入。执行完（含异常）一律清除，避免线程复用串台。
+   * <p>Agent 名来自 {@link ProfileContext#current()}（第 30 节 per-agent 记忆）；任务工作区来自当前运行的 {@code ACTIVE}
+   * 绑定（025 FR-006）。两者执行完（含异常）一律恢复原值，避免线程复用串台。
    */
-  private static ToolResult withAgentContext(Supplier<ToolResult> action) {
+  private ToolResult withAgentContext(Supplier<ToolResult> action) {
     Profile profile = ProfileContext.current();
     ToolExecutionContext.setAgentName(profile == null ? null : profile.name());
-    try {
+    try (com.sableos.core.filechange.TaskWorkspaceContext.Scope ignored =
+        com.sableos.core.filechange.TaskWorkspaceContext.open(resolveTaskWorkspace())) {
       return action.get();
     } finally {
       ToolExecutionContext.clear();
     }
+  }
+
+  /**
+   * 当前运行绑定的活动任务工作区。
+   *
+   * <p>已由外层绑定（并行派发 / 子运行经 {@code RuntimeContextSnapshot} 传播）时不覆盖；没有存储或没有运行上下文时返回 null
+   * ——即「不收紧」，沙箱边界照旧。
+   */
+  private com.sableos.core.filechange.TaskWorkspace resolveTaskWorkspace() {
+    com.sableos.core.filechange.TaskWorkspace current =
+        com.sableos.core.filechange.TaskWorkspaceContext.current();
+    if (current != null || taskWorkspaceStore == null) {
+      return current;
+    }
+    RunContext context = RunContext.current();
+    String runId = context == null ? null : context.runId();
+    if (runId == null || runId.isBlank()) {
+      return null;
+    }
+    return taskWorkspaceStore.findActiveByRunId(runId).orElse(null);
   }
 
   /**

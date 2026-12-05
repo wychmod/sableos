@@ -12,6 +12,8 @@ public interface TaskWorkspaceRepository extends JpaRepository<TaskWorkspaceEnti
 
   Optional<TaskWorkspaceEntity> findByRootPathAndStatus(String rootPath, String status);
 
+  Optional<TaskWorkspaceEntity> findFirstByRunIdAndStatus(String runId, String status);
+
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
       "update TaskWorkspaceEntity w set w.status = :status, w.cleanupReason = :cleanupReason,"

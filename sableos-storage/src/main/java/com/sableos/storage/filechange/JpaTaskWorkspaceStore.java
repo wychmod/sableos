@@ -78,6 +78,17 @@ public class JpaTaskWorkspaceStore implements TaskWorkspaceStore {
   }
 
   @Override
+  @Transactional(readOnly = true)
+  public Optional<TaskWorkspace> findActiveByRunId(String runId) {
+    if (runId == null || runId.isBlank()) {
+      return Optional.empty();
+    }
+    return repository
+        .findFirstByRunIdAndStatus(runId, TaskWorkspaceStatus.ACTIVE.name())
+        .map(JpaTaskWorkspaceStore::toWorkspace);
+  }
+
+  @Override
   @Transactional(rollbackFor = Exception.class)
   public void updateStatus(
       String workspaceId,

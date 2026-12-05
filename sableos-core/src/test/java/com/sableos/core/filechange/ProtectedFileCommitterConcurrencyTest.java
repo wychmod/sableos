@@ -57,7 +57,7 @@ class ProtectedFileCommitterConcurrencyTest {
     policy =
         new FileChangePolicy(
             true,
-            List.of(),
+            true,
             List.of(),
             List.of(),
             List.of(),

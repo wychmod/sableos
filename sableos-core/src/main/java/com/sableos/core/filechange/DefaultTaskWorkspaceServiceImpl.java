@@ -32,6 +32,7 @@ public final class DefaultTaskWorkspaceServiceImpl implements TaskWorkspaceServi
   private static final Logger LOG = LoggerFactory.getLogger(DefaultTaskWorkspaceServiceImpl.class);
 
   private static final Pattern WORKSPACE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}");
+  private static final Pattern BASE_REF = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/+-]{0,127}");
   private static final String GIT_WORKTREE_DISABLED =
       "未启用 Git worktree 隔离工作区（sableos.filechange.git-worktree.enabled=false）";
   private static final String MISSING = "任务工作区不存在";
@@ -244,6 +245,8 @@ public final class DefaultTaskWorkspaceServiceImpl implements TaskWorkspaceServi
         if (repo == null) {
           throw new IllegalArgumentException("GIT_WORKTREE 工作区必须提供 sourceRepoPath");
         }
+        requireRepoAllowed(repo);
+        requireBaseRefSafe(baseRef(command));
         GitWorktreeOperations.addWorktree(
             repo, root, branchName(workspaceId), baseRef(command), gitOptions.commandTimeout());
       } else {
@@ -256,6 +259,34 @@ public final class DefaultTaskWorkspaceServiceImpl implements TaskWorkspaceServi
       return real;
     } catch (IOException e) {
       throw new IllegalStateException("创建任务工作区目录失败", e);
+    }
+  }
+
+  /**
+   * 源仓库必须在部署者显式白名单内。
+   *
+   * <p>{@code git worktree add} 会以该仓库为 cwd 执行，并触发它的 {@code post-checkout} 钩子——把任意路径交给已认证主体等于
+   * 主机上的任意仓库读取 + 钩子执行。白名单为空即全部拒绝（fail-closed）。
+   */
+  private void requireRepoAllowed(Path repo) {
+    String normalized = FilePaths.normalize(repo.toAbsolutePath().normalize());
+    for (String allowed : gitOptions.allowedRepoRoots()) {
+      if (allowed == null || allowed.isBlank()) {
+        continue;
+      }
+      String prefix = FilePaths.normalize(Path.of(allowed).toAbsolutePath().normalize());
+      if (normalized.equals(prefix) || normalized.startsWith(prefix + "/")) {
+        return;
+      }
+    }
+    throw new IllegalArgumentException(
+        "sourceRepoPath 不在 sableos.filechange.git-worktree.allowed-repo-roots 白名单内");
+  }
+
+  /** 基线引用是独立 argv token，必须挡掉「以 {@code -} 开头」这种 git 选项注入，并限制字符集。 */
+  private static void requireBaseRefSafe(String baseRef) {
+    if (!BASE_REF.matcher(baseRef).matches()) {
+      throw new IllegalArgumentException("baseRef 只允许字母、数字与 . _ / - 且不得以 - 开头");
     }
   }
 

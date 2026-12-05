@@ -7,6 +7,7 @@ import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -96,26 +97,29 @@ public final class DefaultProtectedFileCommitterImpl implements ProtectedFileCom
   public FileCommitResult commit(FileCommitRequest request) {
     Objects.requireNonNull(request, "request 不能为空");
     Path requested = Objects.requireNonNull(request.requestedPath(), "requestedPath 不能为空");
-    CommitProtectionLevel level = probeProtection(requested);
     stageHook.afterPrecheckBeforeLock(requested);
-    ReentrantLock inProcess =
-        stripeFor(FilePaths.normalize(requested.toAbsolutePath().normalize()));
+    // 条带键与跨进程锁键都必须取「实路径」：同一实文件经不同请求路径进来要落同一条带，
+    // 否则同 JVM 内会拿到同一把 FileChannel 锁而抛 OverlappingFileLockException。
+    Path stripeKey = FilePaths.resolveRealPath(requested.toAbsolutePath().normalize());
+    ReentrantLock inProcess = stripeFor(FilePaths.normalize(stripeKey));
     inProcess.lock();
     try {
-      return commitLocked(request, requested, level);
+      return commitLocked(request, requested);
     } finally {
       inProcess.unlock();
     }
   }
 
-  private FileCommitResult commitLocked(
-      FileCommitRequest request, Path requested, CommitProtectionLevel level) {
+  private FileCommitResult commitLocked(FileCommitRequest request, Path requested) {
     Path resolvedReal = FilePaths.resolveRealPath(requested.toAbsolutePath().normalize());
     String changeId = FileChangeIds.newChangeId();
     try (CrossProcessLock guard = acquireFileLock(resolvedReal)) {
+      // 保护级别探测必须在锁内、且按实路径探测：锁外探测会被「探测后、取锁前把软链改指向网络盘」绕过。
+      CommitProtectionLevel level = probeProtection(resolvedReal);
       boundaryChecker.verifyWrite(requested, resolvedReal);
       FileVersion preVersion = readVersion(resolvedReal);
       requireVersionMatch(request, requested, resolvedReal, preVersion);
+      requireTargetSizeAllowed(preVersion);
       String before = preVersion.exists() ? readString(resolvedReal) : null;
       ContentTransformResult transformed = applyTransform(request, before);
       String after = request.deleteTarget() ? null : transformed.newContent();
@@ -184,6 +188,16 @@ public final class DefaultProtectedFileCommitterImpl implements ProtectedFileCom
     }
   }
 
+  private void requireTargetSizeAllowed(FileVersion preVersion) {
+    if (preVersion.exists() && !FileChangePolicy.isTargetSizeAllowed(preVersion.sizeBytes())) {
+      throw new IllegalArgumentException(
+          "既有目标超过受保护提交可读取上限（"
+              + FileChangePolicy.maxTargetBytes()
+              + " 字节），拒绝提交: "
+              + FilePaths.normalize(Path.of(preVersion.resolvedRealPath())));
+    }
+  }
+
   private void requireApprovalMatch(
       FileCommitRequest request, Path resolvedReal, FileVersion preVersion, String fingerprint) {
     ApprovalBinding binding = request.approvalBinding();
@@ -223,7 +237,7 @@ public final class DefaultProtectedFileCommitterImpl implements ProtectedFileCom
     if (level == CommitProtectionLevel.FULL_LOCAL_MANDATORY) {
       writeMandatory(resolvedReal, bytes, preVersion.exists());
     } else {
-      writeCooperative(resolvedReal, bytes);
+      writeCooperative(resolvedReal, bytes, preVersion.exists());
     }
     return readVersion(resolvedReal);
   }
@@ -248,8 +262,13 @@ public final class DefaultProtectedFileCommitterImpl implements ProtectedFileCom
     }
   }
 
-  /** POSIX 协同：同目录临时文件 + fsync + 原子替换，崩溃不会留半截文件。 */
-  private static void writeCooperative(Path target, byte[] bytes) {
+  /**
+   * POSIX 协同：同目录临时文件 + fsync + 原子替换，崩溃不会留半截文件。
+   *
+   * <p>替换前把原文件的 POSIX 权限复制到临时文件，否则 {@code createTempFile} 的 0600 会让可执行脚本在编辑后丢掉 {@code
+   * +x}。硬链接关系无法在原子替换下保留（这是崩溃安全与硬链接的固有取舍）。
+   */
+  private static void writeCooperative(Path target, byte[] bytes, boolean existed) {
     Path parent = target.getParent();
     if (parent == null) {
       throw new UncheckedIOException(new IOException("目标路径缺少父目录: " + target));
@@ -257,6 +276,9 @@ public final class DefaultProtectedFileCommitterImpl implements ProtectedFileCom
     Path temp = null;
     try {
       temp = Files.createTempFile(parent, TEMP_PREFIX, TEMP_SUFFIX);
+      if (existed) {
+        copyPosixPermissions(target, temp);
+      }
       try (FileChannel channel =
           FileChannel.open(temp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
@@ -270,6 +292,14 @@ public final class DefaultProtectedFileCommitterImpl implements ProtectedFileCom
       throw new UncheckedIOException("受保护写入失败", e);
     } finally {
       deleteQuietly(temp);
+    }
+  }
+
+  private static void copyPosixPermissions(Path source, Path temp) {
+    try {
+      Files.setPosixFilePermissions(temp, Files.getPosixFilePermissions(source));
+    } catch (UnsupportedOperationException | IOException e) {
+      LOG.debug("保留原文件权限失败（非 POSIX 文件系统或权限不可读）: {}", sanitize(FilePaths.normalize(source)));
     }
   }
 
@@ -368,6 +398,10 @@ public final class DefaultProtectedFileCommitterImpl implements ProtectedFileCom
           FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
       try {
         return new CrossProcessLock(channel, channel.lock());
+      } catch (OverlappingFileLockException e) {
+        channel.close();
+        // 条带键已按实路径取，正常不会发生；发生即说明同 JVM 有并发路径绕过条带，fail-closed 并给出真实原因。
+        throw new UnprotectedFilesystemException("LOCK_CONTENTION_IN_JVM");
       } catch (IOException | RuntimeException e) {
         channel.close();
         throw new UnprotectedFilesystemException("LOCK_PROBE_FAILED");
@@ -389,14 +423,22 @@ public final class DefaultProtectedFileCommitterImpl implements ProtectedFileCom
     if (Files.isDirectory(resolvedReal, LinkOption.NOFOLLOW_LINKS)) {
       throw new IllegalArgumentException(DIRECTORY_REJECTED);
     }
-    byte[] bytes = readBytes(resolvedReal);
+    // 流式哈希：版本判据要逐字节精确，但不该把大文件整读进内存（read_file 会因此从「不 OOM」退化成 OOM）。
     return new FileVersion(
         normalized,
         true,
-        UnifiedDiffGenerator.sha256Hex(bytes),
-        bytes.length,
+        FilePaths.sha256(resolvedReal),
+        sizeOf(resolvedReal),
         lastModified(resolvedReal),
         fileKey(resolvedReal));
+  }
+
+  private static long sizeOf(Path path) {
+    try {
+      return Files.size(path);
+    } catch (IOException e) {
+      return -1L;
+    }
   }
 
   private static byte[] readBytes(Path path) {

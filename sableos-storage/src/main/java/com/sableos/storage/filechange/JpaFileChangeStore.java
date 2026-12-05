@@ -11,27 +11,65 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.orm.jpa.JpaSystemException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** {@link FileChangeStore} 的 JPA 实现（025）。 */
 public class JpaFileChangeStore implements FileChangeStore {
 
   private final FileChangeRecordRepository repository;
   private final Clock clock;
+  private final PlatformTransactionManager transactionManager;
+  private final TransactionTemplate transactions;
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
           "确认误报：repository 与 clock 是注入的 Spring 协作者，本类不暴露它们、也不返回其内部集合。" + "撤销条件：新增暴露这些字段的 getter。")
-  public JpaFileChangeStore(FileChangeRecordRepository repository, Clock clock) {
+  public JpaFileChangeStore(
+      FileChangeRecordRepository repository,
+      Clock clock,
+      PlatformTransactionManager transactionManager) {
     this.repository = repository;
     this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.transactionManager = transactionManager;
+    this.transactions = new TransactionTemplate(transactionManager);
   }
 
+  /**
+   * 落一条变更记录。
+   *
+   * <p>序号冲突用「独立事务重试」处理：同 run 的并发提交落不同条带，{@code nextChangeSeq} 读到的 max 可能已被别人占走， 唯一索引 {@code
+   * uk_file_change_records_run_seq} 兜住重复；撞上后必须换新事务重新取号（同事务里 EntityManager 已被 标记为 rollback-only，再
+   * flush 只会再撞一次）。
+   */
   @Override
-  @Transactional(rollbackFor = Exception.class)
   public void insert(FileChangeRecord record) {
+    try {
+      transactions.executeWithoutResult(status -> repository.saveAndFlush(toEntity(record)));
+    } catch (DataIntegrityViolationException | JpaSystemException e) {
+      if (!isDuplicate(e)) {
+        throw e;
+      }
+      TransactionTemplate retry = new TransactionTemplate(transactionManager);
+      retry.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+      retry.executeWithoutResult(
+          status -> {
+            FileChangeRecordEntity entity = toEntity(record);
+            entity.setChangeSeq(repository.findMaxChangeSeq(record.runId()) + 1);
+            entity.insertAsNew();
+            repository.saveAndFlush(entity);
+          });
+    }
+  }
+
+  private FileChangeRecordEntity toEntity(FileChangeRecord record) {
     FileChangeRecordEntity entity = new FileChangeRecordEntity();
     entity.setChangeId(record.changeId());
     entity.setRunId(record.runId());
@@ -74,7 +112,7 @@ public class JpaFileChangeStore implements FileChangeStore {
     entity.setCreatedAt(record.createdAt() == null ? Instant.now(clock) : record.createdAt());
     entity.setUpdatedAt(record.updatedAt() == null ? Instant.now(clock) : record.updatedAt());
     entity.insertAsNew();
-    repository.saveAndFlush(entity);
+    return entity;
   }
 
   @Override
@@ -123,6 +161,26 @@ public class JpaFileChangeStore implements FileChangeStore {
         rolledBackBy,
         rolledBackAt == null ? Instant.now(clock) : rolledBackAt,
         rollbackTraceId);
+  }
+
+  /** 是否唯一约束 / 主键冲突（沿用 024 的判定口径，跨 SQLite 与 PostgreSQL 方言）。 */
+  private static boolean isDuplicate(Throwable error) {
+    Throwable cursor = error;
+    while (cursor != null) {
+      String message = cursor.getMessage();
+      if (message != null) {
+        String lower = message.toLowerCase(Locale.ROOT);
+        if (lower.contains("unique constraint")
+            || lower.contains("duplicate key")
+            || lower.contains("duplicate entry")
+            || lower.contains("primary key")
+            || lower.contains("constraint failed")) {
+          return true;
+        }
+      }
+      cursor = cursor.getCause();
+    }
+    return false;
   }
 
   private static void applyVersion(

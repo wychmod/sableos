@@ -1,11 +1,16 @@
 package com.sableos.core.filechange;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HexFormat;
 
 /**
  * 路径解析工具（025）。
@@ -15,6 +20,9 @@ import java.util.Deque;
  * 软链目录、再往里写新文件」就能绕过校验——路径最后一段此时尚不存在。
  */
 public final class FilePaths {
+
+  private static final String SHA_256 = "SHA-256";
+  private static final int HASH_BUFFER_BYTES = 65_536;
 
   private FilePaths() {}
 
@@ -50,6 +58,27 @@ public final class FilePaths {
   /** 规范展示串：分隔符统一为 {@code /}（入库与唯一索引口径）。 */
   public static String normalize(Path path) {
     return path.toString().replace('\\', '/');
+  }
+
+  /**
+   * 流式计算 SHA-256（64 KiB 缓冲），不把整文件读进内存。
+   *
+   * <p>受保护提交器与审批目标解析器共用这一口径，两侧哈希必须逐字节一致；用整读再摘要会让大文件的 {@code read_file} 从「不 OOM」退化成 OOM。
+   */
+  public static String sha256(Path path) {
+    try (InputStream in = Files.newInputStream(path)) {
+      MessageDigest digest = MessageDigest.getInstance(SHA_256);
+      byte[] buffer = new byte[HASH_BUFFER_BYTES];
+      int read;
+      while ((read = in.read(buffer)) > 0) {
+        digest.update(buffer, 0, read);
+      }
+      return HexFormat.of().formatHex(digest.digest());
+    } catch (IOException e) {
+      throw new UncheckedIOException("计算文件哈希失败: " + path, e);
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("JVM 不支持 SHA-256", e);
+    }
   }
 
   /** 目标不存在时取其最近的已存在祖先（供文件系统保护级别探测使用）。 */

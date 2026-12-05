@@ -93,8 +93,10 @@ public class StorageTestApplication {
   @Bean
   public com.sableos.storage.filechange.JpaFileChangeStore fileChangeStore(
       com.sableos.storage.filechange.FileChangeRecordRepository repository,
-      java.time.Clock taskClock) {
-    return new com.sableos.storage.filechange.JpaFileChangeStore(repository, taskClock);
+      java.time.Clock taskClock,
+      org.springframework.transaction.PlatformTransactionManager transactionManager) {
+    return new com.sableos.storage.filechange.JpaFileChangeStore(
+        repository, taskClock, transactionManager);
   }
 
   /** 025：任务隔离工作区持久化。 */

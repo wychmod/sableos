@@ -26,7 +26,6 @@ public class FileChangeProperties {
   private List<String> versionCheckedGeneratedPaths = new ArrayList<>();
   private List<String> unprotectedPaths = new ArrayList<>();
   private List<String> extraTrustedFsTypes = new ArrayList<>();
-  private List<String> approvalRequiredTools = new ArrayList<>();
   private String snapshotsRoot;
   private String locksRoot;
   private String workspacesRoot;
@@ -91,15 +90,6 @@ public class FileChangeProperties {
   public void setExtraTrustedFsTypes(List<String> extraTrustedFsTypes) {
     this.extraTrustedFsTypes =
         extraTrustedFsTypes == null ? new ArrayList<>() : new ArrayList<>(extraTrustedFsTypes);
-  }
-
-  public List<String> getApprovalRequiredTools() {
-    return Collections.unmodifiableList(new ArrayList<>(approvalRequiredTools));
-  }
-
-  public void setApprovalRequiredTools(List<String> approvalRequiredTools) {
-    this.approvalRequiredTools =
-        approvalRequiredTools == null ? new ArrayList<>() : new ArrayList<>(approvalRequiredTools);
   }
 
   public String getSnapshotsRoot() {
@@ -176,6 +166,7 @@ public class FileChangeProperties {
     private boolean enabled;
     private Duration commandTimeout = Duration.ofSeconds(30);
     private String branchPrefix = "sableos/task-";
+    private List<String> allowedRepoRoots = new ArrayList<>();
 
     public boolean isEnabled() {
       return enabled;
@@ -200,6 +191,16 @@ public class FileChangeProperties {
     public void setBranchPrefix(String branchPrefix) {
       this.branchPrefix =
           branchPrefix == null || branchPrefix.isBlank() ? "sableos/task-" : branchPrefix;
+    }
+
+    /** 允许作为源仓库的根目录白名单；空列表 = 全部拒绝（fail-closed）。 */
+    public List<String> getAllowedRepoRoots() {
+      return Collections.unmodifiableList(new ArrayList<>(allowedRepoRoots));
+    }
+
+    public void setAllowedRepoRoots(List<String> allowedRepoRoots) {
+      this.allowedRepoRoots =
+          allowedRepoRoots == null ? new ArrayList<>() : new ArrayList<>(allowedRepoRoots);
     }
   }
 }

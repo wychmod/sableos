@@ -4,9 +4,7 @@ import java.nio.file.FileSystems;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * 交互 / 无人值守 / 显式版本校验路径与快照上限策略（025）。
@@ -20,11 +18,19 @@ public final class FileChangePolicy {
 
   private static final String SEPARATOR = "/";
 
+  /**
+   * 受保护提交允许读取的既有目标体积上限（32 MiB）。
+   *
+   * <p>提交器要读全文算 diff 与指纹，审批解析器要读同一份全文算绑定串；超过上限的目标一律拒绝（提交器 400、解析器
+   * UNRESOLVABLE），两侧共用这一个常量，避免出现「批得出来却提交不了」。
+   */
+  private static final long MAX_TARGET_BYTES = 33_554_432L;
+
+  private final boolean protectionEnabled;
   private final boolean interactiveWriteRequiresRead;
   private final List<PathMatcher> unattendedOverwrite;
   private final List<PathMatcher> versionCheckedGenerated;
   private final List<String> unprotectedPrefixes;
-  private final Set<String> approvalRequiredTools;
   private final Path baseDir;
   private final long maxSnapshotBytes;
   private final OversizedSnapshotBehavior oversizedBehavior;
@@ -32,24 +38,21 @@ public final class FileChangePolicy {
   private final int maxTrackedVersionsPerSession;
 
   public FileChangePolicy(
+      boolean protectionEnabled,
       boolean interactiveWriteRequiresRead,
       List<String> unattendedOverwritePaths,
       List<String> versionCheckedGeneratedPaths,
       List<String> unprotectedPaths,
-      List<String> approvalRequiredTools,
       Path baseDir,
       long maxSnapshotBytes,
       OversizedSnapshotBehavior oversizedBehavior,
       int maxDiffPreviewBytes,
       int maxTrackedVersionsPerSession) {
+    this.protectionEnabled = protectionEnabled;
     this.interactiveWriteRequiresRead = interactiveWriteRequiresRead;
     this.unattendedOverwrite = compile(unattendedOverwritePaths);
     this.versionCheckedGenerated = compile(versionCheckedGeneratedPaths);
     this.unprotectedPrefixes = normalizePrefixes(unprotectedPaths);
-    this.approvalRequiredTools =
-        approvalRequiredTools == null
-            ? Set.of()
-            : Set.copyOf(new LinkedHashSet<>(approvalRequiredTools));
     this.baseDir = baseDir == null ? null : baseDir.toAbsolutePath().normalize();
     this.maxSnapshotBytes = maxSnapshotBytes;
     this.oversizedBehavior =
@@ -58,6 +61,21 @@ public final class FileChangePolicy {
             : oversizedBehavior;
     this.maxDiffPreviewBytes = maxDiffPreviewBytes;
     this.maxTrackedVersionsPerSession = maxTrackedVersionsPerSession;
+  }
+
+  /** 受保护提交总开关（{@code sableos.filechange.enabled}）；关闭时写类工具退回直写。 */
+  public boolean protectionEnabled() {
+    return protectionEnabled;
+  }
+
+  /** 既有目标体积是否在受保护提交可读取的上限内（提交器与审批解析器共用）。 */
+  public static boolean isTargetSizeAllowed(long sizeBytes) {
+    return sizeBytes < 0 || sizeBytes <= MAX_TARGET_BYTES;
+  }
+
+  /** 受保护提交可读取的既有目标体积上限（字节）。 */
+  public static long maxTargetBytes() {
+    return MAX_TARGET_BYTES;
   }
 
   /**
@@ -96,11 +114,6 @@ public final class FileChangePolicy {
       }
     }
     return false;
-  }
-
-  /** 该工具是否强制经过 022 审批。 */
-  public boolean requiresApproval(String toolName) {
-    return toolName != null && approvalRequiredTools.contains(toolName);
   }
 
   public long maxSnapshotBytes() {

@@ -155,9 +155,10 @@ public class SableOsRuntime {
   @Bean
   public FileChangeStore fileChangeStore(
       com.sableos.storage.filechange.FileChangeRecordRepository repository,
-      ObjectProvider<Clock> clockProvider) {
+      ObjectProvider<Clock> clockProvider,
+      PlatformTransactionManager transactionManager) {
     return new com.sableos.storage.filechange.JpaFileChangeStore(
-        repository, clockProvider.getIfAvailable(Clock::systemUTC));
+        repository, clockProvider.getIfAvailable(Clock::systemUTC), transactionManager);
   }
 
   /** 任务隔离工作区持久化（025）：活动根路径在表内唯一。 */

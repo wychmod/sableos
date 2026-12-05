@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS file_change_records (
     updated_at               TIMESTAMPTZ   NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_file_change_records_run_seq
+-- 序号在同一 run 内必须唯一：同 run 的并发提交落不同条带，重复 seq 会让逆序回退顺序不确定
+CREATE UNIQUE INDEX IF NOT EXISTS uk_file_change_records_run_seq
     ON file_change_records (run_id, change_seq);
 CREATE INDEX IF NOT EXISTS idx_file_change_records_session_id
     ON file_change_records (session_id);

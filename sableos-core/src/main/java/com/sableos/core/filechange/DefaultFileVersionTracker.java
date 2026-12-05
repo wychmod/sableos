@@ -7,7 +7,6 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -18,15 +17,27 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public final class DefaultFileVersionTracker implements FileVersionTracker {
 
+  /** 会话桶总数上限：会话维度同样必须有界，否则长期运行的进程会按 session 无界增长（单桶有界只挡住单个会话）。 超限时按访问序淘汰最久未用的会话桶。 */
+  private static final int DEFAULT_MAX_SESSIONS = 512;
+
   private final int maxPerSession;
   private final Clock clock;
-  private final Map<String, SessionBucket> buckets = new ConcurrentHashMap<>();
+  private final ReentrantLock sessionsLock = new ReentrantLock();
+  private final Map<String, SessionBucket> buckets;
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification = "确认误报：clock 是注入的协作者，本类不暴露它、也不返回其内部集合。" + "撤销条件：新增暴露该字段的 getter。")
   public DefaultFileVersionTracker(int maxPerSession, Clock clock) {
+    this(maxPerSession, DEFAULT_MAX_SESSIONS, clock);
+  }
+
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "确认误报：clock 是注入的协作者，本类不暴露它、也不返回其内部集合。" + "撤销条件：新增暴露该字段的 getter。")
+  public DefaultFileVersionTracker(int maxPerSession, int maxSessions, Clock clock) {
     this.maxPerSession = maxPerSession <= 0 ? 1024 : maxPerSession;
+    this.buckets = new BoundedSessionMap(maxSessions <= 0 ? DEFAULT_MAX_SESSIONS : maxSessions);
     this.clock = clock == null ? Clock.systemUTC() : clock;
   }
 
@@ -35,8 +46,13 @@ public final class DefaultFileVersionTracker implements FileVersionTracker {
     if (sessionId == null || sessionId.isBlank() || version == null) {
       return;
     }
-    SessionBucket bucket =
-        buckets.computeIfAbsent(sessionId, key -> new SessionBucket(maxPerSession));
+    SessionBucket bucket;
+    sessionsLock.lock();
+    try {
+      bucket = buckets.computeIfAbsent(sessionId, key -> new SessionBucket(maxPerSession));
+    } finally {
+      sessionsLock.unlock();
+    }
     bucket.put(
         FilePaths.normalize(Path.of(version.resolvedRealPath())),
         new TrackedFileVersion(sessionId, runId, version, Instant.now(clock)));
@@ -47,7 +63,13 @@ public final class DefaultFileVersionTracker implements FileVersionTracker {
     if (sessionId == null || sessionId.isBlank() || resolvedRealPath == null) {
       return Optional.empty();
     }
-    SessionBucket bucket = buckets.get(sessionId);
+    SessionBucket bucket;
+    sessionsLock.lock();
+    try {
+      bucket = buckets.get(sessionId);
+    } finally {
+      sessionsLock.unlock();
+    }
     if (bucket == null) {
       return Optional.empty();
     }
@@ -56,8 +78,32 @@ public final class DefaultFileVersionTracker implements FileVersionTracker {
 
   @Override
   public void clearSession(String sessionId) {
-    if (sessionId != null) {
+    if (sessionId == null) {
+      return;
+    }
+    sessionsLock.lock();
+    try {
       buckets.remove(sessionId);
+    } finally {
+      sessionsLock.unlock();
+    }
+  }
+
+  /** 按访问顺序淘汰的会话桶表（静态嵌套类，避免匿名子类被 SpotBugs 判为可静态化）。 */
+  private static final class BoundedSessionMap extends LinkedHashMap<String, SessionBucket> {
+
+    private static final long serialVersionUID = 1L;
+
+    private final int maxSessions;
+
+    private BoundedSessionMap(int maxSessions) {
+      super(16, 0.75f, true);
+      this.maxSessions = maxSessions;
+    }
+
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<String, SessionBucket> eldest) {
+      return size() > maxSessions;
     }
   }
 

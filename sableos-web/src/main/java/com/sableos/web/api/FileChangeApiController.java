@@ -83,7 +83,8 @@ public class FileChangeApiController {
   /**
    * 确认归属回退。{@code changeIds} 为空表示全部 {@code CONFIRMED} 记录；部分冲突不阻断其他可恢复文件。
    *
-   * @return 逐条结果报告；全部条目都被沙箱 / 文件系统阻断时返回 409
+   * @return 逐条结果报告（恒 200）。单条被沙箱 / 文件系统阻断只体现在该条的 {@code outcome} 上，不整体 409；只有鉴权（401 / 403）、
+   *     运行不存在（404）与 {@code changeIds} 越出该运行（400）才是错误状态
    */
   @PostMapping("/rollback")
   public ApiResponse<RollbackReportView> rollback(

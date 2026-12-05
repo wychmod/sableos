@@ -91,9 +91,9 @@ class FileToolsProtectionTest {
     FileChangePolicy policy =
         new FileChangePolicy(
             true,
+            true,
             unattendedOverwrite,
             versionChecked,
-            List.of(),
             List.of(),
             sandboxRoot,
             MAX_SNAPSHOT_BYTES,

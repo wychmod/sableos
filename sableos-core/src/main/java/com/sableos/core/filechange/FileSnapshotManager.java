@@ -13,6 +13,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * 写前快照捕获、读取与产物登记（025）。
@@ -25,11 +27,18 @@ public final class FileSnapshotManager {
   /** 建议保留期：自捕获起 7 天，034 接管后可覆盖。 */
   public static final Duration DEFAULT_RETENTION = Duration.ofDays(7);
 
+  /** 清理扫描的最小间隔：避免每次提交都遍历整棵快照树。 */
+  private static final Duration PRUNE_INTERVAL = Duration.ofHours(1);
+
+  private static final Logger LOG = LoggerFactory.getLogger(FileSnapshotManager.class);
+
   private final Path snapshotsRoot;
   private final long maxSnapshotBytes;
   private final OversizedSnapshotBehavior oversizedBehavior;
   private final SnapshotArtifactRegistry registry;
   private final Clock clock;
+  private final java.util.concurrent.atomic.AtomicReference<Instant> lastPrune =
+      new java.util.concurrent.atomic.AtomicReference<>(Instant.EPOCH);
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
@@ -63,6 +72,7 @@ public final class FileSnapshotManager {
    */
   public SnapshotCapture capture(
       String changeId, String runId, String sessionId, Path source, FileVersion preVersion) {
+    maybePrune();
     if (!preVersion.exists()) {
       return new SnapshotCapture(null, null);
     }
@@ -101,6 +111,54 @@ public final class FileSnapshotManager {
     return snapshotPath != null
         && !snapshotPath.isBlank()
         && Files.isRegularFile(Path.of(snapshotPath));
+  }
+
+  /**
+   * 清理超过保留期的快照文件（保证快照目录不会无界增长）。
+   *
+   * <p>保留期内的快照是回退的前提，只删过期文件；扫描按 {@link #PRUNE_INTERVAL} 节流。034 接管保留策略后本方法退役。
+   *
+   * @return 实际删除的文件数
+   */
+  public int pruneExpired() {
+    if (!Files.isDirectory(snapshotsRoot)) {
+      return 0;
+    }
+    Instant cutoff = Instant.now(clock).minus(DEFAULT_RETENTION);
+    int removed = 0;
+    try (java.util.stream.Stream<Path> files = Files.walk(snapshotsRoot)) {
+      for (Path candidate : files.filter(Files::isRegularFile).toList()) {
+        if (isOlderThan(candidate, cutoff) && Files.deleteIfExists(candidate)) {
+          removed++;
+        }
+      }
+    } catch (IOException e) {
+      LOG.warn("清理过期快照失败: root={}", FilePaths.normalize(snapshotsRoot).replaceAll("[\r\n]", "_"));
+      return removed;
+    }
+    if (removed > 0) {
+      LOG.info("已清理过期写前快照: count={}", removed);
+    }
+    return removed;
+  }
+
+  private void maybePrune() {
+    Instant now = Instant.now(clock);
+    Instant previous = lastPrune.get();
+    if (Duration.between(previous, now).compareTo(PRUNE_INTERVAL) < 0) {
+      return;
+    }
+    if (lastPrune.compareAndSet(previous, now)) {
+      pruneExpired();
+    }
+  }
+
+  private static boolean isOlderThan(Path path, Instant cutoff) {
+    try {
+      return Files.getLastModifiedTime(path).toInstant().isBefore(cutoff);
+    } catch (IOException e) {
+      return false;
+    }
   }
 
   private SnapshotCapture captureOversized() {

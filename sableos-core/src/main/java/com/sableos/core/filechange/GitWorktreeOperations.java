@@ -71,40 +71,52 @@ public final class GitWorktreeOperations {
     exec(argv, repo, timeout, "创建 Git worktree 失败");
   }
 
-  /** 未提交改动清单（{@code git status --porcelain} 逐行）。 */
+  /**
+   * 未提交改动清单（{@code git status --porcelain} 逐行）。
+   *
+   * <p>fail-closed：仓库异常（非零退出 / 无法执行）时抛 {@link IllegalStateException}，绝不能把「读不到状态」当成「干净」 ——那样非 force
+   * 清理会静默删掉未提交改动。
+   */
   public static List<String> statusPorcelain(Path root, Duration timeout) {
-    try {
-      GitResult result = run(List.of(GIT, "status", "--porcelain"), root, timeout);
-      if (result.exitCode() != 0) {
-        return List.of();
-      }
-      return result.stdout().lines().filter(line -> !line.isBlank()).toList();
-    } catch (IOException e) {
-      LOG.warn("读取 git status 失败: root={}", sanitize(FilePaths.normalize(root)));
-      return List.of();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      return List.of();
-    }
+    GitResult result =
+        runOrThrow(List.of(GIT, "status", "--porcelain"), root, timeout, "读取 git status 失败");
+    return result.stdout().lines().filter(line -> !line.isBlank()).toList();
   }
 
-  /** 工作树相对基线的未合入提交数（{@code git rev-list --count <baseRef>..HEAD}）。 */
+  /**
+   * 工作树相对基线的未合入提交数（{@code git rev-list --count <baseRef>..HEAD}）。
+   *
+   * <p>同样 fail-closed：读不到就抛，不返回 0。
+   */
   public static int unmergedCommitCount(Path root, String baseRef, Duration timeout) {
     if (baseRef == null || baseRef.isBlank()) {
       return 0;
     }
+    GitResult result =
+        runOrThrow(
+            List.of(GIT, "rev-list", "--count", baseRef + "..HEAD"), root, timeout, "统计未合入提交失败");
+    return Integer.parseInt(result.stdout().trim());
+  }
+
+  /** 执行并要求退出码为 0，失败即抛（把「读不到」与「干净」严格区分开）。 */
+  private static GitResult runOrThrow(
+      List<String> argv, Path cwd, Duration timeout, String failureMessage) {
     try {
-      GitResult result =
-          run(List.of(GIT, "rev-list", "--count", baseRef + "..HEAD"), root, timeout);
+      GitResult result = run(argv, cwd, timeout);
       if (result.exitCode() != 0) {
-        return 0;
+        LOG.warn(
+            "{}: exit={} stderr={}",
+            sanitize(failureMessage),
+            result.exitCode(),
+            sanitize(result.stderr()));
+        throw new IllegalStateException(failureMessage);
       }
-      return Integer.parseInt(result.stdout().trim());
-    } catch (IOException | NumberFormatException e) {
-      return 0;
+      return result;
+    } catch (IOException e) {
+      throw new IllegalStateException(failureMessage, e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      return 0;
+      throw new IllegalStateException(failureMessage, e);
     }
   }
 

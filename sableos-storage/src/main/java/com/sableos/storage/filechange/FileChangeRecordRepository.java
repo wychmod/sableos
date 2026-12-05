@@ -17,13 +17,19 @@ public interface FileChangeRecordRepository extends JpaRepository<FileChangeReco
       "select coalesce(max(r.changeSeq), 0) from FileChangeRecordEntity r where r.runId = :runId")
   int findMaxChangeSeq(@Param("runId") String runId);
 
+  /**
+   * 回退结果回写。
+   *
+   * <p>带状态前置条件：只有仍处在「可回退」状态的记录才允许改判，避免并发回退把 {@code ROLLED_BACK} 覆盖成 {@code
+   * ROLLBACK_CONFLICT}（两个请求各自读到 ACTIVE 时后写者会静默改写前者的结论）。
+   */
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
       "update FileChangeRecordEntity r set r.rollbackStatus = :status,"
           + " r.rollbackConflictReason = :conflictReason, r.rollbackActualHash = :actualHash,"
           + " r.rolledBackBy = :rolledBackBy, r.rolledBackAt = :rolledBackAt,"
           + " r.rollbackTraceId = :rollbackTraceId, r.updatedAt = :rolledBackAt"
-          + " where r.changeId = :changeId")
+          + " where r.changeId = :changeId and r.rollbackStatus in ('ACTIVE','NOT_APPLICABLE')")
   int updateRollbackOutcome(
       @Param("changeId") String changeId,
       @Param("status") String status,

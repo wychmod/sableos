@@ -367,7 +367,8 @@ public class FileTools {
       String toolName,
       FileOperationType operationType,
       java.util.function.Function<String, ContentTransformResult> transformer) {
-    if (committer == null) {
+    if (!protectionEnabled()) {
+      // 应急止血开关（sableos.filechange.enabled=false）：退回直写，只保留沙箱边界。
       return legacyWrite(path, transformer);
     }
     Path requested = Path.of(path);
@@ -431,9 +432,17 @@ public class FileTools {
     return tracked.map(TrackedFileVersion::version).orElse(null);
   }
 
+  /** 受保护提交是否启用：未装配提交器或总开关关闭时退回直写。 */
+  private boolean protectionEnabled() {
+    if (committer == null) {
+      return false;
+    }
+    return policy == null || policy.protectionEnabled();
+  }
+
   /** read_file 之后把当前版本记进会话追踪器，供后续写操作做「先读后写」校验。 */
   private void recordVersion(String path) {
-    if (committer == null || versionTracker == null) {
+    if (!protectionEnabled() || versionTracker == null) {
       return;
     }
     RunContext run = RunContext.current();

@@ -33,10 +33,10 @@ class FileChangePolicyTest {
       List<String> unattended, List<String> versionChecked, List<String> unprotected) {
     return new FileChangePolicy(
         true,
+        true,
         unattended,
         versionChecked,
         unprotected,
-        List.of("write_file"),
         baseDir,
         MAX_SNAPSHOT_BYTES,
         OversizedSnapshotBehavior.REJECT_WRITE,
@@ -108,13 +108,28 @@ class FileChangePolicyTest {
   }
 
   @Test
-  @DisplayName("审批工具清单：命中即要求 022 审批，空清单下任何工具都不强制")
-  void approvalRequiredToolsAreMatchedByName() {
-    FileChangePolicy policy = policy(List.of(), List.of(), List.of());
+  @DisplayName("受保护提交总开关与既有目标体积上限（提交器与审批解析器共用）")
+  void protectionSwitchAndTargetSizeCap() {
+    FileChangePolicy enabled = policy(List.of(), List.of(), List.of());
+    FileChangePolicy disabled =
+        new FileChangePolicy(
+            false,
+            true,
+            List.of(),
+            List.of(),
+            List.of(),
+            baseDir,
+            MAX_SNAPSHOT_BYTES,
+            OversizedSnapshotBehavior.REJECT_WRITE,
+            MAX_DIFF_PREVIEW_BYTES,
+            MAX_TRACKED_VERSIONS);
 
-    assertThat(policy.requiresApproval("write_file")).isTrue();
-    assertThat(policy.requiresApproval("read_file")).isFalse();
-    assertThat(policy.requiresApproval(null)).isFalse();
+    assertThat(enabled.protectionEnabled()).isTrue();
+    assertThat(disabled.protectionEnabled()).isFalse();
+    assertThat(FileChangePolicy.isTargetSizeAllowed(FileChangePolicy.maxTargetBytes())).isTrue();
+    assertThat(FileChangePolicy.isTargetSizeAllowed(FileChangePolicy.maxTargetBytes() + 1))
+        .isFalse();
+    assertThat(FileChangePolicy.isTargetSizeAllowed(-1L)).isTrue();
   }
 
   @Test
@@ -122,8 +137,8 @@ class FileChangePolicyTest {
   void nullConfigurationIsSafe() {
     FileChangePolicy policy =
         new FileChangePolicy(
+            true,
             false,
-            null,
             null,
             null,
             null,
@@ -136,7 +151,6 @@ class FileChangePolicyTest {
     assertThat(policy.resolveMode(baseDir.resolve("a.txt"), true, true))
         .isEqualTo(VersionCheckMode.UNATTENDED_OVERWRITE);
     assertThat(policy.isUnprotectedPath(baseDir)).isFalse();
-    assertThat(policy.requiresApproval("write_file")).isFalse();
     assertThat(policy.maxSnapshotBytes()).isEqualTo(MAX_SNAPSHOT_BYTES);
     assertThat(policy.oversizedSnapshotBehavior())
         .isEqualTo(OversizedSnapshotBehavior.SKIP_SNAPSHOT_NON_ROLLBACKABLE);

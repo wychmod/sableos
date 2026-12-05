@@ -29,6 +29,17 @@ public final class InMemoryTaskWorkspaceStore implements TaskWorkspaceStore {
   }
 
   @Override
+  public Optional<TaskWorkspace> findActiveByRunId(String runId) {
+    if (runId == null || runId.isBlank()) {
+      return Optional.empty();
+    }
+    return byId.values().stream()
+        .filter(w -> w.status() == TaskWorkspaceStatus.ACTIVE)
+        .filter(w -> runId.equals(w.runId()))
+        .findFirst();
+  }
+
+  @Override
   public void updateStatus(
       String workspaceId,
       TaskWorkspaceStatus status,

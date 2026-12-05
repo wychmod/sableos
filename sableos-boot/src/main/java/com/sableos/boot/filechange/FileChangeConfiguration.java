@@ -53,16 +53,52 @@ public class FileChangeConfiguration {
           String workspaceRoot) {
     Path base = Path.of(workspaceRoot).toAbsolutePath().normalize();
     return new FileChangePolicy(
+        properties.isEnabled(),
         properties.isInteractiveWriteRequiresRead(),
         properties.getUnattendedOverwritePaths(),
         properties.getVersionCheckedGeneratedPaths(),
         properties.getUnprotectedPaths(),
-        properties.getApprovalRequiredTools(),
         base,
         properties.getMaxSnapshotBytes(),
         properties.getOversizedSnapshotBehavior(),
         properties.getMaxDiffPreviewBytes(),
         properties.getMaxTrackedVersionsPerSession());
+  }
+
+  /**
+   * 活动引用检查器（生产实现）。
+   *
+   * <p>工作区绑定的运行只要还处在可推进态（{@code ACCEPTED} / {@code RUNNING} / {@code WAITING_INPUT}），清理就必须 409——
+   * 没有这个 bean 时清理会落到「零引用」默认实现，等于允许删掉运行中的任务目录。
+   *
+   * <p>{@code excludeRunId} 只是契约兼容位：生产实现**不排除属主运行**——运行还在推进时谁都不能删它的目录，终态后才放行。
+   */
+  @Bean
+  public WorkspaceReferenceChecker workspaceReferenceChecker(
+      TaskWorkspaceStore store, ObjectProvider<RunStore> runStoreProvider) {
+    RunStore runStore = runStoreProvider.getIfAvailable();
+    return (workspaceId, excludeRunId) -> {
+      com.sableos.core.filechange.TaskWorkspace workspace =
+          store.findById(workspaceId).orElse(null);
+      if (workspace == null || workspace.runId() == null) {
+        return java.util.List.of();
+      }
+      if (runStore == null) {
+        // 没有运行存储时无法证明「无引用」，按 fail-closed 处理：拒绝清理。
+        return java.util.List.of(workspace.runId());
+      }
+      return runStore
+          .findById(workspace.runId())
+          .filter(run -> isActive(run.status()))
+          .map(run -> java.util.List.of(run.runId()))
+          .orElseGet(java.util.List::of);
+    };
+  }
+
+  private static boolean isActive(com.sableos.core.run.RunStatus status) {
+    return status == com.sableos.core.run.RunStatus.ACCEPTED
+        || status == com.sableos.core.run.RunStatus.RUNNING
+        || status == com.sableos.core.run.RunStatus.WAITING_INPUT;
   }
 
   @Bean
@@ -164,7 +200,7 @@ public class FileChangeConfiguration {
   @Bean
   public TaskWorkspaceService taskWorkspaceService(
       TaskWorkspaceStore store,
-      ObjectProvider<WorkspaceReferenceChecker> referenceProvider,
+      WorkspaceReferenceChecker referenceChecker,
       AccessAuthorizer accessAuthorizer,
       FileChangeProperties properties,
       ObjectProvider<Clock> clockProvider,
@@ -176,10 +212,14 @@ public class FileChangeConfiguration {
             : Path.of(properties.getWorkspacesRoot());
     FileChangeProperties.GitWorktree git = properties.getGitWorktree();
     GitWorktreeOptions options =
-        new GitWorktreeOptions(git.isEnabled(), git.getCommandTimeout(), git.getBranchPrefix());
+        new GitWorktreeOptions(
+            git.isEnabled(),
+            git.getCommandTimeout(),
+            git.getBranchPrefix(),
+            git.getAllowedRepoRoots());
     return new DefaultTaskWorkspaceServiceImpl(
         store,
-        referenceProvider.getIfAvailable(),
+        referenceChecker,
         accessAuthorizer,
         workspacesRoot.toAbsolutePath().normalize(),
         options,

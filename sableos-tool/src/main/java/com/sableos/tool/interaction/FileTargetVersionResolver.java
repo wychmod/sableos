@@ -2,6 +2,7 @@ package com.sableos.tool.interaction;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sableos.core.filechange.ApprovalBinding;
+import com.sableos.core.filechange.FileChangePolicy;
 import com.sableos.core.filechange.FilePaths;
 import com.sableos.core.filechange.FileVersion;
 import com.sableos.core.filechange.UnifiedDiffGenerator;
@@ -32,7 +33,6 @@ public final class FileTargetVersionResolver implements TargetVersionResolver {
   private static final String EDIT_FILE = "edit_file";
   private static final String MULTI_EDIT = "multi_edit";
   private static final Set<String> TOOLS = Set.of(WRITE_FILE, EDIT_FILE, MULTI_EDIT);
-  private static final long MAX_HASH_BYTES = 1_048_576L;
   private static final String UNRESOLVABLE = "unresolvable";
 
   @Override
@@ -50,6 +50,18 @@ public final class FileTargetVersionResolver implements TargetVersionResolver {
     Path requested = Path.of(rawPath).toAbsolutePath().normalize();
     Path real = FilePaths.resolveRealPath(requested);
     FileVersion preVersion = readVersion(real);
+    if (preVersion.exists() && !FileChangePolicy.isTargetSizeAllowed(preVersion.sizeBytes())) {
+      // 与提交器同一个体积上限：超限目标在提交时必然被拒，审批阶段直接标不可解析，避免「批得出来却提交不了」。
+      return Optional.of(
+          new ResolvedTarget(
+              toolName,
+              rawPath,
+              FilePaths.normalize(real),
+              UNRESOLVABLE,
+              TargetResolverSupport.paramsHash(toolName, rawArgumentsJson),
+              "写入 " + real,
+              false));
+    }
     String after = afterContent(toolName, args, preVersion);
     String version;
     if (after == null) {
@@ -132,12 +144,10 @@ public final class FileTargetVersionResolver implements TargetVersionResolver {
       return new FileVersion(normalized, true, null, -1L, null, null);
     }
     try {
-      byte[] bytes = Files.readAllBytes(real);
-      if (bytes.length > MAX_HASH_BYTES) {
-        return new FileVersion(normalized, true, null, bytes.length, null, null);
-      }
+      // 与提交器同一口径（流式 SHA-256 + 文件长度）。此前这里对 >1MiB 的文件返回 null 哈希，会让审批绑定在提交时
+      // 必然因「写前版本变了」失败，等于大文件永远批不下来。
       return new FileVersion(
-          normalized, true, UnifiedDiffGenerator.sha256Hex(bytes), bytes.length, null, null);
+          normalized, true, FilePaths.sha256(real), Files.size(real), null, null);
     } catch (IOException e) {
       return new FileVersion(normalized, true, null, -1L, null, null);
     }

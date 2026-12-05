@@ -91,7 +91,7 @@ class TaskWorkspaceServiceTest {
     policy =
         new FileChangePolicy(
             true,
-            List.of(),
+            true,
             List.of(),
             List.of(),
             List.of(),
@@ -130,6 +130,12 @@ class TaskWorkspaceServiceTest {
         workspacesRoot,
         options,
         CLOCK);
+  }
+
+  /** 启用 Git worktree 且只把临时根列入源仓库白名单（空白名单 = 全部拒绝）。 */
+  private static GitWorktreeOptions gitOptions(Path allowedRoot) {
+    return new GitWorktreeOptions(
+        true, GIT_TIMEOUT, BRANCH_PREFIX, List.of(allowedRoot.toString()));
   }
 
   private static CreateTaskWorkspaceCommand command(
@@ -267,8 +273,7 @@ class TaskWorkspaceServiceTest {
   void uncommittedChangesBlockCleanupUntilForced() throws Exception {
     assumeTrue(GitWorktreeOperations.isGitAvailable(GIT_TIMEOUT), "本机不可执行 git");
     Path repo = initRepository(root.resolve("repo"));
-    DefaultTaskWorkspaceServiceImpl service =
-        service(new GitWorktreeOptions(true, GIT_TIMEOUT, BRANCH_PREFIX), noReferences());
+    DefaultTaskWorkspaceServiceImpl service = service(gitOptions(root), noReferences());
     TaskWorkspace workspace =
         service.createOrBind(
             new CreateTaskWorkspaceCommand(
@@ -333,8 +338,7 @@ class TaskWorkspaceServiceTest {
   void nonRepositorySourceIsRejected() throws IOException {
     assumeTrue(GitWorktreeOperations.isGitAvailable(GIT_TIMEOUT), "本机不可执行 git");
     Path plain = Files.createDirectories(root.resolve("plain"));
-    DefaultTaskWorkspaceServiceImpl service =
-        service(new GitWorktreeOptions(true, GIT_TIMEOUT, BRANCH_PREFIX), noReferences());
+    DefaultTaskWorkspaceServiceImpl service = service(gitOptions(root), noReferences());
 
     assertThatThrownBy(
             () ->
@@ -352,6 +356,85 @@ class TaskWorkspaceServiceTest {
         .hasMessageContaining("Git 仓库");
     assertThat(workspaceStore.findById(WS_GIT)).isEmpty();
     assertThat(Files.exists(workspacesRoot.resolve(WS_GIT))).isFalse();
+  }
+
+  @Test
+  @DisplayName("TC-025-05：源仓库不在白名单内——直接 400（git worktree 会以该仓库为 cwd 并触发其钩子）")
+  void sourceRepoOutsideAllowlistIsRejected() throws IOException {
+    assumeTrue(GitWorktreeOperations.isGitAvailable(GIT_TIMEOUT), "本机不可执行 git");
+    Path repo = initRepository(root.resolve("repo"));
+    Path allowedElsewhere = Files.createDirectories(root.resolve("trusted"));
+    DefaultTaskWorkspaceServiceImpl service =
+        service(
+            new GitWorktreeOptions(
+                true, GIT_TIMEOUT, BRANCH_PREFIX, List.of(allowedElsewhere.toString())),
+            noReferences());
+
+    assertThatThrownBy(
+            () ->
+                service.createOrBind(
+                    new CreateTaskWorkspaceCommand(
+                        WS_GIT,
+                        null,
+                        RUN_A,
+                        SESSION_A,
+                        TaskWorkspaceType.GIT_WORKTREE,
+                        repo.toString(),
+                        null),
+                    OWNER))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("allowed-repo-roots");
+    assertThat(workspaceStore.findById(WS_GIT)).isEmpty();
+    assertThat(Files.exists(workspacesRoot.resolve(WS_GIT))).isFalse();
+  }
+
+  @Test
+  @DisplayName("TC-025-05：空白名单即全部拒绝（fail-closed）")
+  void emptyAllowlistDeniesEveryRepository() throws IOException {
+    assumeTrue(GitWorktreeOperations.isGitAvailable(GIT_TIMEOUT), "本机不可执行 git");
+    Path repo = initRepository(root.resolve("repo"));
+    DefaultTaskWorkspaceServiceImpl service =
+        service(new GitWorktreeOptions(true, GIT_TIMEOUT, BRANCH_PREFIX), noReferences());
+
+    assertThatThrownBy(
+            () ->
+                service.createOrBind(
+                    new CreateTaskWorkspaceCommand(
+                        WS_GIT,
+                        null,
+                        RUN_A,
+                        SESSION_A,
+                        TaskWorkspaceType.GIT_WORKTREE,
+                        repo.toString(),
+                        null),
+                    OWNER))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(workspaceStore.findById(WS_GIT)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("TC-025-05：baseRef 选项注入被拒——以 - 开头的 token 不得当 git 选项")
+  void baseRefOptionInjectionIsRejected() throws IOException {
+    assumeTrue(GitWorktreeOperations.isGitAvailable(GIT_TIMEOUT), "本机不可执行 git");
+    Path repo = initRepository(root.resolve("repo"));
+    DefaultTaskWorkspaceServiceImpl service = service(gitOptions(root), noReferences());
+
+    for (String hostile : List.of("--upload-pack=touch /tmp/pwned", "-c", "HEAD; rm -rf /")) {
+      assertThatThrownBy(
+              () ->
+                  service.createOrBind(
+                      new CreateTaskWorkspaceCommand(
+                          WS_GIT,
+                          null,
+                          RUN_A,
+                          SESSION_A,
+                          TaskWorkspaceType.GIT_WORKTREE,
+                          repo.toString(),
+                          hostile),
+                      OWNER))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    assertThat(workspaceStore.findById(WS_GIT)).isEmpty();
   }
 
   @Test

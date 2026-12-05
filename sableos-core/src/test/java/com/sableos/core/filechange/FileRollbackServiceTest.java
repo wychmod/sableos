@@ -61,7 +61,7 @@ class FileRollbackServiceTest {
     policy =
         new FileChangePolicy(
             true,
-            List.of(),
+            true,
             List.of(),
             List.of(),
             List.of(),
@@ -280,6 +280,53 @@ class FileRollbackServiceTest {
     assertThat(store.findByRunIdOrderBySeqAsc(RUN_ID))
         .extracting(FileChangeRecord::operationType)
         .contains(FileOperationType.ROLLBACK_DELETE);
+  }
+
+  @Test
+  @DisplayName("TC-025-03：显式点名回退记录也被拒——不得用回退撤销上一次恢复")
+  void explicitRollbackOfRollbackRecordIsRejected() throws IOException {
+    Path target = sandboxRoot.resolve("i.txt");
+    Files.writeString(target, "v1");
+    write(target, "v2", committer().inspect(target));
+    DefaultFileRollbackServiceImpl service = service(null);
+    RollbackReport first = service.rollback(RUN_ID, List.of(), OWNER);
+    assertThat(first.restoredCount()).isEqualTo(1);
+    String rollbackChangeId =
+        store.findByRunIdOrderBySeqAsc(RUN_ID).stream()
+            .filter(record -> record.operationType().isRollback())
+            .findFirst()
+            .orElseThrow()
+            .changeId();
+
+    RollbackReport second = service.rollback(RUN_ID, List.of(rollbackChangeId), OWNER);
+
+    assertThat(second.restoredCount()).isZero();
+    assertThat(second.results())
+        .singleElement()
+        .satisfies(
+            item ->
+                assertThat(item.outcome())
+                    .isEqualTo(RollbackItemOutcome.INELIGIBLE_ROLLBACK_ORIGINATED));
+    assertThat(Files.readString(target)).isEqualTo("v1");
+  }
+
+  @Test
+  @DisplayName("TC-025-03：快照内容与写前版本哈希不符——拒绝恢复，零写入")
+  void tamperedSnapshotIsRejected() throws IOException {
+    Path target = sandboxRoot.resolve("j.txt");
+    Files.writeString(target, "v1");
+    FileCommitResult committed = write(target, "v2", committer().inspect(target));
+    Files.writeString(Path.of(committed.record().snapshotPath()), "被改写的快照");
+
+    RollbackReport report = service(null).rollback(RUN_ID, List.of(), OWNER);
+
+    assertThat(report.results())
+        .singleElement()
+        .satisfies(
+            item -> assertThat(item.outcome()).isEqualTo(RollbackItemOutcome.SNAPSHOT_MISMATCH));
+    assertThat(Files.readString(target)).isEqualTo("v2");
+    assertThat(store.findById(committed.record().changeId()).orElseThrow().rollbackStatus())
+        .isEqualTo(RollbackStatus.SNAPSHOT_EXPIRED);
   }
 
   @Test
