@@ -88,7 +88,7 @@ mvn -B clean verify -Dowasp.skip=true
 
 ## 6. 构建实跑记录
 
-`mvn -B clean verify -Dowasp.skip=true` 结果：**BUILD SUCCESS**，9 个模块全绿，测试总数 **1261**（core 430 / provider 43 / tool 255 / storage 140 / memory 83 / channel-cli 17 / web 212 / cli 14 / boot 67），SpotBugs / PMD / Checkstyle / Spotless 全部通过。
+`mvn -B clean verify -Dowasp.skip=true` 结果：**BUILD SUCCESS**，9 个模块全绿，测试总数 **1267**（core 432 / provider 43 / tool 255 / storage 141 / memory 83 / channel-cli 17 / web 215 / cli 14 / boot 67），SpotBugs / PMD / Checkstyle / Spotless 全部通过。
 
 ## 7. 状态
 
