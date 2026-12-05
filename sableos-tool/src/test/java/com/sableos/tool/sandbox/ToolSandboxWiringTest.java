@@ -48,37 +48,64 @@ class ToolSandboxWiringTest {
   /** 被规则扫描的包：{@code @Tool} 注解工具的归属地。 */
   private static final String BUILTIN_PACKAGE = "com.sableos.tool.builtin";
 
+  /** 024 共享任务工具四条豁免共用的理由。 */
+  private static final String TEAM_TASK_EXEMPTION =
+      "仅读写内部关系库中的共享任务表（team_tasks / team_task_dependencies / team_task_audit），"
+          + "不产生文件、进程或网络涉外动作，没有可交白名单校验的目标；"
+          + "访问边界由 018 PrincipalContext 与 TaskScopeAuthorizer 在服务端强制校验（401/403），"
+          + "工具执行审计仍由 ToolExecutor 落 tool_invocations";
+
   /**
    * 已知豁免：方法全名 → 豁免理由。豁免必须写理由，且由 {@link #exemptions_must_reference_existing_tool_methods()}
    * 防止表项腐化（方法被删或改名后过期豁免会让 CI 红）。
    */
   private static final Map<String, String> EXEMPTIONS =
-      Map.of(
-          "com.sableos.tool.builtin.InteractionTools.askUser(java.lang.String, java.util.List, java.lang.Boolean)",
-          "只走本地 UserInteraction（控制台 / 不支持两态），不产生文件、进程或网络动作，没有涉外目标可供校验",
-          "com.sableos.tool.builtin.WebSearchTools.webSearch(java.lang.String)",
-          "校验下沉在 SearchProvider 实现（DuckDuckGoSearchProvider 首个动作即 enforce）；工具侧入参只有查询词，拿不到 URL",
-          "com.sableos.tool.builtin.TodoTools.todoWrite(java.util.List)",
-          "只读写当前会话的内存任务清单，不产生文件、进程或网络动作，没有涉外目标可供校验",
-          "com.sableos.tool.builtin.WebFetchTools.webFetch(java.lang.String, java.lang.Integer)",
-          "先拒绝非 http(s) 再 enforce（file/ftp 即使沙箱放行也不能发请求）；"
-              + "每一次重定向都对绝对 URL 再 enforce。首条访问因此不是 enforce，"
-              + "顺序由 WebFetchToolsTest 钉住",
-          "com.sableos.tool.builtin.ToolResultRefTools.readToolResult(java.lang.String, java.lang.Integer, java.lang.Integer)",
-          "只经 ToolResultRefStore 读当前会话已生成的工具结果记录，不产生文件、进程或网络动作，"
-              + "没有涉外目标可供校验；安全边界由会话归属硬锁定（只认 TraceContext.sessionId()）保证",
-          "com.sableos.tool.builtin.DiscoveryTools.discoverTools(java.lang.String, java.lang.Integer)",
-          "只检索内存中的已授权工具目录并更新当前会话的发现状态，不产生文件、进程或网络动作，没有涉外目标可供校验",
-          "com.sableos.tool.builtin.DelegationTools.delegateTask(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List)",
-          "只把派工请求交给 DelegationService 编排（建子会话 / 子运行并驱动 ReAct），工具自身不产生文件、进程或网络动作，"
-              + "没有涉外目标可供校验；子运行内调用的任何涉外工具仍强制经过 021 授权与 Sandbox.enforce",
-          "com.sableos.tool.builtin.DelegationTools.queryWorkOrder(java.lang.String)",
-          "只按工单标识读取本进程 / 本库中的工单状态，不产生文件、进程或网络动作，没有涉外目标可供校验");
+      Map.ofEntries(
+          Map.entry(
+              "com.sableos.tool.builtin.InteractionTools.askUser(java.lang.String, java.util.List, java.lang.Boolean)",
+              "只走本地 UserInteraction（控制台 / 不支持两态），不产生文件、进程或网络动作，没有涉外目标可供校验"),
+          Map.entry(
+              "com.sableos.tool.builtin.WebSearchTools.webSearch(java.lang.String)",
+              "校验下沉在 SearchProvider 实现（DuckDuckGoSearchProvider 首个动作即 enforce）；工具侧入参只有查询词，拿不到 URL"),
+          Map.entry(
+              "com.sableos.tool.builtin.TodoTools.todoWrite(java.util.List)",
+              "只读写当前会话的任务清单存储（024 起为 session_todos 表），不产生文件、进程或网络动作，没有涉外目标可供校验"),
+          Map.entry(
+              "com.sableos.tool.builtin.WebFetchTools.webFetch(java.lang.String, java.lang.Integer)",
+              "先拒绝非 http(s) 再 enforce（file/ftp 即使沙箱放行也不能发请求）；"
+                  + "每一次重定向都对绝对 URL 再 enforce。首条访问因此不是 enforce，"
+                  + "顺序由 WebFetchToolsTest 钉住"),
+          Map.entry(
+              "com.sableos.tool.builtin.ToolResultRefTools.readToolResult(java.lang.String, java.lang.Integer, java.lang.Integer)",
+              "只经 ToolResultRefStore 读当前会话已生成的工具结果记录，不产生文件、进程或网络动作，"
+                  + "没有涉外目标可供校验；安全边界由会话归属硬锁定（只认 TraceContext.sessionId()）保证"),
+          Map.entry(
+              "com.sableos.tool.builtin.DiscoveryTools.discoverTools(java.lang.String, java.lang.Integer)",
+              "只检索内存中的已授权工具目录并更新当前会话的发现状态，不产生文件、进程或网络动作，没有涉外目标可供校验"),
+          Map.entry(
+              "com.sableos.tool.builtin.DelegationTools.delegateTask(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List)",
+              "只把派工请求交给 DelegationService 编排（建子会话 / 子运行并驱动 ReAct），工具自身不产生文件、进程或网络动作，"
+                  + "没有涉外目标可供校验；子运行内调用的任何涉外工具仍强制经过 021 授权与 Sandbox.enforce"),
+          Map.entry(
+              "com.sableos.tool.builtin.DelegationTools.queryWorkOrder(java.lang.String)",
+              "只按工单标识读取本进程 / 本库中的工单状态，不产生文件、进程或网络动作，没有涉外目标可供校验"),
+          Map.entry(
+              "com.sableos.tool.builtin.TeamTaskTools.teamTaskList(java.lang.String)",
+              TEAM_TASK_EXEMPTION),
+          Map.entry(
+              "com.sableos.tool.builtin.TeamTaskTools.teamTaskCreate(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.lang.String, java.lang.String)",
+              TEAM_TASK_EXEMPTION),
+          Map.entry(
+              "com.sableos.tool.builtin.TeamTaskTools.teamTaskClaim(java.lang.String, long, java.lang.Boolean, java.lang.String)",
+              TEAM_TASK_EXEMPTION),
+          Map.entry(
+              "com.sableos.tool.builtin.TeamTaskTools.teamTaskUpdate(java.lang.String, long, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.lang.String)",
+              TEAM_TASK_EXEMPTION));
 
   /**
    * 扫描到的 {@code @Tool} 方法数下限。低于它说明包名或注解换过、规则正在空转（"零目标通过"），比断言失败更危险。 新增工具不必改此数；若某次重构让计数下降，须先确认不是漏注册。
    */
-  private static final int MIN_EXPECTED_TOOL_METHODS = 15;
+  private static final int MIN_EXPECTED_TOOL_METHODS = 19;
 
   private static JavaClasses builtinClasses;
 

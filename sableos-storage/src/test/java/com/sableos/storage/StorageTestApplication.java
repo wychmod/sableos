@@ -61,4 +61,31 @@ public class StorageTestApplication {
       com.sableos.storage.prompt.SessionSummaryRepository repository) {
     return new com.sableos.storage.prompt.JpaSessionSummaryStore(repository);
   }
+
+  /** 024：会话清单与共享任务存储共用的时钟。 */
+  @Bean
+  public java.time.Clock taskClock() {
+    return java.time.Clock.systemUTC();
+  }
+
+  /** 024：会话任务清单持久化。 */
+  @Bean
+  public com.sableos.storage.task.JpaSessionTodoStore sessionTodoStore(
+      com.sableos.storage.task.SessionTodoRepository repository,
+      java.time.Clock taskClock,
+      org.springframework.transaction.PlatformTransactionManager transactionManager) {
+    return new com.sableos.storage.task.JpaSessionTodoStore(
+        repository, taskClock, transactionManager);
+  }
+
+  /** 024：共享团队任务持久化。 */
+  @Bean
+  public com.sableos.storage.task.JpaTeamTaskStore teamTaskStore(
+      com.sableos.storage.task.TeamTaskRepository taskRepository,
+      com.sableos.storage.task.TeamTaskDependencyRepository dependencyRepository,
+      com.sableos.storage.task.TeamTaskAuditRepository auditRepository,
+      org.springframework.transaction.PlatformTransactionManager transactionManager) {
+    return new com.sableos.storage.task.JpaTeamTaskStore(
+        taskRepository, dependencyRepository, auditRepository, transactionManager);
+  }
 }

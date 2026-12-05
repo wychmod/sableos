@@ -1,6 +1,6 @@
 # SableOS 018–034 串行开发待办
 
-> 当前进度 **7 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
+> 当前进度 **8 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
 
 ## 1. 开发顺序
 
@@ -32,9 +32,9 @@
 - [x] **07 · 023 受控子 Agent 委派** — 前置 017、018、021、022 · **V12**
 
   先完成同一 Agent 的单层只读同步工单、独立子会话、父会话接收子运行交互和审计对账。跨 Agent、异步及并行写入按计划分别启用，其中并行写入等 025 的隔离工作区验收通过。[实施计划](023-controlled-agent-delegation/plan.md) · [验收指南](023-controlled-agent-delegation/quickstart.md) · [验收报告](023-controlled-agent-delegation/acceptance-report.md)
-- [ ] **08 · 024 任务清单与团队协作** — 前置 018、023 · **V13**
+- [x] **08 · 024 任务清单与团队协作** — 前置 018、023 · **V13**
 
-  演示 todo 持久化、依赖阻塞、领取权限和工单对账。回归并发更新、重复请求与跨会话隔离。[实施计划](024-persistent-team-tasks/plan.md) · [验收指南](024-persistent-team-tasks/quickstart.md)
+  演示 todo 持久化、依赖阻塞、领取权限和工单对账。回归并发更新、重复请求与跨会话隔离。[实施计划](024-persistent-team-tasks/plan.md) · [验收指南](024-persistent-team-tasks/quickstart.md) · [验收报告](024-persistent-team-tasks/acceptance-report.md)
 - [ ] **09 · 025 文件编辑保护、预览与回退** — 前置 021、022、023 · **V14**
 
   演示版本校验、变更预览、安全回退和任务目录隔离。用受控竞态验证从校验到提交的保护。Git worktree 按计划的配置和环境条件验收。[实施计划](025-safe-file-changes/plan.md) · [验收指南](025-safe-file-changes/quickstart.md)
