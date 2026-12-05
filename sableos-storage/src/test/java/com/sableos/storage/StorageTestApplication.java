@@ -120,4 +120,18 @@ public class StorageTestApplication {
       com.sableos.storage.memory.MemoryCandidateRepository repository) {
     return new com.sableos.storage.memory.JpaMemoryCandidateStore(repository);
   }
+
+  /** 028：Skill 包版本登记持久化（与生产一致，由配置类显式装配而非组件扫描）。 */
+  @Bean
+  public com.sableos.storage.skill.JpaSkillPackageStore skillPackageStoreBean(
+      com.sableos.storage.skill.SkillPackageRepository repository) {
+    return new com.sableos.storage.skill.JpaSkillPackageStore(repository);
+  }
+
+  /** 028：MCP 服务配置持久化（与生产一致，由配置类显式装配而非组件扫描）。 */
+  @Bean
+  public com.sableos.storage.mcp.JpaMcpServerConfigStore mcpServerConfigStoreBean(
+      com.sableos.storage.mcp.McpServerConfigRepository repository) {
+    return new com.sableos.storage.mcp.JpaMcpServerConfigStore(repository);
+  }
 }

@@ -4,9 +4,9 @@
 
 **Created**: 2026-12-03
 
-**Status**: Draft
+**Status**: Implemented
 
-**完成状态**: 待实现，Harness 未执行。
+**完成状态**: 已实现并验收，`mvn -B clean verify -Dowasp.skip=true` 1261 项全绿（2026-12-05）。
 
 **Input**: [阶段一待办第 7 节](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#71-功能索引与兼容性核查) 第 11 项。
 

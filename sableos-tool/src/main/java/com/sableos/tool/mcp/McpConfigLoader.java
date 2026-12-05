@@ -1,5 +1,6 @@
 package com.sableos.tool.mcp;
 
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.UncheckedIOException;
@@ -65,7 +66,46 @@ public class McpConfigLoader {
         asString(entry.get("name")),
         asString(entry.get("transport")),
         asString(entry.get("command")),
-        asStringMap(entry.get("env")));
+        asStringMap(entry.get("env")),
+        asString(entry.get("url")),
+        asString(entry.get("credential_ref")),
+        asString(entry.get("auth_header")),
+        entry.containsKey("auth_scheme") ? asStringOrEmpty(entry.get("auth_scheme")) : null,
+        asBoolean(entry.get("enabled")),
+        asInt(entry.get("connect_timeout_ms"), 10_000),
+        asInt(entry.get("read_timeout_ms"), 30_000));
+  }
+
+  private static String asStringOrEmpty(Object value) {
+    return value == null ? "" : String.valueOf(value);
+  }
+
+  @SuppressFBWarnings(
+      value = "IMPROPER_UNICODE",
+      justification =
+          "确认误报：只把配置值小写/忽略大小写后与 \"false\" 这个 ASCII 字面量比较，不承担安全判定。" + "撤销条件：改用归一化结果做权限比较。")
+  private static boolean asBoolean(Object value) {
+    if (value == null) {
+      return true;
+    }
+    if (value instanceof Boolean bool) {
+      return bool;
+    }
+    return !"false".equalsIgnoreCase(String.valueOf(value).trim());
+  }
+
+  private static int asInt(Object value, int fallback) {
+    if (value instanceof Number number) {
+      return number.intValue();
+    }
+    if (value == null) {
+      return fallback;
+    }
+    try {
+      return Integer.parseInt(String.valueOf(value).trim());
+    } catch (NumberFormatException invalid) {
+      return fallback;
+    }
   }
 
   private static String asString(Object value) {

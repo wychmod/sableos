@@ -38,6 +38,12 @@ spring:
 
 server:
   port: 8080
+  servlet:
+    multipart:
+      # 028：Skill zip 整包上限 5 MiB（SkillStagingValidator 的 maxPackageBytes），
+      # 这里留 1 MiB 余量；Boot 默认 1 MB 会把合法包直接拒掉并落到 500。
+      max-file-size: 6MB
+      max-request-size: 8MB
 
 # 工作区根（默认工作目录下 .sableos/）
 # 27 节：支持系统属性 sableos.root 覆盖（java -Dsableos.root=/tmp/ws ...），

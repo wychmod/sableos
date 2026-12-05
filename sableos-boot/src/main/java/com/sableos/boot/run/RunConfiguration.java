@@ -45,7 +45,9 @@ public class RunConfiguration {
 
   @Bean
   public SensitiveDataSanitizer sensitiveDataSanitizer(
-      ProvidersProperties providers, SecurityProperties security) {
+      ProvidersProperties providers,
+      SecurityProperties security,
+      com.sableos.core.mcp.CredentialResolver credentialResolver) {
     List<String> secrets = new ArrayList<>();
     if (providers != null && providers.providers() != null) {
       for (ProvidersProperties.Provider provider : providers.providers()) {
@@ -57,6 +59,10 @@ public class RunConfiguration {
         secrets.add(token.token());
       }
       secrets.add(security.gateway().sharedSecret());
+    }
+    // 028：MCP 凭据解析出的活跃密钥也必须进脱敏集合，否则失败摘要与工具输出会带出明文。
+    if (credentialResolver != null) {
+      secrets.addAll(credentialResolver.activeSecretValues());
     }
     return new SensitiveDataSanitizer(secrets);
   }

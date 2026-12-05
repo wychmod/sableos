@@ -7,6 +7,7 @@ import com.sableos.core.agent.AgentService;
 import com.sableos.core.filechange.FileChangeStore;
 import com.sableos.core.filechange.TaskWorkspaceStore;
 import com.sableos.core.filechange.UncoveredChangeDetector;
+import com.sableos.core.mcp.McpServerConfigStore;
 import com.sableos.core.notify.NotifyChannelStore;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.run.RunCoordinator;
@@ -16,6 +17,7 @@ import com.sableos.core.sandbox.SandboxWhitelistStore;
 import com.sableos.core.scheduler.ScheduledTaskStore;
 import com.sableos.core.security.Principal;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.skill.SkillPackageStore;
 import com.sableos.core.task.SessionTodoStore;
 import com.sableos.core.task.TeamTaskStore;
 import com.sableos.core.terminal.SequentialTerminalInputArbiter;
@@ -25,6 +27,8 @@ import com.sableos.core.terminal.WorkspacePathCompleter;
 import com.sableos.core.tool.ToolAuthorizationService;
 import com.sableos.core.tool.ToolInvocationAuditor;
 import com.sableos.storage.ToolInvocationRepository;
+import com.sableos.storage.mcp.JpaMcpServerConfigStore;
+import com.sableos.storage.mcp.McpServerConfigRepository;
 import com.sableos.storage.notify.JpaNotifyChannelStore;
 import com.sableos.storage.notify.NotifyChannelRepository;
 import com.sableos.storage.sandbox.JpaSandboxWhitelistStore;
@@ -33,6 +37,8 @@ import com.sableos.storage.sandbox.SandboxWhitelistSeedRepository;
 import com.sableos.storage.scheduler.JpaScheduledTaskStore;
 import com.sableos.storage.scheduler.ScheduledTaskRepository;
 import com.sableos.storage.scheduler.TaskExecutionRepository;
+import com.sableos.storage.skill.JpaSkillPackageStore;
+import com.sableos.storage.skill.SkillPackageRepository;
 import com.sableos.storage.task.JpaSessionTodoStore;
 import com.sableos.storage.task.JpaTeamTaskStore;
 import com.sableos.storage.task.SessionTodoRepository;
@@ -218,5 +224,17 @@ public class SableOsRuntime {
   @Bean
   public NotifyChannelStore notifyChannelStore(NotifyChannelRepository repository) {
     return new JpaNotifyChannelStore(repository);
+  }
+
+  /** Skill 包登记表（028）：契约在 core、JPA 实现在 storage，装配根显式接线。 */
+  @Bean
+  public SkillPackageStore skillPackageStore(SkillPackageRepository repository) {
+    return new JpaSkillPackageStore(repository);
+  }
+
+  /** MCP 服务配置表（028）：远端/stdio 服务定义，运行期事实源。 */
+  @Bean
+  public McpServerConfigStore mcpServerConfigStore(McpServerConfigRepository repository) {
+    return new JpaMcpServerConfigStore(repository);
   }
 }

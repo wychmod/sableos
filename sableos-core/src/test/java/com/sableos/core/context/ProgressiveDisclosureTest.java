@@ -109,6 +109,40 @@ class ProgressiveDisclosureTest {
   }
 
   @Test
+  @DisplayName("028：已绑定 Agent 可按需读到 Skill 正文，未绑定 / 断链一律拒绝")
+  void readBoundSkillBody_boundOnly() throws IOException {
+    Path skillDir = Files.createDirectories(skillsRoot.resolve("report-format"));
+    Files.writeString(
+        skillDir.resolve("SKILL.md"),
+        "---\nname: report-format\ndescription: 对账差异报告的分级规则\n---\n\n# 完整分级细则\nP0 立即处理。",
+        StandardCharsets.UTF_8);
+    Path link = agentDir.resolve("skills").resolve("report-format");
+    Files.createDirectories(link.getParent());
+    Files.createSymbolicLink(link, skillDir);
+
+    com.sableos.core.skill.BoundSkillContent content =
+        loader().readBoundSkillBody("daily-reconcile", "report-format");
+    assertThat(content.bodyMarkdown()).contains("P0 立即处理。");
+    assertThat(content.description()).isEqualTo("对账差异报告的分级规则");
+
+    // 未绑定该 Skill 的 Agent：拒绝。
+    assertThatThrownBy(() -> loader().readBoundSkillBody("other-agent", "report-format"))
+        .isInstanceOf(com.sableos.core.skill.SkillNotBoundException.class);
+
+    // 断链：拒绝。
+    Files.delete(link);
+    assertThatThrownBy(() -> loader().readBoundSkillBody("daily-reconcile", "report-format"))
+        .isInstanceOf(com.sableos.core.skill.SkillNotBoundException.class);
+  }
+
+  @Test
+  @DisplayName("028：Skill 名非法（路径穿越）直接拒绝")
+  void readBoundSkillBody_rejectsIllegalName() {
+    assertThatThrownBy(() -> loader().readBoundSkillBody("daily-reconcile", "../escape"))
+        .isInstanceOf(com.sableos.core.skill.SkillNotBoundException.class);
+  }
+
+  @Test
   @DisplayName("skills/ 下放普通 .md 会被判越界——示例必须用软连接形态")
   void systemPrompt_plainMarkdownUnderSkills_isRejected() throws IOException {
     Files.createDirectories(agentDir.resolve("skills"));
