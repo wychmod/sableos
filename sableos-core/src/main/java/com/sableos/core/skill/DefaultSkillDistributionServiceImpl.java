@@ -68,6 +68,11 @@ public class DefaultSkillDistributionServiceImpl implements SkillDistributionSer
   }
 
   @Override
+  public Principal requireAdmin(Principal actor) {
+    return authorizer.requireAdmin(actor);
+  }
+
+  @Override
   public SkillImportResult importZip(
       Principal actor,
       String expectedName,
@@ -130,12 +135,18 @@ public class DefaultSkillDistributionServiceImpl implements SkillDistributionSer
   @Override
   public void deleteSkill(Principal actor, String name) {
     authorizer.requireAdmin(actor);
+    if (name == null || !SkillStagingValidator.NAME_PATTERN.matcher(name).matches()) {
+      throw new IllegalArgumentException("Skill 名格式非法");
+    }
     ReentrantLock lock = lockFor(name);
     lock.lock();
     try {
+      Optional<SkillPackage> active = store.findActiveByName(name);
+      if (active.isEmpty()) {
+        throw new SkillNotFoundException(name);
+      }
       SkillBindingImpact impact =
-          bindingScanner.scan(
-              name, store.findActiveByName(name).map(SkillPackage::version).orElse(null));
+          bindingScanner.scan(name, active.map(SkillPackage::version).orElse(null));
       if (!impact.boundAgents().isEmpty()) {
         throw new SkillInUseException(name, impact.boundAgents());
       }
@@ -175,31 +186,41 @@ public class DefaultSkillDistributionServiceImpl implements SkillDistributionSer
         moveDirectory(staging, target);
       } catch (RuntimeException moveFailure) {
         restoreBackup(target, backup);
-        throw moveFailure;
-      } finally {
         deleteRecursively(staging);
+        throw moveFailure;
       }
+      deleteRecursively(staging);
 
       Instant now = clock.instant();
-      previousActive.ifPresent(pkg -> store.markSuperseded(name, pkg.version(), now));
-      SkillPackage registered =
-          store.save(
-              new SkillPackage(
-                  0L,
-                  name,
-                  version,
-                  sourceType,
-                  sourceRef == null ? "" : sourceRef,
-                  validated.report().sha256(),
-                  validated.description(),
-                  validated.report().totalBytes(),
-                  validated.report().fileCount(),
-                  SkillPackageStatus.ACTIVE,
-                  summarize(validated.report()),
-                  actor == null ? "" : actor.id(),
-                  now,
-                  now,
-                  now));
+      SkillPackage registered;
+      try {
+        // 单事务「旧版 SUPERSEDED + 新版 ACTIVE」：失败时库与磁盘都不留中间态。
+        registered =
+            store.replaceActive(
+                name,
+                previousVersion,
+                new SkillPackage(
+                    0L,
+                    name,
+                    version,
+                    sourceType,
+                    sourceRef == null ? "" : sourceRef,
+                    validated.report().sha256(),
+                    validated.description(),
+                    validated.report().totalBytes(),
+                    validated.report().fileCount(),
+                    SkillPackageStatus.ACTIVE,
+                    summarize(validated.report()),
+                    actor == null ? "" : actor.id(),
+                    now,
+                    now,
+                    now),
+                now);
+      } catch (RuntimeException saveFailure) {
+        // 库没写成：把磁盘退回旧版，保证「失败即原状」。
+        restoreBackup(target, backup);
+        throw saveFailure;
+      }
       deleteRecursively(backup);
       SkillBindingImpact impact = bindingScanner.scan(name, version);
       LOG.info(

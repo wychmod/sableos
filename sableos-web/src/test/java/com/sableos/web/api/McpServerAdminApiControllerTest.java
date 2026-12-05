@@ -24,7 +24,6 @@ import com.sableos.core.security.AccessAuthorizer;
 import com.sableos.core.security.ForbiddenException;
 import com.sableos.core.security.Principal;
 import com.sableos.core.security.PrincipalType;
-import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.SandboxAction;
 import com.sableos.tool.sandbox.SandboxViolationException;
@@ -67,11 +66,7 @@ class McpServerAdminApiControllerTest {
       McpServerRegistry target, Sandbox targetSandbox, AccessAuthorizer targetAuthorizer) {
     return MockMvcBuilders.standaloneSetup(
             new McpServerAdminApiController(
-                target,
-                credentialResolver,
-                targetSandbox,
-                new SensitiveDataSanitizer(List.of()),
-                targetAuthorizer))
+                target, credentialResolver, targetSandbox, targetAuthorizer))
         .setControllerAdvice(new GlobalExceptionHandler())
         .build();
   }
@@ -221,6 +216,52 @@ class McpServerAdminApiControllerTest {
   }
 
   @Test
+  @DisplayName("重复创建返回 409（不是 400）")
+  void duplicateCreateConflict() throws Exception {
+    when(registry.findDefinition("remote-ok"))
+        .thenReturn(Optional.of(definition("remote-ok", "https://mcp.example.com/mcp")));
+
+    mvc.perform(
+            post("/api/v1/mcp/servers")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"name\":\"remote-ok\",\"transport\":\"streamable_http\","
+                        + "\"url\":\"https://mcp.example.com/mcp\",\"connectNow\":false}"))
+        .andExpect(status().isConflict());
+  }
+
+  @Test
+  @DisplayName("超时越界返回 400，不被静默 clamp")
+  void timeoutOutOfRangeBadRequest() throws Exception {
+    when(registry.findDefinition("remote-ok")).thenReturn(Optional.empty());
+
+    mvc.perform(
+            post("/api/v1/mcp/servers")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"name\":\"remote-ok\",\"transport\":\"streamable_http\","
+                        + "\"url\":\"https://mcp.example.com/mcp\",\"readTimeoutMs\":1,"
+                        + "\"connectNow\":false}"))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  @DisplayName("列表用 endpointSummary 而非原始 url（query 不外泄）")
+  void listHidesUrlQuery() throws Exception {
+    when(registry.listDefinitions())
+        .thenReturn(
+            List.of(definition("remote-ok", "https://mcp.example.com/mcp?api_key=SECRET_SIG")));
+
+    mvc.perform(get("/api/v1/mcp/servers"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data[0].endpointSummary").value("https://mcp.example.com/mcp"))
+        .andExpect(
+            org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                .string(
+                    org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("SECRET_SIG"))));
+  }
+
+  @Test
   @DisplayName("未认证 401，非管理员 403")
   void authGates() throws Exception {
     when(authorizer.requireAdmin(any()))
@@ -275,6 +316,25 @@ class McpServerAdminApiControllerTest {
         Map.of(),
         "https://mcp.internal.example/mcp",
         credentialRef,
+        "Authorization",
+        "Bearer",
+        5000,
+        15000,
+        McpServerSource.DATABASE,
+        "admin-1",
+        NOW,
+        NOW);
+  }
+
+  private static McpServerDefinition definition(String name, String url) {
+    return new McpServerDefinition(
+        name,
+        McpTransportType.STREAMABLE_HTTP,
+        true,
+        null,
+        Map.of(),
+        url,
+        "env:MCP_TOKEN",
         "Authorization",
         "Bearer",
         5000,

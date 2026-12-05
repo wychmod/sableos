@@ -66,6 +66,7 @@ public class McpClientService implements McpServerRegistry {
   private final McpServerConfigStore configStore;
   private final CredentialResolver credentialResolver;
   private final McpFailureSummarizer failureSummarizer;
+  private final com.sableos.core.security.SensitiveDataSanitizer sanitizer;
   private final HttpClientStreamableHttpTransportFactory httpTransportFactory;
   private final Clock clock;
   private final Consumer<String> urlSandboxCheck;
@@ -124,6 +125,42 @@ public class McpClientService implements McpServerRegistry {
       HttpClientStreamableHttpTransportFactory httpTransportFactory,
       Clock clock,
       Consumer<String> urlSandboxCheck) {
+    this(
+        configLoader,
+        clientFactory,
+        registry,
+        configStore,
+        credentialResolver,
+        failureSummarizer,
+        null,
+        httpTransportFactory,
+        clock,
+        urlSandboxCheck);
+  }
+
+  /**
+   * 028 完整装配 + 工具输出脱敏器。
+   *
+   * <p>{@code sanitizer} 必须与 {@code failureSummarizer} 用同一个实例：它同时服务于连接失败摘要与 {@link McpToolAdapter}
+   * 的工具输出——否则远端 401/500 响应体里回显的 {@code Authorization} 头会原样进入 {@code ToolResult} 与模型上下文。
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：全部参数均为注入的协作者引用（ToolRegistry / McpServerConfigStore 等），"
+              + "本类不返回它们也不暴露其内部集合；共享同一实例是装配层的设计目标。"
+              + "撤销条件：新增暴露这些字段的 getter 或 public 字段。")
+  public McpClientService(
+      McpConfigLoader configLoader,
+      Function<McpServerConfig, McpSyncClient> clientFactory,
+      ToolRegistry registry,
+      McpServerConfigStore configStore,
+      CredentialResolver credentialResolver,
+      McpFailureSummarizer failureSummarizer,
+      com.sableos.core.security.SensitiveDataSanitizer sanitizer,
+      HttpClientStreamableHttpTransportFactory httpTransportFactory,
+      Clock clock,
+      Consumer<String> urlSandboxCheck) {
     this.configLoader = configLoader;
     this.clientFactory = clientFactory;
     this.registry = registry;
@@ -131,6 +168,7 @@ public class McpClientService implements McpServerRegistry {
     this.credentialResolver = credentialResolver;
     this.failureSummarizer =
         failureSummarizer == null ? new McpFailureSummarizer(null) : failureSummarizer;
+    this.sanitizer = sanitizer;
     this.httpTransportFactory =
         httpTransportFactory == null
             ? new HttpClientStreamableHttpTransportFactory()
@@ -147,19 +185,49 @@ public class McpClientService implements McpServerRegistry {
       LOG.warn("未装配 ToolRegistry，跳过全部 MCP 连接");
       return;
     }
-    for (McpServerConfig config : configLoader.load()) {
+    for (McpServerConfig config : loadYamlConfigs()) {
       McpServerDefinition definition = toDefinition(config, McpServerSource.YAML_FILE);
       ManagedServer managed = new ManagedServer(definition, null);
       servers.put(config.name(), managed);
-      connect(targetRegistry, managed, true);
+      // 028：YAML 的 enabled 必须生效（旧实现硬编码 true，disabled 服务仍会启动子进程）。
+      connect(targetRegistry, managed, definition.enabled());
     }
     // 再合并数据库配置（同名覆盖 YAML）。
-    if (configStore != null) {
-      for (McpServerDefinition definition : configStore.listAll()) {
-        ManagedServer managed = new ManagedServer(definition, null);
-        servers.put(definition.name(), managed);
-        connect(targetRegistry, managed, definition.enabled());
+    for (McpServerDefinition definition : loadDatabaseDefinitions()) {
+      ManagedServer previous = servers.get(definition.name());
+      if (previous != null) {
+        // 同名的 YAML 定义被覆盖：先关掉它的连接，否则句柄永久泄漏。
+        disconnectLocked(previous);
+        LOG.info("MCP 服务 {} 由数据库配置覆盖 YAML 定义", safe(definition.name()));
       }
+      ManagedServer managed = new ManagedServer(definition, null);
+      servers.put(definition.name(), managed);
+      connect(targetRegistry, managed, definition.enabled());
+    }
+  }
+
+  /** {@code connectAll} 永不抛出：YAML 结构错或 DB 不可用只记 WARN，其余服务照常。 */
+  private List<McpServerConfig> loadYamlConfigs() {
+    try {
+      List<McpServerConfig> configs = configLoader.load();
+      return configs == null ? List.of() : configs;
+    } catch (RuntimeException loadFailure) {
+      LOG.warn("MCP YAML 配置读取失败，跳过文件来源：{}", safe(loadFailure.getMessage()));
+      return List.of();
+    }
+  }
+
+  /** 同上：数据库来源读取失败不外抛。 */
+  private List<McpServerDefinition> loadDatabaseDefinitions() {
+    if (configStore == null) {
+      return List.of();
+    }
+    try {
+      List<McpServerDefinition> definitions = configStore.listAll();
+      return definitions == null ? List.of() : definitions;
+    } catch (RuntimeException loadFailure) {
+      LOG.warn("MCP 数据库配置读取失败，跳过数据库来源：{}", safe(loadFailure.getMessage()));
+      return List.of();
     }
   }
 
@@ -197,18 +265,40 @@ public class McpClientService implements McpServerRegistry {
     return managed == null ? Optional.empty() : Optional.of(managed.definition);
   }
 
+  /**
+   * 新增或更新数据库托管的配置。
+   *
+   * <p><b>先落库再连接</b>：库写失败直接抛，不建立「内存有、库里没有」的假配置（重启即丢）。{@code connectNow=false} 或 {@code
+   * enabled=false} 时状态停在 {@code UNCHECKED}，不发起任何网络 IO。
+   */
   @Override
   public McpStatusSnapshot upsertServer(McpServerDefinition definition, boolean connectNow) {
-    ManagedServer managed = servers.get(definition.name());
-    if (managed == null) {
-      managed = new ManagedServer(definition, null);
-      servers.put(definition.name(), managed);
-    } else {
-      disconnect(managed);
-      managed.definition = definition;
-      managed.configVersion.incrementAndGet();
+    if (configStore == null) {
+      throw new IllegalStateException("MCP 配置存储未装配，无法保存服务定义");
     }
-    if (connectNow && definition.enabled()) {
+    McpServerDefinition persisted = configStore.save(definition);
+    ManagedServer managed;
+    ReentrantLock lock = lockFor(persisted.name());
+    lock.lock();
+    try {
+      ManagedServer existing = servers.get(persisted.name());
+      if (existing == null) {
+        managed = new ManagedServer(persisted, null);
+        servers.put(persisted.name(), managed);
+      } else {
+        // 换配置先断开旧连接，避免旧 client 泄漏。
+        disconnectLocked(existing);
+        existing.definition = persisted;
+        existing.configVersion.incrementAndGet();
+        existing.credentialStatus = CredentialStatus.NOT_REQUIRED;
+        existing.status = McpServerStatus.UNCHECKED;
+        existing.failure = null;
+        managed = existing;
+      }
+    } finally {
+      lock.unlock();
+    }
+    if (connectNow && persisted.enabled()) {
       connect(registry, managed, true);
     }
     return managed.snapshot();
@@ -217,6 +307,7 @@ public class McpClientService implements McpServerRegistry {
   @Override
   public McpStatusSnapshot refreshServer(String serverName) {
     ManagedServer managed = requireServer(serverName);
+    managed.configVersion.incrementAndGet();
     connect(registry, managed, managed.definition.enabled());
     return managed.snapshot();
   }
@@ -233,24 +324,57 @@ public class McpClientService implements McpServerRegistry {
   @Override
   public McpStatusSnapshot disconnectServer(String serverName) {
     ManagedServer managed = requireServer(serverName);
-    disconnect(managed);
+    ReentrantLock lock = lockFor(serverName);
+    lock.lock();
+    try {
+      disconnectLocked(managed);
+    } finally {
+      lock.unlock();
+    }
     return managed.snapshot();
   }
 
+  /**
+   * 断连、注销归属工具并删除数据库配置。
+   *
+   * <p>若 YAML 中仍有同名定义，删除覆盖层后回退到 YAML 定义并按需重连（research D-06：删除覆盖层可恢复 YAML）。
+   */
   @Override
   public void removeServer(String serverName) {
-    ManagedServer managed = servers.get(serverName);
-    if (managed == null) {
+    ReentrantLock lock = lockFor(serverName);
+    lock.lock();
+    try {
+      ManagedServer managed = servers.get(serverName);
+      if (managed == null) {
+        return;
+      }
+      disconnectLocked(managed);
+      if (registry != null) {
+        registry.unregisterServerTools(serverName);
+      }
+      if (configStore != null) {
+        configStore.deleteByName(serverName);
+      }
+      servers.remove(serverName);
+    } finally {
+      lock.unlock();
+    }
+    restoreYamlFallback(serverName);
+  }
+
+  /** 删除 DATABASE 覆盖层后，同名 YAML 定义重新生效（无则什么都不做）。 */
+  private void restoreYamlFallback(String serverName) {
+    for (McpServerConfig config : loadYamlConfigs()) {
+      if (!serverName.equals(config.name())) {
+        continue;
+      }
+      McpServerDefinition definition = toDefinition(config, McpServerSource.YAML_FILE);
+      ManagedServer managed = new ManagedServer(definition, null);
+      servers.put(serverName, managed);
+      connect(registry, managed, definition.enabled());
+      LOG.info("MCP 服务 {} 已回退到 YAML 定义", safe(serverName));
       return;
     }
-    disconnect(managed);
-    if (registry != null) {
-      registry.unregisterServerTools(serverName);
-    }
-    if (configStore != null) {
-      configStore.deleteByName(serverName);
-    }
-    servers.remove(serverName);
   }
 
   @Override
@@ -269,7 +393,7 @@ public class McpClientService implements McpServerRegistry {
     try {
       managed.touchChecked(clock.instant());
       if (!enabled) {
-        disconnect(managed);
+        disconnectLocked(managed);
         managed.status = McpServerStatus.UNCHECKED;
         managed.failure = null;
         return;
@@ -295,7 +419,8 @@ public class McpClientService implements McpServerRegistry {
       if (targetRegistry != null) {
         List<com.sableos.core.tool.SableTool> adapters = new ArrayList<>(tools.size());
         for (McpSchema.Tool tool : tools) {
-          adapters.add(new McpToolAdapter(client, tool));
+          // 三参构造：工具输出与异常同样脱敏（远端错误体可能回显 Authorization 头）。
+          adapters.add(new McpToolAdapter(client, tool, sanitizer));
         }
         List<String> registered =
             targetRegistry.registerMcpTools(managed.definition.name(), adapters);
@@ -316,7 +441,7 @@ public class McpClientService implements McpServerRegistry {
     CredentialStatus credentialStatus = credentialStatusOf(managed.definition);
     if (credentialStatus == CredentialStatus.MISSING) {
       // 凭据引用配置了但解析不到：不发外部请求，直接判 UNCONFIGURED。
-      disconnect(managed);
+      disconnectLocked(managed);
       managed.status = McpServerStatus.UNCONFIGURED;
       managed.failure = failureSummarizer.summarize(new IllegalStateException("凭据引用未配置"));
       managed.credentialStatus = CredentialStatus.MISSING;
@@ -343,9 +468,18 @@ public class McpClientService implements McpServerRegistry {
       managed.client = client;
       int toolCount = 0;
       if (targetRegistry != null) {
+        // env: 凭据只在连接时才能解析出明文；把本服务的 secret 追加进脱敏集合，
+        // 保证远端 401/500 回显的 token 也会被替换成 [REDACTED]。
+        com.sableos.core.security.SensitiveDataSanitizer effectiveSanitizer = sanitizer;
+        if (sanitizer != null && credentialResolver != null) {
+          Optional<String> secret = resolveSecret(managed.definition);
+          if (secret.isPresent()) {
+            effectiveSanitizer = sanitizer.withAdditionalSecrets(List.of(secret.get()));
+          }
+        }
         List<com.sableos.core.tool.SableTool> adapters = new ArrayList<>(tools.size());
         for (McpSchema.Tool tool : tools) {
-          adapters.add(new McpToolAdapter(client, tool));
+          adapters.add(new McpToolAdapter(client, tool, effectiveSanitizer));
         }
         toolCount = targetRegistry.registerMcpTools(managed.definition.name(), adapters).size();
       }
@@ -363,6 +497,11 @@ public class McpClientService implements McpServerRegistry {
   private void markFailed(ManagedServer managed, ToolRegistry targetRegistry, Throwable error) {
     managed.status = McpServerStatus.UNREACHABLE;
     managed.failure = failureSummarizer.summarize(error);
+    // 401 / 403 说明凭据确实配了但被拒，快照应报 CONFIGURED 而不是沿用 NOT_REQUIRED。
+    if (managed.definition.credentialRef() != null
+        && !managed.definition.credentialRef().isBlank()) {
+      managed.credentialStatus = credentialStatusOf(managed.definition);
+    }
     managed.loadedToolCount = 0;
     managed.loadedToolNames = List.of();
     closeQuietly(managed.client);
@@ -373,7 +512,8 @@ public class McpClientService implements McpServerRegistry {
     LOG.warn("MCP server {} 连接失败：{}", safe(managed.definition.name()), safe(managed.failure));
   }
 
-  private void disconnect(ManagedServer managed) {
+  /** 调用方必须已持有 {@link #lockFor(String)} 的锁。 */
+  private void disconnectLocked(ManagedServer managed) {
     closeQuietly(managed.client);
     managed.client = null;
     if (registry != null) {
@@ -417,6 +557,15 @@ public class McpClientService implements McpServerRegistry {
       return CredentialStatus.NOT_REQUIRED;
     }
     return credentialResolver.inspectStatus(definition.credentialRef());
+  }
+
+  private Optional<String> resolveSecret(McpServerDefinition definition) {
+    if (credentialResolver == null
+        || definition.credentialRef() == null
+        || definition.credentialRef().isBlank()) {
+      return Optional.empty();
+    }
+    return credentialResolver.resolve(definition.credentialRef());
   }
 
   private static List<String> toolNamesOf(ToolRegistry registry, String serverName) {
@@ -476,8 +625,8 @@ public class McpClientService implements McpServerRegistry {
         definition.readTimeoutMs());
   }
 
-  /** 端点安全摘要：只保留 scheme://host[:port]/path，剥离 query 与 userinfo。 */
-  static String endpointSummary(McpServerDefinition definition) {
+  /** 端点安全摘要：只保留 scheme://host[:port]/path，剥离 query 与 userinfo。管理视图与状态快照共用同一实现。 */
+  public static String endpointSummary(McpServerDefinition definition) {
     if (definition.transport() == McpTransportType.STDIO) {
       String command = definition.command();
       if (command == null || command.isBlank()) {

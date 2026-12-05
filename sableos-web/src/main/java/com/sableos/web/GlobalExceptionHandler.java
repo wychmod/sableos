@@ -378,6 +378,14 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
+  /** 404 — Skill 未登记（028）。message 固定话术，不回显调用方输入。 */
+  @ExceptionHandler(com.sableos.core.skill.SkillNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleSkillNotFound(
+      com.sableos.core.skill.SkillNotFoundException ex) {
+    LOG.warn("Skill not found");
+    return error(HttpStatus.NOT_FOUND, "Skill 不存在");
+  }
+
   /** 409 — 删除仍被引用的 Skill（028）：data 含受影响 Agent 列表。 */
   @ExceptionHandler(com.sableos.core.skill.SkillInUseException.class)
   public ResponseEntity<ApiResponse<java.util.Map<String, Object>>> handleSkillInUse(
@@ -397,6 +405,14 @@ public class GlobalExceptionHandler {
       com.sableos.tool.sandbox.SandboxViolationException ex) {
     LOG.warn("Sandbox violation: {}", sanitize(ex.getMessage()));
     return error(HttpStatus.FORBIDDEN, "目标不在允许连接范围（域名白名单）");
+  }
+
+  /** 413 — 上传体超过 {@code spring.servlet.multipart.*} 上限（028 Skill zip 导入）。 */
+  @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+  public ResponseEntity<ApiResponse<Void>> handleUploadTooLarge(
+      org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+    LOG.warn("Upload too large");
+    return error(HttpStatus.PAYLOAD_TOO_LARGE, "上传内容超过体积上限");
   }
 
   /** 409 — 定位冲突：同一名称匹配多个实体等。 */

@@ -195,6 +195,53 @@ class DefaultSkillDistributionServiceImplTest {
     }
   }
 
+  @Test
+  @DisplayName("删除未登记 / 非法名：拒绝且不触碰磁盘")
+  void deleteRejectsUnknownOrIllegalName() throws IOException {
+    Path sibling = workspace.resolve("outside-skill");
+    Files.createDirectories(sibling);
+
+    assertThatThrownBy(() -> service.deleteSkill(ADMIN, "not-registered"))
+        .isInstanceOf(SkillNotFoundException.class);
+    assertThatThrownBy(() -> service.deleteSkill(ADMIN, ".."))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    assertThat(Files.isDirectory(sibling)).isTrue();
+  }
+
+  @Test
+  @DisplayName("库写入失败时磁盘退回旧版（失败即原状）")
+  void storeFailureRestoresPreviousDirectory() throws IOException {
+    service.importFiles(ADMIN, "report-format", "1.0.0", "src", files());
+    String originalSkillMd =
+        Files.readString(
+            skillsRoot.resolve("report-format").resolve("SKILL.md"), StandardCharsets.UTF_8);
+
+    DefaultSkillDistributionServiceImpl failing =
+        new DefaultSkillDistributionServiceImpl(
+            new FailingReplaceStore(store),
+            new SkillStagingValidator(),
+            new SkillBindingScanner(agentsDir, skillsRoot),
+            new DefaultAccessAuthorizer(false),
+            skillsRoot,
+            workspace.resolve(".staging").resolve("skills"),
+            CLOCK);
+
+    Map<String, byte[]> v2 = new LinkedHashMap<>();
+    v2.put(
+        "SKILL.md",
+        "---\nname: report-format\ndescription: v2\n---\nv2\n".getBytes(StandardCharsets.UTF_8));
+
+    assertThatThrownBy(() -> failing.importFiles(ADMIN, "report-format", "2.0.0", "src", v2))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertThat(
+            Files.readString(
+                skillsRoot.resolve("report-format").resolve("SKILL.md"), StandardCharsets.UTF_8))
+        .isEqualTo(originalSkillMd);
+    assertThat(store.findActiveByName("report-format").orElseThrow().version()).isEqualTo("1.0.0");
+  }
+
   private static Map<String, byte[]> files() {
     Map<String, byte[]> files = new LinkedHashMap<>();
     files.put("SKILL.md", SKILL_MD.getBytes(StandardCharsets.UTF_8));
@@ -211,6 +258,62 @@ class DefaultSkillDistributionServiceImplTest {
       Files.createSymbolicLink(link, relative);
     } catch (UnsupportedOperationException | IOException e) {
       org.junit.jupiter.api.Assumptions.assumeTrue(false, "当前文件系统不支持创建符号链接");
+    }
+  }
+
+  /** 委派给真实内存存储，但 replaceActive 恒失败：验证「库写失败 → 磁盘回滚」。 */
+  private static final class FailingReplaceStore implements SkillPackageStore {
+
+    private final SkillPackageStore delegate;
+
+    private FailingReplaceStore(SkillPackageStore delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public SkillPackage save(SkillPackage skillPackage) {
+      return delegate.save(skillPackage);
+    }
+
+    @Override
+    public Optional<SkillPackage> findActiveByName(String name) {
+      return delegate.findActiveByName(name);
+    }
+
+    @Override
+    public Optional<SkillPackage> findByNameAndVersion(String name, String version) {
+      return delegate.findByNameAndVersion(name, version);
+    }
+
+    @Override
+    public List<SkillPackage> listActive() {
+      return delegate.listActive();
+    }
+
+    @Override
+    public List<SkillPackage> listHistoryByName(String name) {
+      return delegate.listHistoryByName(name);
+    }
+
+    @Override
+    public boolean existsByNameAndVersion(String name, String version) {
+      return delegate.existsByNameAndVersion(name, version);
+    }
+
+    @Override
+    public void markSuperseded(String name, String previousVersion, Instant now) {
+      delegate.markSuperseded(name, previousVersion, now);
+    }
+
+    @Override
+    public void markRemoved(String name, Instant now) {
+      delegate.markRemoved(name, now);
+    }
+
+    @Override
+    public SkillPackage replaceActive(
+        String name, String previousVersion, SkillPackage newPackage, Instant now) {
+      throw new IllegalStateException("模拟库写入失败");
     }
   }
 
@@ -277,6 +380,17 @@ class DefaultSkillDistributionServiceImplTest {
 
     @Override
     public void markSuperseded(String name, String previousVersion, Instant now) {
+      supersede(name, previousVersion, now);
+    }
+
+    @Override
+    public SkillPackage replaceActive(
+        String name, String previousVersion, SkillPackage newPackage, Instant now) {
+      supersede(name, previousVersion, now);
+      return save(newPackage);
+    }
+
+    private void supersede(String name, String previousVersion, Instant now) {
       for (int i = 0; i < rows.size(); i++) {
         SkillPackage p = rows.get(i);
         if (p.name().equals(name)

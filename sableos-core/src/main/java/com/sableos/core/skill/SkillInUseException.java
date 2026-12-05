@@ -11,15 +11,14 @@ public final class SkillInUseException extends RuntimeException {
   /**
    * 受影响 Agent 列表。
    *
-   * <p>{@code transient}：本异常只在进程内传播、不做序列化往返（Web 层直接读 getter 构造响应）。 SpotBugs {@code
-   * SE_TRANSIENT_FIELD_NOT_RESTORED} 针对「依赖反序列化恢复」的场景，此处不适用。
+   * <p>不加 {@code transient}：transient 会让任何序列化往返后该字段变 null，而 Web 层需要它构造 409 响应体。
    */
   @SuppressFBWarnings(
-      value = "SE_TRANSIENT_FIELD_NOT_RESTORED",
+      value = "SE_BAD_FIELD",
       justification =
-          "确认误报：该异常只在同一进程内传播并直接读取 getter，不做 Java 序列化往返；"
-              + "标 transient 只是为了不让 SpotBugs 把 List 视为序列化状态。撤销条件：一旦改为跨进程序列化传输。")
-  private final transient List<String> boundAgents;
+          "确认误报：字段类型 List 本身可序列化，且该异常只在进程内传播（Web 层直接读 getter），"
+              + "不做 Java 序列化往返。撤销条件：一旦改为跨进程序列化传输。")
+  private final List<String> boundAgents;
 
   public SkillInUseException(String skillName, List<String> boundAgents) {
     super("Skill 仍被以下 Agent 绑定，拒绝移除: " + boundAgents + "（skill=" + skillName + "）");

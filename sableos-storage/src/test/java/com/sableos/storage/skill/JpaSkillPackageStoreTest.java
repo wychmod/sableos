@@ -137,6 +137,26 @@ class JpaSkillPackageStoreTest {
   }
 
   @Test
+  @DisplayName("replaceActive 单事务切换：旧版 SUPERSEDED、新版 ACTIVE，且不撞唯一索引")
+  void replaceActive_switchesInOneTransaction() {
+    store.save(pkg("demo", "1.0.0", SkillPackageStatus.ACTIVE, NOW));
+
+    SkillPackage activated =
+        store.replaceActive(
+            "demo",
+            "1.0.0",
+            pkg("demo", "2.0.0", SkillPackageStatus.ACTIVE, NOW.plusSeconds(1)),
+            NOW.plusSeconds(1));
+
+    assertThat(activated.version()).isEqualTo("2.0.0");
+    assertThat(store.findActiveByName("demo").orElseThrow().version()).isEqualTo("2.0.0");
+    assertThat(store.findByNameAndVersion("demo", "1.0.0").orElseThrow().status())
+        .isEqualTo(SkillPackageStatus.SUPERSEDED);
+    assertThat(store.listActive()).extracting(SkillPackage::version).containsExactly("2.0.0");
+    assertThat(store.listHistoryByName("demo")).hasSize(2);
+  }
+
+  @Test
   @DisplayName("markRemoved 把当前 ACTIVE 置为 REMOVED")
   void markRemoved_fromActive() {
     store.save(pkg("demo", "1.0.0", SkillPackageStatus.ACTIVE, NOW));

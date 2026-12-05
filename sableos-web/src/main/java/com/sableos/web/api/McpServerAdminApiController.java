@@ -7,7 +7,6 @@ import com.sableos.core.mcp.McpServerSource;
 import com.sableos.core.mcp.McpTransportType;
 import com.sableos.core.security.Principal;
 import com.sableos.core.security.PrincipalContext;
-import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.tool.sandbox.ActionType;
 import com.sableos.tool.sandbox.Sandbox;
 import com.sableos.tool.sandbox.SandboxAction;
@@ -49,6 +48,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class McpServerAdminApiController {
 
   private static final Pattern NAME_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}");
+
+  /** 认证头名 / scheme 的允许字符与长度上限（防 DB VARCHAR 溢出与本应 400 的 500）。 */
+  private static final Pattern HEADER_TOKEN_PATTERN =
+      Pattern.compile("[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}");
+
+  private static final int MAX_HEADER_TOKEN_LENGTH = 64;
   private static final int MIN_CONNECT_TIMEOUT_MS = 500;
   private static final int MAX_CONNECT_TIMEOUT_MS = 60_000;
   private static final int MIN_READ_TIMEOUT_MS = 1_000;
@@ -59,24 +64,21 @@ public class McpServerAdminApiController {
   private final McpServerRegistry registry;
   private final CredentialResolver credentialResolver;
   private final Sandbox sandbox;
-  private final SensitiveDataSanitizer sanitizer;
   private final com.sableos.core.security.AccessAuthorizer authorizer;
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
-          "确认误报：全部参数均为注入的协作者引用（状态权威源 / 凭据解析 / 沙箱 / 脱敏器 / 授权器），"
+          "确认误报：全部参数均为注入的协作者引用（状态权威源 / 凭据解析 / 沙箱 / 授权器），"
               + "本类不返回它们也不暴露其内部集合。撤销条件：新增暴露这些字段的 getter 或 public 字段。")
   public McpServerAdminApiController(
       McpServerRegistry registry,
       CredentialResolver credentialResolver,
       Sandbox sandbox,
-      SensitiveDataSanitizer sanitizer,
       com.sableos.core.security.AccessAuthorizer authorizer) {
     this.registry = registry;
     this.credentialResolver = credentialResolver;
     this.sandbox = sandbox;
-    this.sanitizer = sanitizer == null ? new SensitiveDataSanitizer(List.of()) : sanitizer;
     this.authorizer = authorizer;
   }
 
@@ -103,7 +105,8 @@ public class McpServerAdminApiController {
     Principal principal = requireAdmin();
     McpServerDefinition definition = toDefinition(request, principal);
     if (registry.findDefinition(definition.name()).isPresent()) {
-      throw new IllegalArgumentException("MCP 服务已存在: " + definition.name());
+      // 契约：重复创建是 409（不是 400）。
+      throw new com.sableos.web.error.ConflictException("MCP 服务已存在: " + definition.name());
     }
     boolean connectNow = request.connectNow() == null || request.connectNow();
     return ApiResponse.ok(McpServerStatusView.from(registry.upsertServer(definition, connectNow)));
@@ -182,19 +185,23 @@ public class McpServerAdminApiController {
     if (request == null) {
       throw new IllegalArgumentException("请求体不能为空");
     }
-    String name = sanitize(request.name());
+    // name / credentialRef 是受控标识，只做格式校验；url / command 是功能性配置，绝不能脱敏后落库
+    // （否则合法的 ?api_key=xxx 会被改写成 [REDACTED]，服务直接连不上）。
+    String name = request.name() == null ? null : request.name().trim();
     if (name == null || !NAME_PATTERN.matcher(name).matches()) {
       throw new IllegalArgumentException("MCP 服务名格式非法");
     }
     McpTransportType transport = McpTransportType.parse(request.transport());
-    String credentialRef = sanitize(request.credentialRef());
+    String credentialRef = request.credentialRef() == null ? null : request.credentialRef().trim();
     if (credentialRef != null
         && !credentialRef.isBlank()
         && !credentialResolver.isValidReference(credentialRef)) {
       throw new IllegalArgumentException("credentialRef 必须是受控引用（env: 或 config: 前缀），拒绝明文密钥");
     }
-    String url = sanitize(request.url());
-    String command = sanitize(request.command());
+    String url = request.url() == null ? null : request.url().trim();
+    String command = request.command() == null ? null : request.command().trim();
+    String authHeaderName = requireHeaderToken(request.authHeaderName(), "authHeaderName");
+    String authScheme = requireHeaderToken(request.authScheme(), "authScheme");
     if (transport == McpTransportType.STREAMABLE_HTTP) {
       validateRemoteUrl(url);
       command = null;
@@ -206,9 +213,10 @@ public class McpServerAdminApiController {
       credentialRef = null;
     }
     int connectTimeout =
-        clamp(request.connectTimeoutMs(), 10_000, MIN_CONNECT_TIMEOUT_MS, MAX_CONNECT_TIMEOUT_MS);
+        requireTimeout(
+            request.connectTimeoutMs(), 10_000, MIN_CONNECT_TIMEOUT_MS, MAX_CONNECT_TIMEOUT_MS);
     int readTimeout =
-        clamp(request.readTimeoutMs(), 30_000, MIN_READ_TIMEOUT_MS, MAX_READ_TIMEOUT_MS);
+        requireTimeout(request.readTimeoutMs(), 30_000, MIN_READ_TIMEOUT_MS, MAX_READ_TIMEOUT_MS);
     Instant now = Instant.now();
     return new McpServerDefinition(
         name,
@@ -218,14 +226,38 @@ public class McpServerAdminApiController {
         java.util.Map.of(),
         url,
         credentialRef,
-        request.authHeaderName(),
-        request.authScheme(),
+        authHeaderName,
+        authScheme,
         connectTimeout,
         readTimeout,
         McpServerSource.DATABASE,
         principal == null ? "" : principal.id(),
         now,
         now);
+  }
+
+  /** 认证头名 / scheme 只允许安全字符且长度受控；超长会在 DB 的 VARCHAR 上溢出成 500。 */
+  private static String requireHeaderToken(String value, String field) {
+    if (value == null || value.isBlank()) {
+      return value;
+    }
+    String trimmed = value.trim();
+    if (trimmed.length() > MAX_HEADER_TOKEN_LENGTH
+        || !HEADER_TOKEN_PATTERN.matcher(trimmed).matches()) {
+      throw new IllegalArgumentException(field + " 含非法字符或超长");
+    }
+    return trimmed;
+  }
+
+  /** 超时越界是调用方错误，必须 400，而不是静默 clamp 成另一个值。 */
+  private static int requireTimeout(Integer value, int fallback, int min, int max) {
+    if (value == null) {
+      return fallback;
+    }
+    if (value < min || value > max) {
+      throw new IllegalArgumentException("超时必须在 " + min + " ~ " + max + " ms 之间");
+    }
+    return value;
   }
 
   /** 远端 URL：必须 http(s)、有 host、无 userInfo，且过沙箱域名白名单。 */
@@ -258,20 +290,5 @@ public class McpServerAdminApiController {
     }
     // 保存即过沙箱：不在部署者允许连接范围 → 403（SandboxViolationException）。
     sandbox.enforce(new SandboxAction(ActionType.HTTP_REQUEST, url));
-  }
-
-  private static int clamp(Integer value, int fallback, int min, int max) {
-    if (value == null) {
-      return fallback;
-    }
-    return Math.max(min, Math.min(max, value));
-  }
-
-  /** 用户可控字符串净化（保持 replaceAll 字面形态，findsecbugs 只认这种写法）。 */
-  private String sanitize(String value) {
-    if (value == null) {
-      return null;
-    }
-    return sanitizer.sanitizeForLog(value);
   }
 }

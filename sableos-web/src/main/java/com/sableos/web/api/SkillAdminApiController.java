@@ -73,10 +73,12 @@ public class SkillAdminApiController {
   @Operation(summary = "导入 Skill 包")
   @PostMapping(value = "/import", consumes = MediaType.APPLICATION_JSON_VALUE)
   public ApiResponse<SkillImportResponse> importJson(@RequestBody SkillImportJsonRequest request) {
+    // 契约：入口首行鉴权——未认证 / 非管理员不得因请求体问题先拿到 400。
+    Principal principal = PrincipalContext.current();
+    distributionService.requireAdmin(principal);
     if (request == null || request.files() == null || request.files().isEmpty()) {
       throw new IllegalArgumentException("files 不能为空");
     }
-    Principal principal = PrincipalContext.current();
     Map<String, byte[]> files = new LinkedHashMap<>();
     for (Map.Entry<String, String> entry : request.files().entrySet()) {
       files.put(
@@ -99,13 +101,15 @@ public class SkillAdminApiController {
       @RequestParam(value = "version", required = false) String version,
       @RequestParam(value = "sourceRef", required = false) String sourceRef,
       @RequestParam(value = "name", required = false) String name) {
+    // 同 importJson：先鉴权，再看请求参数。
+    Principal principal = PrincipalContext.current();
+    distributionService.requireAdmin(principal);
     if (file == null || file.isEmpty()) {
       throw new IllegalArgumentException("file 不能为空");
     }
     if (version == null || version.isBlank()) {
       throw new IllegalArgumentException("version 不能为空");
     }
-    Principal principal = PrincipalContext.current();
     try (InputStream in = file.getInputStream()) {
       SkillImportResult result =
           distributionService.importZip(principal, name, version, sourceRef, in);
@@ -123,7 +127,7 @@ public class SkillAdminApiController {
     SkillPackageDetail detail =
         distributionService
             .getSkill(principal, name)
-            .orElseThrow(() -> new ResourceNotFoundException("Skill 不存在: " + name));
+            .orElseThrow(() -> new ResourceNotFoundException("Skill 不存在"));
     return ApiResponse.ok(SkillDetailResponse.from(detail));
   }
 

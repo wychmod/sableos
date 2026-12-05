@@ -82,6 +82,21 @@ public final class SensitiveDataSanitizer {
     return text.replaceAll("[\r\n]", "_");
   }
 
+  /**
+   * 追加若干运行时密钥，返回新实例。
+   *
+   * <p>{@code env:} 凭据无法在启动时枚举（不知道哪个变量名会被引用），因此 028 的 MCP 客户端在每次连接前 把该服务实际解析出的 secret 追加进来，保证远端回显的
+   * token 也能被字面替换。本方法不改原实例。
+   */
+  public SensitiveDataSanitizer withAdditionalSecrets(Collection<String> extra) {
+    if (extra == null || extra.isEmpty()) {
+      return this;
+    }
+    List<String> merged = new ArrayList<>(secrets);
+    merged.addAll(extra);
+    return new SensitiveDataSanitizer(merged);
+  }
+
   /** 工具开始事件的参数摘要。只保留顶层键和截断后的预览。 */
   public ToolArgumentSummary summarizeArguments(String toolName, String argumentsJson) {
     List<String> keys = new ArrayList<>();

@@ -59,6 +59,8 @@ public class SkillStagingValidator {
   private static final int HOST_UNIX = 3;
   private static final int UNIX_FILE_TYPE_MASK = 0xF000;
   private static final int UNIX_SYMLINK = 0xA000;
+  private static final int ZIP64_ENTRY_COUNT_MARKER = 0xFFFF;
+  private static final long ZIP64_OFFSET_MARKER = 0xFFFFFFFFL;
 
   private final long maxFileBytes;
   private final long maxPackageBytes;
@@ -134,8 +136,19 @@ public class SkillStagingValidator {
     }
     int entryCount = readUnsignedShort16(raw, eocd + 10);
     long offset = readUnsignedInt32(raw, eocd + 16);
+    // zip64 / 越界：中央目录不可信时放弃软链扫描。安全性不因此降低——展开走 ZipInputStream，
+    // 条目一律按普通文件写入，绝不会创建符号链接；这里只是「能判则拒绝」的额外门。
+    if (entryCount == ZIP64_ENTRY_COUNT_MARKER
+        || offset == ZIP64_OFFSET_MARKER
+        || offset < 0
+        || offset > raw.length - CENTRAL_HEADER_MIN) {
+      return;
+    }
     int cursor = (int) offset;
-    for (int i = 0; i < entryCount && cursor + CENTRAL_HEADER_MIN <= raw.length; i++) {
+    for (int i = 0; i < entryCount; i++) {
+      if (cursor < 0 || cursor + CENTRAL_HEADER_MIN > raw.length) {
+        return;
+      }
       if (readUnsignedInt32(raw, cursor) != CENTRAL_HEADER_SIGNATURE) {
         return;
       }
@@ -145,21 +158,28 @@ public class SkillStagingValidator {
       int extraLen = readUnsignedShort16(raw, cursor + 30);
       int commentLen = readUnsignedShort16(raw, cursor + 32);
       if (hostOs == HOST_UNIX && ((externalAttrs >>> 16) & UNIX_FILE_TYPE_MASK) == UNIX_SYMLINK) {
+        int nameStart = cursor + CENTRAL_HEADER_MIN;
         String name =
             new String(
-                raw,
-                cursor + 46,
-                Math.min(nameLen, raw.length - cursor - 46),
-                StandardCharsets.UTF_8);
+                raw, nameStart, Math.min(nameLen, raw.length - nameStart), StandardCharsets.UTF_8);
         throw validationFailure("SYMLINK_ESCAPE", name, "包内禁止符号链接条目");
       }
-      cursor += CENTRAL_HEADER_MIN + nameLen + extraLen + commentLen;
+      long next = (long) cursor + CENTRAL_HEADER_MIN + nameLen + extraLen + commentLen;
+      if (next > raw.length) {
+        return;
+      }
+      cursor = (int) next;
     }
   }
 
+  /** 从尾部精确匹配 EOCD：除签名外还要求「偏移 + 22 + 注释长度 == 文件长度」，避免命中压缩注释里的伪造签名。 */
   private static int findEndOfCentralDirectory(byte[] raw) {
     for (int i = raw.length - EOCD_MIN; i >= 0; i--) {
-      if (readUnsignedInt32(raw, i) == EOCD_SIGNATURE) {
+      if (readUnsignedInt32(raw, i) != EOCD_SIGNATURE) {
+        continue;
+      }
+      int commentLen = readUnsignedShort16(raw, i + 20);
+      if ((long) i + EOCD_MIN + commentLen == raw.length) {
         return i;
       }
     }
@@ -265,7 +285,15 @@ public class SkillStagingValidator {
       issues.add(new SkillValidationIssue("MISSING_SKILL_MD", SKILL_FILE, "根目录缺少 SKILL.md"));
       return;
     }
-    Map<String, Object> frontmatter = parseFrontmatter(new String(skillMd, StandardCharsets.UTF_8));
+    Map<String, Object> frontmatter;
+    try {
+      frontmatter = parseFrontmatter(new String(skillMd, StandardCharsets.UTF_8));
+    } catch (RuntimeException parseError) {
+      // SnakeYAML 语法错误 / 非映射结构：契约要求 400 + INVALID_FRONTMATTER，不能漏成 500。
+      issues.add(
+          new SkillValidationIssue("INVALID_FRONTMATTER", SKILL_FILE, "SKILL.md frontmatter 无法解析"));
+      return;
+    }
     String skillName = asText(frontmatter.get("name"));
     String description = asText(frontmatter.get("description"));
     nameAndDescription[0] = skillName;

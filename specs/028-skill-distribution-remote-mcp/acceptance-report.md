@@ -55,8 +55,36 @@ mvn -B clean verify -Dowasp.skip=true
 - **H3 依赖核实**：`mcp-core:1.1.4` 已通过 `javap` 实证含 `HttpClientStreamableHttpTransport` 及其 `Builder`（`endpoint` / `customizeClient` / `connectTimeout` / `openConnectionOnStartup` / `httpRequestCustomizer` / `maxResponseSize`）。零新增第三方依赖。
 - **凭据来源**：首版只支持 `env:` 与 `config:` 两种受控引用；`config:` 的键由部署者通过 `EnvAndPropertyCredentialResolver` 的配置映射提供。
 - **MCP 工具执行属性**：沿用 `DEFAULT_UNKNOWN`（保守串行），不把不可控远端工具标为只读并行。
-- **YAML 与 DB 合并**：同名时 DB 覆盖 YAML（记 INFO）；删除 DB 记录后不自动回退 YAML 定义。
+- **YAML 与 DB 合并**：同名时 DB 覆盖 YAML（记 INFO），覆盖时先关闭 YAML 侧旧连接；删除 DB 记录后若 YAML 仍有同名定义则自动回退并重连。
 - **未注册 Agent 的 Skill 导入**：不依赖 Agent 注册表（Skill 可在 Agent 创建前导入），绑定影响为空。
+
+## 5.1 独立评审与整改
+
+评审由上下文干净的子代理分两组只读执行（Skill/安全、MCP/存储/web）。已整改项：
+
+| 严重度 | 问题 | 整改 |
+| --- | --- | --- |
+| 阻断 | `deleteSkill` 未校验名称，`name=".."` 可删到 skills 上级目录；未登记名也删磁盘 | 入口加 `NAME_PATTERN` 校验 + 先查库存在（新增 `SkillNotFoundException` → 404） |
+| 阻断 | `SkillBindingScanner` 读目录失败返回空绑定（fail-open），删除据此判「零引用」 | 改为抛 `IllegalStateException`，fail-closed |
+| 阻断 | `upsertServer` 只改内存从不落库，重启即丢、列表永不出现 `DATABASE` | 先 `configStore.save` 再连接，库写失败直接抛 |
+| 阻断 | 生产路径用二参 `McpToolAdapter`，`sanitizer == null`，远端 401 回显的 `Authorization` 头会进模型上下文 | `McpClientService` 新增 `sanitizer` 字段并注入三参构造；连接前把该服务解析出的 `env:` secret 追加进脱敏集合 |
+| 重要 | `markSuperseded` + `save` 两个事务，`save` 失败留下「无 ACTIVE + 磁盘已是新版」 | 新增 `SkillPackageStore.replaceActive` 单事务方法；库写失败回滚磁盘到备份 |
+| 重要 | YAML 分支硬编码 `connect(..., true)`，`enabled=false` 仍启动子进程；DB 覆盖 YAML 时旧连接泄漏 | 传 `definition.enabled()`；覆盖前 `disconnectLocked(previous)` |
+| 重要 | `connectAll` 中 `configLoader.load()` / `configStore.listAll()` 在 try 外，异常会穿出 | 抽 `loadYamlConfigs` / `loadDatabaseDefinitions`，失败只 WARN |
+| 重要 | 401 失败后快照仍报 `NOT_REQUIRED` | `markFailed` 在有凭据引用时重算 `credentialStatus` |
+| 重要 | `connectNow=false` 停在校验前状态、`refreshServer` 不递增 `configVersion` | `upsertServer` 显式置 `UNCHECKED`；`refreshServer` 先 `incrementAndGet` |
+| 重要 | `disconnect` 未持分服务锁，可与 `connect` 并发双 close | 统一 `disconnectLocked`，调用方持锁 |
+| 重要 | 管理端点对 `url` / `credentialRef` 先脱敏再落库，`?api_key=xxx` 被改写 | 只做 `trim` + 格式校验，脱敏仅用于日志；`McpServerView` 改输出 `endpointSummary` |
+| 重要 | `findAll` 先 `isAvailable` 再 `get`，并发 `unregister` 会塞 null 进 `List.copyOf` | 改为单次 `get` + 判空 |
+| 重要 | 删除 DB 覆盖层后不恢复 YAML 同名定义 | `removeServer` 后 `restoreYamlFallback` |
+| 重要 | YAML 非法时 `YAMLException` 未捕获成 500 | `validateSkillMd` 捕获并转 `INVALID_FRONTMATTER` |
+| 重要 | EOCD 反扫命中注释内伪造签名 / zip64 offset 强转 int 导致 AIOOBE | 校验「offset + 22 + commentLen == 文件长度」；zip64 标记与越界直接跳过软链扫描 |
+| 重要 | 无 multipart 上限，Boot 默认 1 MB 拒合法 5 MB 包且落 500 | 显式配 6 MB / 8 MB 并新增 413 映射 |
+| 重要 | Web 入口先校验请求体再鉴权，未授权得 400 | `SkillDistributionService.requireAdmin` 提前到首行 |
+| 建议 | `ContextLoader.readBoundSkillBody` 未校验 `agentName` | 补 `AgentStore.isValidName` |
+| 建议 | `SkillInUseException.boundAgents` 标 `transient`，序列化后变 null | 去掉 `transient` |
+| 建议 | 404 message 回显用户 `name` | 改固定话术 |
+| 建议 | 重复创建返 400、超时越界静默 clamp、认证头无长度校验 | 改 409 / 400 / `HEADER_TOKEN_PATTERN` 校验 |
 
 ## 6. 构建实跑记录
 

@@ -35,6 +35,9 @@ public class SkillBindingScanner {
   /**
    * 扫描全部 Agent 的 skills 目录，统计指定 Skill 名的绑定情况。
    *
+   * <p><b>fail-closed</b>：{@code agents/} 列表读不出来时抛 {@link IllegalStateException}，绝不返回「零绑定」——
+   * 删除入口据此判定是否可删，把「读不到」当「没人用」会直接删掉在用 Skill（对齐 AGENTS.md 025 ⑨）。
+   *
    * @param skillName 目标 Skill 名
    * @return 有效绑定与断链影响（均按 Agent 名字典序）
    */
@@ -63,7 +66,7 @@ public class SkillBindingScanner {
         }
       }
     } catch (IOException e) {
-      return new SkillBindingImpact(skillName, currentVersion, List.of(), false, List.of());
+      throw new IllegalStateException("Skill 绑定扫描失败，无法确认引用情况：" + safe(skillName), e);
     }
     return new SkillBindingImpact(
         skillName,
@@ -85,8 +88,12 @@ public class SkillBindingScanner {
       }
       return List.copyOf(names);
     } catch (IOException e) {
-      return List.of();
+      throw new IllegalStateException("Agent 目录扫描失败", e);
     }
+  }
+
+  private static String safe(String value) {
+    return value == null ? "" : value.replaceAll("[\r\n]", "_");
   }
 
   private boolean isResolvableInside(Path link, Path realRoot) {

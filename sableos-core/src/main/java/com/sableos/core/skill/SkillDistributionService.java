@@ -13,6 +13,13 @@ import java.util.Optional;
  */
 public interface SkillDistributionService {
 
+  /**
+   * 018 管理员鉴权（未认证 401 / 非管理员 403）。
+   *
+   * <p>Web 入口必须在解析请求体之前先调本方法，否则未授权调用方会因参数错误先拿到 400， 违反「入口先鉴权」的契约。
+   */
+  Principal requireAdmin(Principal actor);
+
   /** 管理员提交 zip 压缩包：先 401/403 鉴权，再隔离暂存、校验、影响分析、原子切换生效目录并落库。 */
   SkillImportResult importZip(
       Principal actor,

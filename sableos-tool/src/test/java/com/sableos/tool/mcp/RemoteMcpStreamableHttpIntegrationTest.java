@@ -188,6 +188,7 @@ class RemoteMcpStreamableHttpIntegrationTest {
             null,
             new EnvAndPropertyCredentialResolver(name -> LEAK_PROBE, Map.of()),
             new McpFailureSummarizer(new SensitiveDataSanitizer(List.of(LEAK_PROBE))),
+            new SensitiveDataSanitizer(List.of(LEAK_PROBE)),
             new FailingRemoteFactory(),
             Clock.systemUTC(),
             url -> {});

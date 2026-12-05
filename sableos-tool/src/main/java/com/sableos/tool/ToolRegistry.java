@@ -214,8 +214,10 @@ public class ToolRegistry implements ToolCatalog {
     }
     List<SableTool> result = new ArrayList<>(names.size());
     for (String name : names) {
-      if (isAvailable(name)) {
-        result.add(tools.get(name));
+      // 单次 get + 判空：拆成 isAvailable(name) 再 get(name) 时，两步之间被并发 unregister 会塞进 null。
+      SableTool tool = tools.get(name);
+      if (tool != null && isAvailable(name)) {
+        result.add(tool);
       }
     }
     return List.copyOf(result);

@@ -177,8 +177,7 @@ public final class ContextLoader {
    */
   public com.sableos.core.skill.BoundSkillContent readBoundSkillBody(
       String agentName, String skillName) {
-    if (agentName == null
-        || agentName.isBlank()
+    if (!com.sableos.core.agent.AgentStore.isValidName(agentName)
         || skillName == null
         || !com.sableos.core.agent.AgentStore.isValidName(skillName)) {
       throw new com.sableos.core.skill.SkillNotBoundException(agentName, skillName);

@@ -34,4 +34,15 @@ public interface SkillPackageStore {
 
   /** 把该名当前 ACTIVE 置为 REMOVED。 */
   void markRemoved(String name, Instant now);
+
+  /**
+   * 在同一事务内完成「旧版转 SUPERSEDED + 插入新版 ACTIVE」，返回落库后的新记录。
+   *
+   * <p>导入链路必须用本方法而不是分别调 {@link #markSuperseded} 与 {@link #save}：两步分开时若 {@code save} 失败， 库会停在没有
+   * ACTIVE 的中间态，与磁盘上已切好的新版不一致。
+   *
+   * @param previousVersion 旧 ACTIVE 版本；无旧版传 {@code null}
+   */
+  SkillPackage replaceActive(
+      String name, String previousVersion, SkillPackage newPackage, Instant now);
 }

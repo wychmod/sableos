@@ -158,6 +158,7 @@ public class ToolConfiguration {
         mcpServerConfigStore,
         credentialResolver,
         new com.sableos.tool.mcp.McpFailureSummarizer(sensitiveDataSanitizer),
+        sensitiveDataSanitizer,
         new com.sableos.tool.mcp.McpClientService.HttpClientStreamableHttpTransportFactory(),
         java.time.Clock.systemUTC(),
         url ->
@@ -166,12 +167,40 @@ public class ToolConfiguration {
                     com.sableos.tool.sandbox.ActionType.HTTP_REQUEST, url)));
   }
 
-  /** 028：受控凭据解析器；解析出的活跃密钥同时进入日志脱敏集合。 */
+  /**
+   * 028：受控凭据解析器。
+   *
+   * <p>{@code config:<KEY>} 的键来自 {@code sableos.mcp.credentials.<KEY>}；解析出的值由 {@code
+   * RunConfiguration.sensitiveDataSanitizer} 并入脱敏集合，故这里不能忽略前缀配置（否则 {@code config:} 引用恒为
+   * MISSING）。用前缀扫描而非绑定 Map：Spring Boot 松散绑定会小写归一，而脱敏需要原始值。
+   */
   @Bean
   public com.sableos.core.mcp.CredentialResolver credentialResolver(
-      @Value("${sableos.mcp.credentials:}") String ignored) {
+      org.springframework.core.env.ConfigurableEnvironment environment) {
+    java.util.Map<String, String> configValues = new java.util.LinkedHashMap<>();
+    for (org.springframework.core.env.PropertySource<?> source : environment.getPropertySources()) {
+      if (!(source
+          instanceof org.springframework.core.env.EnumerablePropertySource<?> enumerable)) {
+        continue;
+      }
+      for (String name : enumerable.getPropertyNames()) {
+        if (name == null
+            || !name.startsWith(
+                com.sableos.core.mcp.EnvAndPropertyCredentialResolver.CONFIG_PROPERTY_PREFIX)) {
+          continue;
+        }
+        String key =
+            name.substring(
+                com.sableos.core.mcp.EnvAndPropertyCredentialResolver.CONFIG_PROPERTY_PREFIX
+                    .length());
+        String value = environment.getProperty(name);
+        if (!key.isEmpty() && value != null && !value.isBlank()) {
+          configValues.put(key, value);
+        }
+      }
+    }
     return new com.sableos.core.mcp.EnvAndPropertyCredentialResolver(
-        System::getenv, java.util.Map.of());
+        System::getenv, java.util.Map.copyOf(configValues));
   }
 
   /** 028：Skill 按需正文工具（仅当前 Agent 已绑定 Skill，路径由 ContextLoader 强校验）。 */

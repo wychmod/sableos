@@ -89,6 +89,24 @@ public class JpaSkillPackageStore implements SkillPackageStore {
     repository.markRemoved(name, now);
   }
 
+  /**
+   * 单事务「旧版 SUPERSEDED + 新版 ACTIVE」。
+   *
+   * <p>顺序固定为先改旧行再插新行：反序会短暂出现两个 ACTIVE，撞上 {@code uq_skill_packages_single_active}。
+   */
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public SkillPackage replaceActive(
+      String name, String previousVersion, SkillPackage newPackage, Instant now) {
+    Objects.requireNonNull(newPackage, "newPackage 不能为空");
+    if (previousVersion != null && !previousVersion.isBlank()) {
+      repository.markSuperseded(name, previousVersion, now);
+    }
+    SkillPackageEntity entity = new SkillPackageEntity();
+    apply(entity, newPackage);
+    return toRecord(repository.saveAndFlush(entity));
+  }
+
   private static void apply(SkillPackageEntity entity, SkillPackage skillPackage) {
     entity.setName(skillPackage.name());
     entity.setVersion(skillPackage.version());

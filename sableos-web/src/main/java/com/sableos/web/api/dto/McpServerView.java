@@ -3,13 +3,17 @@ package com.sableos.web.api.dto;
 import com.sableos.core.mcp.McpServerDefinition;
 import java.time.Instant;
 
-/** MCP 服务配置视图（028）：只暴露受控凭据引用，<b>零明文</b>。 */
+/**
+ * MCP 服务配置视图（028）：只暴露受控凭据引用与<b>安全端点摘要</b>，零明文密钥。
+ *
+ * <p>{@code endpointSummary} 而非原始 {@code url}：URL 的 query 常带签名或短期 token，回显即泄露。
+ */
 public record McpServerView(
     String name,
     String transport,
     boolean enabled,
     String command,
-    String url,
+    String endpointSummary,
     String credentialRef,
     String authHeaderName,
     String authScheme,
@@ -26,7 +30,7 @@ public record McpServerView(
         definition.transport().name(),
         definition.enabled(),
         definition.command(),
-        definition.url(),
+        com.sableos.tool.mcp.McpClientService.endpointSummary(definition),
         definition.credentialRef(),
         definition.authHeaderName(),
         definition.authScheme(),

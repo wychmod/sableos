@@ -34,6 +34,9 @@ public final class EnvAndPropertyCredentialResolver implements CredentialResolve
         configValues == null ? java.util.Map.of() : java.util.Map.copyOf(configValues);
   }
 
+  /** 前缀：部署者以 {@code sableos.mcp.credentials.<KEY>=<value>} 提供 {@code config:<KEY>}。 */
+  public static final String CONFIG_PROPERTY_PREFIX = "sableos.mcp.credentials.";
+
   @Override
   public boolean isValidReference(String credentialRef) {
     if (credentialRef == null || credentialRef.isBlank()) {

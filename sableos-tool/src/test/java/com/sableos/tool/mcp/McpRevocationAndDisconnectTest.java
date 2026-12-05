@@ -163,12 +163,40 @@ class McpRevocationAndDisconnectTest {
         new McpConfigLoader(dir.resolve("absent.yaml")),
         config -> client,
         registry,
-        null,
+        new InMemoryConfigStore(),
         null,
         null,
         null,
         null,
         null);
+  }
+
+  /** 028：upsertServer 先落库再连接，测试需要一个最小内存实现。 */
+  private static final class InMemoryConfigStore
+      implements com.sableos.core.mcp.McpServerConfigStore {
+
+    private final Map<String, McpServerDefinition> rows = new java.util.LinkedHashMap<>();
+
+    @Override
+    public List<McpServerDefinition> listAll() {
+      return List.copyOf(rows.values());
+    }
+
+    @Override
+    public java.util.Optional<McpServerDefinition> findByName(String name) {
+      return java.util.Optional.ofNullable(rows.get(name));
+    }
+
+    @Override
+    public McpServerDefinition save(McpServerDefinition definition) {
+      rows.put(definition.name(), definition);
+      return definition;
+    }
+
+    @Override
+    public boolean deleteByName(String name) {
+      return rows.remove(name) != null;
+    }
   }
 
   private static McpServerDefinition definition(boolean enabled) {
