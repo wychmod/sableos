@@ -56,8 +56,14 @@ import org.springframework.web.client.RestClient;
 public class MemoryConfiguration {
 
   @Bean
-  public MemoryService memoryService(LongTermMemoryStore store, Clock clock) {
-    return new MemoryServiceImpl(store, clock);
+  public MemoryService memoryService(
+      LongTermMemoryStore store, Clock clock, MemoryRecallProperties recallProperties) {
+    return new MemoryServiceImpl(
+        store,
+        clock,
+        recallProperties.minScore(),
+        recallProperties.maxArchivalEntries(),
+        recallProperties.maxArchivalChars());
   }
 
   @Bean
@@ -95,7 +101,7 @@ public class MemoryConfiguration {
         apiKey,
         userPrefix,
         clock,
-        reconciliationProperties.probeEnabled());
+        reconciliationProperties.probeAllowed());
   }
 
   /** 027：候选存储（JPA 实现），跨后端统一落在 SQLite / PostgreSQL。 */

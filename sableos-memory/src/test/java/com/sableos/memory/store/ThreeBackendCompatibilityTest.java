@@ -132,6 +132,40 @@ class ThreeBackendCompatibilityTest {
     }
 
     @Test
+    @DisplayName("正文含注释分隔符不会破坏元信息结构，也不会吞掉正文")
+    void contentWithCommentDelimiters() {
+      MarkdownMemoryStore store = new MarkdownMemoryStore(tempDir, CLOCK);
+      String tricky = "注意 <!-- 注释 --> 与 --> 都要保留";
+      store.appendWithMetadata(
+          tricky,
+          MemoryScope.CORE,
+          PROFILE,
+          new MemoryFactMetadata(
+              "mc_x", "cid-x", null, null, MemoryCategory.FACT, null, "admin-1", NOW, null, null));
+
+      String loaded = store.load(PROFILE);
+      // 正文保留（注释边界被转义为实体），且内部元信息注释不泄露进提示词。
+      assertThat(loaded).contains("注意").contains("都要保留");
+      assertThat(loaded).doesNotContain("sableos:mem");
+      // 再读一次确保解析不会把正文截断成空
+      assertThat(store.loadEntries(PROFILE, false)).anyMatch(r -> r.content().contains("都要保留"));
+    }
+
+    @Test
+    @DisplayName("非法元信息 JSON 时保留整行正文，不静默截断")
+    void malformedMetaKeepsFullLine() throws Exception {
+      Path dir = tempDir.resolve("memory").resolve(PROFILE);
+      Files.createDirectories(dir);
+      Files.writeString(
+          dir.resolve("MEMORY.md"),
+          "## 核心记忆\n- [2026-10-10] 重要事实 <!-- sableos:mem {not-json} -->\n## 归档记忆\n",
+          StandardCharsets.UTF_8);
+      MarkdownMemoryStore store = new MarkdownMemoryStore(tempDir, CLOCK);
+
+      assertThat(store.load(PROFILE)).contains("重要事实");
+    }
+
+    @Test
     @DisplayName("过期核心事实保留原文并标注；过期归档不注入")
     void expiredFacts() {
       MarkdownMemoryStore store = new MarkdownMemoryStore(tempDir, CLOCK);

@@ -216,7 +216,7 @@ public class LlmMemoryExtractor implements MemoryExtractor {
     String prompt = ExtractionPromptTemplates.build(conversation, maxCandidates);
     ProviderRequest providerRequest = new ProviderRequest(prompt, List.of());
     Profile callProfile = extractionProfile(profile);
-    ProviderResponse response = providerService.chat(session.id(), callProfile, providerRequest);
+    ProviderResponse response = callWithTimeout(session.id(), callProfile, providerRequest);
     if (response == null || response.content() == null || response.content().isBlank()) {
       return List.of();
     }
@@ -245,6 +245,51 @@ public class LlmMemoryExtractor implements MemoryExtractor {
       }
     }
     return List.copyOf(persisted);
+  }
+
+  /**
+   * 有界执行一次提取调用：{@code sableos.memory.extraction.timeout} 到点即中断并返回 null。
+   *
+   * <p>没有超时时，挂死的上游会长期占住提取工作线程（默认只有 4 条），把后续所有会话的候选都饿死。
+   */
+  private ProviderResponse callWithTimeout(
+      String sessionId, Profile callProfile, ProviderRequest request) {
+    java.time.Duration timeout = properties.timeout();
+    if (timeout == null || timeout.isNegative() || timeout.isZero()) {
+      return providerService.chat(sessionId, callProfile, request);
+    }
+    // 提取路径自带超时，不再叠加主运行的取消令牌（两者语义不同：主运行可能已终结）。
+    java.util.concurrent.CompletableFuture<ProviderResponse> future =
+        new java.util.concurrent.CompletableFuture<>();
+    Thread worker =
+        Thread.ofVirtual()
+            .name("sableos-memory-extract-call")
+            .start(
+                () -> {
+                  try {
+                    future.complete(providerService.chat(sessionId, callProfile, request));
+                  } catch (Throwable callFailure) {
+                    future.completeExceptionally(callFailure);
+                  }
+                });
+    try {
+      return future.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+    } catch (java.util.concurrent.TimeoutException timeoutFailure) {
+      worker.interrupt();
+      future.cancel(true);
+      LOG.warn("记忆提取调用超时（已中断）：sessionId={}", safe(sessionId));
+      return null;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      future.cancel(true);
+      return null;
+    } catch (java.util.concurrent.ExecutionException executionFailure) {
+      Throwable cause = executionFailure.getCause();
+      if (cause instanceof RuntimeException runtime) {
+        throw runtime;
+      }
+      throw new IllegalStateException("记忆提取调用失败", cause);
+    }
   }
 
   /** 把一条提取结果转成候选；敏感命中按策略跳过或脱敏标记。返回 null 表示跳过。 */

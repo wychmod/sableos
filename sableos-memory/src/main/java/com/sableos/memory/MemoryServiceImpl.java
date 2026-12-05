@@ -43,14 +43,41 @@ public class MemoryServiceImpl implements MemoryService, MemoryProvider {
 
   private final LongTermMemoryStore store;
   private final Clock clock;
+  private final double minScore;
+  private final int maxArchivalEntries;
+  private final int maxArchivalChars;
 
   public MemoryServiceImpl(LongTermMemoryStore store) {
     this(store, Clock.systemUTC());
   }
 
   public MemoryServiceImpl(LongTermMemoryStore store, Clock clock) {
+    this(
+        store,
+        clock,
+        0.0d,
+        MemoryRecallQuery.DEFAULT_MAX_ENTRIES,
+        MemoryRecallQuery.DEFAULT_MAX_CHARS);
+  }
+
+  /**
+   * @param minScore 按需召回最低相关性阈值；{@code <= 0} 表示只要词项有任一命中即注入
+   * @param maxArchivalEntries 归档条目上限（≤ 0 时用契约默认值）
+   * @param maxArchivalChars 归档段字符上限（≤ 0 时用契约默认值）
+   */
+  public MemoryServiceImpl(
+      LongTermMemoryStore store,
+      Clock clock,
+      double minScore,
+      int maxArchivalEntries,
+      int maxArchivalChars) {
     this.store = Objects.requireNonNull(store, "store 不能为空");
     this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.minScore = Math.max(0.0d, minScore);
+    this.maxArchivalEntries =
+        maxArchivalEntries <= 0 ? MemoryRecallQuery.DEFAULT_MAX_ENTRIES : maxArchivalEntries;
+    this.maxArchivalChars =
+        maxArchivalChars <= 0 ? MemoryRecallQuery.DEFAULT_MAX_CHARS : maxArchivalChars;
   }
 
   @Override
@@ -181,8 +208,8 @@ public class MemoryServiceImpl implements MemoryService, MemoryProvider {
     return String.join("\n", lines);
   }
 
-  /** 归档区：相关性 × 时效打分后降序截断；已过期一律排除；少于阈值不注入。 */
-  private static String renderArchiveSection(
+  /** 归档区：相关性 × 时效打分后降序截断；已过期一律排除；低于阈值不注入。 */
+  private String renderArchiveSection(
       List<MemoryEntryRecord> archival, MemoryRecallQuery query, Instant now) {
     Set<String> taskTerms = tokenize(query.taskText());
     List<Scored> scored = new ArrayList<>(archival.size());
@@ -191,7 +218,7 @@ public class MemoryServiceImpl implements MemoryService, MemoryProvider {
         continue;
       }
       double relevance = relevance(taskTerms, entry);
-      if (!taskTerms.isEmpty() && relevance <= 0.0d) {
+      if (!taskTerms.isEmpty() && relevance < Math.max(minScore, Double.MIN_NORMAL)) {
         continue;
       }
       double freshness = freshness(entry, now);
@@ -199,14 +226,19 @@ public class MemoryServiceImpl implements MemoryService, MemoryProvider {
     }
     scored.sort((left, right) -> Double.compare(right.score(), left.score()));
 
+    // 调用方给的额度再收一次，确保 sableos.memory.recall.* 的部署级上限真正生效。
     int maxEntries =
-        query.maxArchivalEntries() <= 0
-            ? MemoryRecallQuery.DEFAULT_MAX_ENTRIES
-            : query.maxArchivalEntries();
+        Math.min(
+            query.maxArchivalEntries() <= 0
+                ? MemoryRecallQuery.DEFAULT_MAX_ENTRIES
+                : query.maxArchivalEntries(),
+            maxArchivalEntries);
     int maxChars =
-        query.maxArchivalChars() <= 0
-            ? MemoryRecallQuery.DEFAULT_MAX_CHARS
-            : query.maxArchivalChars();
+        Math.min(
+            query.maxArchivalChars() <= 0
+                ? MemoryRecallQuery.DEFAULT_MAX_CHARS
+                : query.maxArchivalChars(),
+            maxArchivalChars);
     List<String> lines = new ArrayList<>();
     int used = 0;
     for (Scored candidate : scored) {

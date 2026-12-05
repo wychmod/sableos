@@ -119,7 +119,12 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
     body.put("metadata", metadataPayload(scope, metadata));
     body.put("infer", false);
 
-    restClient.post().uri(addUri()).body(body).retrieve().toBodilessEntity();
+    try {
+      restClient.post().uri(addUri()).body(body).retrieve().toBodilessEntity();
+    } catch (org.springframework.web.client.ResourceAccessException notSent) {
+      // 连接建立失败 / 请求尚未发出：可确证未写入，交由确认服务安全回退 PENDING 并可重试。
+      throw new com.sableos.core.memory.MemoryBackendUnavailableException("Mem0 后端不可达", notSent);
+    }
     return metadata == null ? null : metadata.correlationId();
   }
 
@@ -299,7 +304,7 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
     if (mode == Mem0Mode.PLATFORM) {
       return fetchPlatformForProbe(profileName);
     }
-    return new ProbeFetch(fetchOss(profileName), false);
+    return fetchOssForProbe(profileName);
   }
 
   /** Platform：POST + filters + page/page_size，响应为分页信封。 */
@@ -342,18 +347,45 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
 
   /** OSS：GET + user_id 查询，响应为数组（或带 results 的对象）。 */
   private List<MemoryItem> fetchOss(String profileName) {
-    JsonNode response =
-        restClient
-            .get()
-            .uri(
-                uriBuilder ->
-                    uriBuilder
-                        .path(OSS_GET_URI)
-                        .queryParam("user_id", userIdOf(profileName))
-                        .build())
-            .retrieve()
-            .body(JsonNode.class);
-    return parseItems(response);
+    return fetchOssForProbe(profileName).items();
+  }
+
+  /**
+   * OSS 探针抓取：按 {@code page/page_size} 分页拉取并统计是否触顶。
+   *
+   * <p><b>为什么必须分页</b>：OSS server 默认对 {@code GET /memories} 分页，单次请求只返回首页；若不分页就断言 {@code
+   * NOT_FOUND}，会把「在后续页里」的已写入事实误判为未写，触发盲目追加（违反 TC-027-05 与 §C-027 ③）。
+   */
+  private ProbeFetch fetchOssForProbe(String profileName) {
+    List<MemoryItem> items = new ArrayList<>();
+    for (int page = 1; page <= MAX_PAGES; page++) {
+      int currentPage = page;
+      JsonNode response =
+          restClient
+              .get()
+              .uri(
+                  uriBuilder ->
+                      uriBuilder
+                          .path(OSS_GET_URI)
+                          .queryParam("user_id", userIdOf(profileName))
+                          .queryParam("page", currentPage)
+                          .queryParam("page_size", PAGE_SIZE)
+                          .build())
+              .retrieve()
+              .body(JsonNode.class);
+      List<MemoryItem> pageItems = parseItems(response);
+      if (pageItems.isEmpty()) {
+        return new ProbeFetch(items, false);
+      }
+      items.addAll(pageItems);
+      if (pageItems.size() < PAGE_SIZE) {
+        return new ProbeFetch(items, false);
+      }
+      if (page == MAX_PAGES) {
+        return new ProbeFetch(items, true);
+      }
+    }
+    return new ProbeFetch(items, false);
   }
 
   /** 兼容三种响应壳：裸数组、{@code {results:[...]}}、{@code {memories:[...]}}。 */

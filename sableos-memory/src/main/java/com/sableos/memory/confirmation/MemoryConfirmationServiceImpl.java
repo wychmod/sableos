@@ -281,8 +281,14 @@ public class MemoryConfirmationServiceImpl implements MemoryConfirmationService 
     try {
       entryId =
           profile == null
-              ? memoryStore.appendWithMetadata(
-                  content, MemoryScope.fromFactScope(scope), candidate.profileName(), metadata)
+              ? withAgent(
+                  candidate.profileName(),
+                  () ->
+                      memoryStore.appendWithMetadata(
+                          content,
+                          MemoryScope.fromFactScope(scope),
+                          candidate.profileName(),
+                          metadata))
               : memoryService.rememberWithMetadata(
                   content, MemoryScope.fromFactScope(scope), profile, metadata);
     } catch (MemoryBackendUnavailableException unreachable) {
@@ -293,12 +299,22 @@ public class MemoryConfirmationServiceImpl implements MemoryConfirmationService 
     } catch (RuntimeException backendFailure) {
       // 提交后失联 / 回执歧义：进入待对账，绝不盲目追加。
       LOG.warn("候选写入结果不确定，转待对账：candidateId={}", sanitize(candidate.id()));
-      candidateStore.markPendingReconciliation(
-          candidate.id(), truncateReason(REASON_BACKEND_UNREACHABLE), clock.instant());
+      boolean moved =
+          candidateStore.markPendingReconciliation(
+              candidate.id(), truncateReason(REASON_BACKEND_UNREACHABLE), clock.instant());
+      if (!moved) {
+        // 条件迁移未命中（并发改写）：不臆测状态，让调用方读到的就是库里的真实值。
+        LOG.warn("候选未能进入待对账（状态已变化）：candidateId={}", sanitize(candidate.id()));
+      }
       return requireCandidate(candidate.profileName(), candidate.id());
     }
-    candidateStore.markApproved(
-        candidate.id(), CandidateWriteStage.CONFIRMED, entryId, null, clock.instant());
+    boolean approved =
+        candidateStore.markApproved(
+            candidate.id(), CandidateWriteStage.CONFIRMED, entryId, null, clock.instant());
+    if (!approved) {
+      // 写入已成功但条件迁移没命中：库里可能已被并发收敛，按真实状态返回，不谎报 APPROVED。
+      LOG.warn("候选写入成功但状态收敛未命中：candidateId={}", sanitize(candidate.id()));
+    }
     return requireCandidate(candidate.profileName(), candidate.id());
   }
 
@@ -363,8 +379,7 @@ public class MemoryConfirmationServiceImpl implements MemoryConfirmationService 
             ? MemoryCorrelationIds.forCandidate(candidate.id(), candidate.profileName(), scope)
             : candidate.correlationId();
     MemoryReconciliationProbe.ProbeResult probe =
-        memoryStore.probeByCorrelationId(
-            candidate.profileName(), MemoryScope.fromFactScope(scope), correlationId);
+        probe(candidate.profileName(), scope, correlationId);
     if (probe.outcome() == MemoryReconciliationProbe.ProbeOutcome.FOUND) {
       candidateStore.markApproved(
           candidate.id(), CandidateWriteStage.RECONCILED, probe.entryId(), null, clock.instant());
@@ -450,8 +465,7 @@ public class MemoryConfirmationServiceImpl implements MemoryConfirmationService 
             ? MemoryCorrelationIds.forCandidate(candidate.id(), candidate.profileName(), scope)
             : candidate.correlationId();
     MemoryReconciliationProbe.ProbeResult probe =
-        memoryStore.probeByCorrelationId(
-            candidate.profileName(), MemoryScope.fromFactScope(scope), correlationId);
+        probe(candidate.profileName(), scope, correlationId);
     if (probe.outcome() == MemoryReconciliationProbe.ProbeOutcome.FOUND) {
       candidateStore.markApproved(
           candidate.id(), CandidateWriteStage.RECONCILED, probe.entryId(), null, clock.instant());
@@ -483,10 +497,18 @@ public class MemoryConfirmationServiceImpl implements MemoryConfirmationService 
         new MemoryFactMetadata(
             null, null, null, null, command.category(), expiresAt, current.id(), now, null, null);
     Profile profile = profileRegistry == null ? null : profileRegistry.get(profileName);
+    if (profileRegistry != null && profile == null) {
+      // 未注册 Agent 不允许手工写入：Markdown 档会落全局 memory/<profile>/，与 agents/<name>/ 读路径不一致，
+      // 表现为「写入成功但提示词 / 列表都读不到」。
+      throw new IllegalArgumentException("Agent 未注册：" + profileName);
+    }
     String entryId =
         profile == null
-            ? memoryStore.appendWithMetadata(
-                content, MemoryScope.fromFactScope(command.scope()), profileName, metadata)
+            ? withAgent(
+                profileName,
+                () ->
+                    memoryStore.appendWithMetadata(
+                        content, MemoryScope.fromFactScope(command.scope()), profileName, metadata))
             : memoryService.rememberWithMetadata(
                 content, MemoryScope.fromFactScope(command.scope()), profile, metadata);
     return new MemoryEntryRecord(
@@ -498,7 +520,9 @@ public class MemoryConfirmationServiceImpl implements MemoryConfirmationService 
     Principal current = authorizer.requireAuthenticated(principal);
     requireAgentAdmin(current, profileName);
     boolean invalidated =
-        memoryStore.invalidateEntry(profileName, entryId, current.id(), clock.instant());
+        withAgent(
+            profileName,
+            () -> memoryStore.invalidateEntry(profileName, entryId, current.id(), clock.instant()));
     if (!invalidated) {
       // 越权或不存在一律 404，避免探测其它 Agent 的条目存在性。
       throw new MemoryEntryNotFoundException();
@@ -586,6 +610,33 @@ public class MemoryConfirmationServiceImpl implements MemoryConfirmationService 
 
   private ReentrantLock lockFor(String candidateId) {
     return stripes[Math.floorMod(candidateId.hashCode(), LOCK_STRIPES)];
+  }
+
+  /** 在目标 Agent 上下文内执行探针（Markdown 档按 Agent 定文件，探到错文件即误判 NOT_FOUND）。 */
+  private MemoryReconciliationProbe.ProbeResult probe(
+      String profileName, MemoryFactScope scope, String correlationId) {
+    return withAgent(
+        profileName,
+        () ->
+            memoryStore.probeByCorrelationId(
+                profileName, MemoryScope.fromFactScope(scope), correlationId));
+  }
+
+  /**
+   * 在「当前 Agent」上下文里直接委托 store（对账探针 / 无 Profile 的写入路径）。
+   *
+   * <p>Markdown 后端按 {@code ToolExecutionContext.agentName()} 决定落 {@code agents/<name>/MEMORY.md}
+   * 还是全局 {@code memory/<profile>/MEMORY.md}；不置入就会写到与 {@code MemoryServiceImpl} 读路径不同的文件，表现为
+   * 「确认写入成功但提示词读不到」。结束后**复原**原值而非清空。
+   */
+  private static <T> T withAgent(String agentName, java.util.function.Supplier<T> action) {
+    String previous = com.sableos.core.agent.ToolExecutionContext.agentName();
+    com.sableos.core.agent.ToolExecutionContext.setAgentName(agentName);
+    try {
+      return action.get();
+    } finally {
+      com.sableos.core.agent.ToolExecutionContext.setAgentName(previous);
+    }
   }
 
   // ---------------------------------------------------------------- 鉴权

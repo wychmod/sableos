@@ -457,9 +457,14 @@ public class MarkdownMemoryStore implements LongTermMemoryStore {
     }
   }
 
-  /** 正文入库前归一化为单行：换行会破坏「一行一条」的结构；注释分隔符由 {@link Entry#parse} 的末尾定位规避。 */
+  /**
+   * 正文入库前归一化为单行，并转义 HTML 注释边界（{@code <!--} / {@code -->}）。
+   *
+   * <p>不转义时，正文里出现的 {@code -->} 会让行尾元信息注释提前闭合，下次解析就读到被截断的内容； 换行会破坏「一行一条」的结构。
+   */
   private static String normalizeContent(String content) {
-    return content.replaceAll("[\\r\\n]+", " ").strip();
+    String singleLine = content.replaceAll("[\\r\\n]+", " ").strip();
+    return singleLine.replace("<!--", "&#60;!--").replace("-->", "--&#62;");
   }
 
   /** 单行条目：日期 + 正文 + 可选元信息。 */
@@ -482,10 +487,13 @@ public class MarkdownMemoryStore implements LongTermMemoryStore {
       String content = body;
       MetaJson meta = null;
       if (metaStart >= 0 && body.endsWith(META_CLOSE)) {
-        content = body.substring(0, metaStart).strip();
         String json =
             body.substring(metaStart + META_OPEN.length(), body.length() - META_CLOSE.length());
         meta = parseMeta(json);
+        // 只有元信息真能解析时才剥离注释：JSON 非法时保留整行，避免静默吞掉用户正文。
+        if (meta != null) {
+          content = body.substring(0, metaStart).strip();
+        }
       }
       return new Entry(date, content, toMetadata(meta), meta == null ? null : meta.id());
     }
