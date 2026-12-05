@@ -163,6 +163,54 @@ public final class ContextLoader {
     return (fileName == null) ? String.valueOf(entry) : fileName.toString();
   }
 
+  /**
+   * 028：按需读取「当前 Agent 已绑定」的 Skill 正文（渐进式披露的第二段）。
+   *
+   * <p><b>强制规则</b>：Skill 名须为合法目录段；`<agentsDir>/<agentName>/skills/<skillName>` 必须是符号链接； 其真实路径须落在
+   * {@code skillsRoot} 内且目标目录含 {@code SKILL.md}。任何一项不满足即抛 {@link
+   * com.sableos.core.skill.SkillNotBoundException}。全程只读 UTF-8 文本，<b>绝不执行</b>目录内任何脚本。
+   *
+   * @param agentName 当前 Agent 名（来自 {@code ProfileContext}）
+   * @param skillName 已绑定的 Skill 名
+   * @return 剥离 frontmatter 后的正文与元信息
+   * @throws com.sableos.core.skill.SkillNotBoundException 未绑定 / 断链 / 越界 / 缺 SKILL.md
+   */
+  public com.sableos.core.skill.BoundSkillContent readBoundSkillBody(
+      String agentName, String skillName) {
+    if (agentName == null
+        || agentName.isBlank()
+        || skillName == null
+        || !com.sableos.core.agent.AgentStore.isValidName(skillName)) {
+      throw new com.sableos.core.skill.SkillNotBoundException(agentName, skillName);
+    }
+    Path link = agentsDir.resolve(agentName).resolve(SKILLS_DIR_NAME).resolve(skillName);
+    if (!Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        || !Files.isSymbolicLink(link)) {
+      throw new com.sableos.core.skill.SkillNotBoundException(agentName, skillName);
+    }
+    Path resolved;
+    Path root;
+    try {
+      resolved = link.toRealPath();
+      root = skillsRoot.toRealPath();
+    } catch (IOException e) {
+      throw new com.sableos.core.skill.SkillNotBoundException(agentName, skillName);
+    }
+    Path skillFile = resolved.resolve(SKILL_FILE_NAME);
+    if (!resolved.startsWith(root) || !Files.isRegularFile(skillFile)) {
+      throw new com.sableos.core.skill.SkillNotBoundException(agentName, skillName);
+    }
+    String markdown = readFile(skillFile);
+    Map<String, Object> frontmatter = parseFrontmatter(markdown);
+    String declaredName = asText(frontmatter.get("name"));
+    return new com.sableos.core.skill.BoundSkillContent(
+        agentName,
+        declaredName == null ? skillName : declaredName,
+        asText(frontmatter.get("description")),
+        stripFrontmatter(markdown),
+        resolved.toString());
+  }
+
   private static List<Path> listSorted(Path dir) {
     try (Stream<Path> stream = Files.list(dir)) {
       return stream.sorted().toList();

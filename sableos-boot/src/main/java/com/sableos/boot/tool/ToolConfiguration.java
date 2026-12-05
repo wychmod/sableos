@@ -136,11 +136,67 @@ public class ToolConfiguration {
     return new DuckDuckGoSearchProvider(sandbox, restClient);
   }
 
+  /**
+   * 028：MCP 客户端服务 —— 同时是全运行时唯一的 MCP 分服务状态权威源。
+   *
+   * <p>{@code ToolRegistry} 用 {@code @Lazy} 打断构造期环（Registry 需要在装配完成后调用 {@code connectAll}）。 远端 URL
+   * 在连接前再过一次沙箱（保存时已过一道），构成双道门。
+   */
   @Bean
   public McpClientService mcpClientService(
-      @Value("${workspace.root:.sableos}") String workspaceRoot) {
+      @Value("${workspace.root:.sableos}") String workspaceRoot,
+      @org.springframework.context.annotation.Lazy ToolRegistry toolRegistry,
+      com.sableos.core.mcp.McpServerConfigStore mcpServerConfigStore,
+      com.sableos.core.mcp.CredentialResolver credentialResolver,
+      com.sableos.core.security.SensitiveDataSanitizer sensitiveDataSanitizer,
+      Sandbox sandbox) {
     // 27 节：MCP 配置跟随工作区根（默认 .sableos），供 sableos.root 覆盖整机工作区。
-    return new McpClientService(new McpConfigLoader(Path.of(workspaceRoot, "mcp_servers.yaml")));
+    return new McpClientService(
+        new McpConfigLoader(Path.of(workspaceRoot, "mcp_servers.yaml")),
+        McpClientService::defaultStdioClient,
+        toolRegistry,
+        mcpServerConfigStore,
+        credentialResolver,
+        new com.sableos.tool.mcp.McpFailureSummarizer(sensitiveDataSanitizer),
+        new com.sableos.tool.mcp.McpClientService.HttpClientStreamableHttpTransportFactory(),
+        java.time.Clock.systemUTC(),
+        url ->
+            sandbox.enforce(
+                new com.sableos.tool.sandbox.SandboxAction(
+                    com.sableos.tool.sandbox.ActionType.HTTP_REQUEST, url)));
+  }
+
+  /** 028：受控凭据解析器；解析出的活跃密钥同时进入日志脱敏集合。 */
+  @Bean
+  public com.sableos.core.mcp.CredentialResolver credentialResolver(
+      @Value("${sableos.mcp.credentials:}") String ignored) {
+    return new com.sableos.core.mcp.EnvAndPropertyCredentialResolver(
+        System::getenv, java.util.Map.of());
+  }
+
+  /** 028：Skill 按需正文工具（仅当前 Agent 已绑定 Skill，路径由 ContextLoader 强校验）。 */
+  @Bean
+  public com.sableos.tool.builtin.SkillTools skillTools(
+      com.sableos.core.context.ContextLoader contextLoader) {
+    return new com.sableos.tool.builtin.SkillTools(contextLoader);
+  }
+
+  /** 028：Skill 分发编排（存储 + 校验 + 绑定扫描 + 018 管理员鉴权）。 */
+  @Bean
+  public com.sableos.core.skill.SkillDistributionService skillDistributionService(
+      com.sableos.core.skill.SkillPackageStore skillPackageStore,
+      com.sableos.core.security.AccessAuthorizer accessAuthorizer,
+      @Value("${workspace.root:.sableos}") String workspaceRoot) {
+    Path root = Path.of(workspaceRoot);
+    return new com.sableos.core.skill.DefaultSkillDistributionServiceImpl(
+        skillPackageStore,
+        new com.sableos.core.skill.SkillStagingValidator(),
+        new com.sableos.core.skill.SkillBindingScanner(
+            root.resolve("agents"), root.resolve("skills")),
+        accessAuthorizer,
+        root.resolve("skills"),
+        root.resolve(".staging").resolve("skills"),
+        java.time.Clock.systemUTC());
   }
 
   @Bean
@@ -151,6 +207,7 @@ public class ToolConfiguration {
       SearchProvider searchProvider,
       McpClientService mcpClientService,
       MemoryTools memoryTools,
+      com.sableos.tool.builtin.SkillTools skillTools,
       NotifyChannelStore notifyChannelStore,
       com.sableos.core.prompt.ToolResultRefStore toolResultRefStore,
       com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
@@ -185,6 +242,8 @@ public class ToolConfiguration {
             toolAuthorizationService, sessionToolDiscoveryState));
     // 023：受控子 Agent 委派；派工权由 DelegationService 逐次校验（默认门禁关闭时任何派工都被拒）。
     registry.registerAnnotated(new com.sableos.tool.builtin.DelegationTools(delegationService));
+    // 028：按需披露当前 Agent 已绑定 Skill 的正文（只读、路径由 ContextLoader 强制校验）。
+    registry.registerAnnotated(skillTools);
     // 28 节：notify 每次执行从全局注册表解析渠道，改渠道无需重启 Agent。
     registry.register(
         new NotifyTools(sandbox, new WebhookNotifyAdapter(restClient), notifyChannelStore));

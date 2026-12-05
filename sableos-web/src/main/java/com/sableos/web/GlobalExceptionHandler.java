@@ -360,6 +360,45 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
   }
 
+  /** 400 — Skill 包校验失败（028）：message 含首个原因码，data 为结构化校验报告（仅问题码与相对路径）。 */
+  @ExceptionHandler(com.sableos.core.skill.SkillValidationException.class)
+  public ResponseEntity<ApiResponse<com.sableos.core.skill.SkillValidationReport>>
+      handleSkillValidation(com.sableos.core.skill.SkillValidationException ex) {
+    LOG.warn("Skill validation failed: {}", sanitize(ex.getMessage()));
+    return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(ApiResponse.error(400, ex.getMessage(), ex.report()));
+  }
+
+  /** 409 — 同名同版本重复导入（028）。 */
+  @ExceptionHandler(com.sableos.core.skill.SkillDuplicateVersionException.class)
+  public ResponseEntity<ApiResponse<Void>> handleSkillDuplicate(
+      com.sableos.core.skill.SkillDuplicateVersionException ex) {
+    LOG.warn("Skill duplicate version: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /** 409 — 删除仍被引用的 Skill（028）：data 含受影响 Agent 列表。 */
+  @ExceptionHandler(com.sableos.core.skill.SkillInUseException.class)
+  public ResponseEntity<ApiResponse<java.util.Map<String, Object>>> handleSkillInUse(
+      com.sableos.core.skill.SkillInUseException ex) {
+    LOG.warn("Skill in use: {}", sanitize(ex.getMessage()));
+    java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+    data.put("skillName", ex.skillName());
+    data.put("boundAgents", ex.boundAgents());
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(ApiResponse.error(409, ex.getMessage(), data));
+  }
+
+  /** 403 — 动作未通过沙箱白名单（028 管理端点保存 MCP URL 时的域名预检）。message 固定安全说明，不反射输入。 */
+  @ExceptionHandler(com.sableos.tool.sandbox.SandboxViolationException.class)
+  public ResponseEntity<ApiResponse<Void>> handleSandboxViolation(
+      com.sableos.tool.sandbox.SandboxViolationException ex) {
+    LOG.warn("Sandbox violation: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.FORBIDDEN, "目标不在允许连接范围（域名白名单）");
+  }
+
   /** 409 — 定位冲突：同一名称匹配多个实体等。 */
   @ExceptionHandler(ConflictException.class)
   public ResponseEntity<ApiResponse<Void>> handleConflict(ConflictException ex) {

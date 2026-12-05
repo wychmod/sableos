@@ -100,12 +100,17 @@ class ToolSandboxWiringTest {
               TEAM_TASK_EXEMPTION),
           Map.entry(
               "com.sableos.tool.builtin.TeamTaskTools.teamTaskUpdate(java.lang.String, long, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.lang.String)",
-              TEAM_TASK_EXEMPTION));
+              TEAM_TASK_EXEMPTION),
+          Map.entry(
+              "com.sableos.tool.builtin.SkillTools.loadSkillBody(java.lang.String)",
+              "028：仅按当前 Profile 对应 Agent 的受控相对软链接读取 .sableos/skills/<name>/SKILL.md 正文，"
+                  + "路径边界与软链接归属由 ContextLoader.readBoundSkillBody 强制校验，不接受任意文件路径且不触发脚本；"
+                  + "若把公共 skills 根加入全局 FILE_READ 白名单，反而会破坏按 Agent 隔离（未绑定的 Agent 可越权读取）"));
 
   /**
    * 扫描到的 {@code @Tool} 方法数下限。低于它说明包名或注解换过、规则正在空转（"零目标通过"），比断言失败更危险。 新增工具不必改此数；若某次重构让计数下降，须先确认不是漏注册。
    */
-  private static final int MIN_EXPECTED_TOOL_METHODS = 19;
+  private static final int MIN_EXPECTED_TOOL_METHODS = 20;
 
   private static JavaClasses builtinClasses;
 

@@ -26,7 +26,14 @@ public class McpToolAdapter implements SableTool {
 
   private final McpSyncClient client;
   private final McpSchema.Tool tool;
+  private final com.sableos.core.security.SensitiveDataSanitizer sanitizer;
 
+  /** 无脱敏器的兼容构造（既有调用方与单测）。 */
+  public McpToolAdapter(McpSyncClient client, McpSchema.Tool tool) {
+    this(client, tool, null);
+  }
+
+  /** 028：带脱敏器的构造。远端异常与工具错误输出一律先脱敏再返回，确保假凭据不进入模型上下文、SSE 事件或日志。 */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
@@ -34,9 +41,13 @@ public class McpToolAdapter implements SableTool {
               + "并非把可变内部表示暴露出去（本类无返回该字段的 getter，execute 只在方法栈内使用）；"
               + "连接生命周期由 McpClientService 统一管理，适配器不拥有也不变更它。"
               + "撤销条件：一旦本类新增暴露 client 的 getter，或对其做原地可变配置，须重新评估并移除本抑制。")
-  public McpToolAdapter(McpSyncClient client, McpSchema.Tool tool) {
+  public McpToolAdapter(
+      McpSyncClient client,
+      McpSchema.Tool tool,
+      com.sableos.core.security.SensitiveDataSanitizer sanitizer) {
     this.client = client;
     this.tool = tool;
+    this.sanitizer = sanitizer;
   }
 
   @Override
@@ -64,13 +75,25 @@ public class McpToolAdapter implements SableTool {
         input == null
             ? Map.of()
             : MAPPER.convertValue(input, new TypeReference<Map<String, Object>>() {});
-    McpSchema.CallToolResult result =
-        client.callTool(new McpSchema.CallToolRequest(tool.name(), args));
-    String content = renderContent(result);
+    McpSchema.CallToolResult result;
+    try {
+      result = client.callTool(new McpSchema.CallToolRequest(tool.name(), args));
+    } catch (RuntimeException transportFailure) {
+      return ToolResult.failure("MCP 调用失败: " + sanitize(transportFailure.getMessage()), true);
+    }
+    String content = sanitize(renderContent(result));
     if (Boolean.TRUE.equals(result.isError())) {
       return ToolResult.failure("MCP 调用失败: " + content, true);
     }
     return ToolResult.success(content);
+  }
+
+  /** 028：错误与输出统一脱敏（远端可能在错误体里回显请求头）。 */
+  private String sanitize(String raw) {
+    if (sanitizer == null || raw == null) {
+      return raw == null ? "" : raw;
+    }
+    return sanitizer.sanitize(raw).text();
   }
 
   private static String renderContent(McpSchema.CallToolResult result) {
