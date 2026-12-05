@@ -2,6 +2,8 @@ package com.sableos.tool.builtin;
 
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
+import com.sableos.core.task.SessionTodoItem;
+import com.sableos.core.task.SessionTodoStore;
 import com.sableos.core.tool.SideEffectClass;
 import com.sableos.core.tool.ToolAttributes;
 import com.sableos.core.trace.TraceContext;
@@ -16,14 +18,19 @@ import org.springframework.ai.tool.annotation.ToolParam;
  *
  * <p>每次调用传入完整列表，服务端整表覆盖，不做增量合并。清单只出现在本次工具结果里，不注入 system prompt。拿不到当前会话或当前 Profile 时直接失败，不写到某个全局桶。
  *
- * <p>本工具不碰文件、进程或网络，因此没有 {@code Sandbox} 目标。审计仍由 {@code ToolExecutor} 落 {@code
- * tool_invocations}，这里不写库、不写日志。
+ * <p>024 起存储上提为 {@link SessionTodoStore}（生产实现落 {@code session_todos} 表，跨重启可恢复）； {@code @Tool}
+ * 名、参数、校验与渲染格式 100% 不变，{@link TodoStore} 构造保留以兼容既有调用方与测试。
+ *
+ * <p>本工具只读写当前会话的清单存储，不碰文件、进程或网络，因此没有 {@code Sandbox} 目标。审计仍由 {@code ToolExecutor} 落 {@code
+ * tool_invocations}，这里不写日志。
  */
 public class TodoTools {
 
-  private final TodoStore store;
+  private final SessionTodoStore store;
 
   /**
+   * 024 之前既有构造：把 {@link TodoStore} 适配成 {@link SessionTodoStore}。
+   *
    * @param store 按会话分桶的清单存储；本类只持有协作者引用，没有返回它的 getter
    */
   @SuppressFBWarnings(
@@ -32,6 +39,18 @@ public class TodoTools {
           "确认误报：TodoStore 是注入的协作者引用，本类不暴露它、也不返回其内部集合；"
               + "共享同一份存储正是按 sessionId 分桶的设计。撤销条件：新增暴露该字段的 getter。")
   public TodoTools(TodoStore store) {
+    this.store = new TodoStoreSessionAdapter(store);
+  }
+
+  /**
+   * 024：直接注入持久化清单存储。
+   *
+   * @param store 按会话隔离的清单持久化端口
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "确认误报：SessionTodoStore 是注入的协作者引用，本类不暴露它、也不返回其内部集合。" + "撤销条件：新增暴露该字段的 getter。")
+  public TodoTools(SessionTodoStore store) {
     this.store = store;
   }
 
@@ -40,8 +59,16 @@ public class TodoTools {
   public String todoWrite(@ToolParam(description = "任务列表，整体替换旧清单") List<TodoItem> todos) {
     String sessionId = currentSessionId();
     validate(todos);
-    store.replace(sessionId, todos);
+    store.replace(sessionId, toSessionItems(todos));
     return render(todos);
+  }
+
+  private static List<SessionTodoItem> toSessionItems(List<TodoItem> todos) {
+    List<SessionTodoItem> items = new ArrayList<>(todos.size());
+    for (TodoItem item : todos) {
+      items.add(new SessionTodoItem(item.content(), item.status(), item.activeForm()));
+    }
+    return List.copyOf(items);
   }
 
   /**

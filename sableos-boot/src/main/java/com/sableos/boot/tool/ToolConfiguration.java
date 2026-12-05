@@ -5,7 +5,6 @@ import com.sableos.memory.tool.MemoryTools;
 import com.sableos.tool.ToolRegistry;
 import com.sableos.tool.builtin.FileTools;
 import com.sableos.tool.builtin.HttpTools;
-import com.sableos.tool.builtin.InMemoryTodoStore;
 import com.sableos.tool.builtin.InteractionTools;
 import com.sableos.tool.builtin.NotifyTools;
 import com.sableos.tool.builtin.ShellTools;
@@ -156,6 +155,8 @@ public class ToolConfiguration {
       com.sableos.core.prompt.ToolResultRefStore toolResultRefStore,
       com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
       com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState,
+      com.sableos.core.task.SessionTodoStore sessionTodoStore,
+      com.sableos.core.task.TeamTaskService teamTaskService,
       @org.springframework.context.annotation.Lazy
           com.sableos.core.delegation.DelegationService delegationService) {
     ToolRegistry registry = new ToolRegistry();
@@ -166,8 +167,10 @@ public class ToolConfiguration {
     registry.registerAnnotated(new WebSearchTools(searchProvider));
     // 手动跟随重定向，每一跳都再 enforce；客户端本身仍禁止自动跳转。
     registry.registerAnnotated(new WebFetchTools(sandbox, restClient));
-    // 任务清单按当前会话放内存，不落库；工具自己拒绝缺失的会话 / Profile。
-    registry.registerAnnotated(new TodoTools(new InMemoryTodoStore()));
+    // 024：任务清单按当前会话持久化到 session_todos（跨重启可恢复）；工具自己拒绝缺失的会话 / Profile。
+    registry.registerAnnotated(new TodoTools(sessionTodoStore));
+    // 024：共享团队任务与 todo_write 严格隔离，只按单项 taskId 读写，绝不整表覆盖。
+    registry.registerAnnotated(new com.sableos.tool.builtin.TeamTaskTools(teamTaskService));
     // 019：按当前会话读取被预算压缩的大工具结果原文（只读、会话硬锁定）。
     registry.registerAnnotated(new com.sableos.tool.builtin.ToolResultRefTools(toolResultRefStore));
     // 021：按需发现工具，候选集永远经授权过滤；未启用发现的 Profile 不会把它发给模型。

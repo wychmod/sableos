@@ -13,6 +13,8 @@ import com.sableos.core.sandbox.SandboxWhitelistStore;
 import com.sableos.core.scheduler.ScheduledTaskStore;
 import com.sableos.core.security.Principal;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.task.SessionTodoStore;
+import com.sableos.core.task.TeamTaskStore;
 import com.sableos.core.terminal.SequentialTerminalInputArbiter;
 import com.sableos.core.terminal.ShortcutCommandRegistry;
 import com.sableos.core.terminal.TerminalInputArbiter;
@@ -27,6 +29,12 @@ import com.sableos.storage.sandbox.SandboxWhitelistSeedRepository;
 import com.sableos.storage.scheduler.JpaScheduledTaskStore;
 import com.sableos.storage.scheduler.ScheduledTaskRepository;
 import com.sableos.storage.scheduler.TaskExecutionRepository;
+import com.sableos.storage.task.JpaSessionTodoStore;
+import com.sableos.storage.task.JpaTeamTaskStore;
+import com.sableos.storage.task.SessionTodoRepository;
+import com.sableos.storage.task.TeamTaskAuditRepository;
+import com.sableos.storage.task.TeamTaskDependencyRepository;
+import com.sableos.storage.task.TeamTaskRepository;
 import com.sableos.tool.sandbox.FileSandboxProperties;
 import com.sableos.tool.sandbox.HttpSandboxProperties;
 import com.sableos.tool.sandbox.Sandbox;
@@ -34,6 +42,8 @@ import com.sableos.tool.sandbox.ShellSandboxProperties;
 import com.sableos.tool.sandbox.WhitelistFileReadAllowance;
 import com.sableos.tool.sandbox.WhitelistSandbox;
 import java.nio.file.Path;
+import java.time.Clock;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.autoconfigure.domain.EntityScan;
@@ -41,6 +51,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * 重命令（chat/serve/gateway）的 Spring 装配根（18 节，对齐 oryxos {@code OryxOsRuntime}）。轻命令不进这里。
@@ -113,6 +124,24 @@ public class SableOsRuntime {
       SandboxWhitelistEntryRepository entryRepository,
       SandboxWhitelistSeedRepository seedRepository) {
     return new JpaSandboxWhitelistStore(entryRepository, seedRepository);
+  }
+
+  /** 会话任务清单持久化（024）：按 sessionId 隔离，跨重启可恢复；与共享任务三张表物理隔离。 */
+  @Bean
+  public SessionTodoStore sessionTodoStore(
+      SessionTodoRepository repository, ObjectProvider<Clock> clockProvider) {
+    return new JpaSessionTodoStore(repository, clockProvider.getIfAvailable(Clock::systemUTC));
+  }
+
+  /** 共享团队任务持久化（024）：条件版本 CAS + 依赖边 + 审计同事务落库。 */
+  @Bean
+  public TeamTaskStore teamTaskStore(
+      TeamTaskRepository taskRepository,
+      TeamTaskDependencyRepository dependencyRepository,
+      TeamTaskAuditRepository auditRepository,
+      PlatformTransactionManager transactionManager) {
+    return new JpaTeamTaskStore(
+        taskRepository, dependencyRepository, auditRepository, transactionManager);
   }
 
   /**

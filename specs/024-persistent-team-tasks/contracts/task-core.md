@@ -104,6 +104,7 @@ public enum TaskAction {
   CLAIM,
   UPDATE,
   ADJUST_DEPENDENCIES,
+  CANCEL, // 取消任务进入 CANCELLED 终态；要求 LEAD
   RECONCILE
 }
 
@@ -207,8 +208,23 @@ import java.util.Optional;
 
 public interface TeamTaskStore {
 
+  /**
+   * 创建结果。
+   *
+   * <p>幂等键的最终裁决是数据库唯一索引 (scope_id, idempotency_key)：并发同键请求中落败的一方由存储层回查既有审计行，
+   * 通过 conflictingAudit 上报，由服务层比对指纹后判定是安全重放还是键冲突。
+   */
+  record CreateResult(TeamTask task, TeamTaskAuditEntry conflictingAudit) {
+    boolean created(); // task != null
+  }
+
+  /** 条件更新结果。task == null 且 conflictingAudit == null 表示 CAS 未命中（版本冲突）。 */
+  record UpdateResult(TeamTask task, TeamTaskAuditEntry conflictingAudit) {
+    boolean updated(); // task != null
+  }
+
   /** 事务内插入新任务、依赖边与 CREATED 审计记录（含可选 idempotencyKey）。 */
-  TeamTask create(
+  CreateResult create(
       TeamTask task,
       List<TeamTaskDependency> dependencies,
       TeamTaskAuditEntry auditEntry);
@@ -224,9 +240,9 @@ public interface TeamTaskStore {
   /**
    * 事务内执行行级条件 CAS 更新（WHERE task_id = ? AND version = ?）。
    * 若 {@code replaceDependencies} 非空，在同一事务内替换该任务的依赖边。
-   * 同步落库 {@code auditEntry}；命中 0 行返回 {@code Optional.empty()}（调用方转抛 TaskConflictException）。
+   * 同步落库 {@code auditEntry}；命中 0 行返回 {@code updated() == false}（调用方转抛 TaskConflictException）。
    */
-  Optional<TeamTask> compareAndUpdate(
+  UpdateResult compareAndUpdate(
       String taskId,
       long expectedVersion,
       TeamTask updatedState,
