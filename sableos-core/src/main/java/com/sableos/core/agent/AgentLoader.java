@@ -1,5 +1,7 @@
 package com.sableos.core.agent;
 
+import com.sableos.core.memory.MemoryExtractionConfig;
+import com.sableos.core.memory.SensitiveExtractionPolicy;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
 import java.io.IOException;
@@ -203,6 +205,8 @@ public class AgentLoader {
     Profile.ToolDiscoveryConfig toolDiscovery =
         parseToolDiscovery(frontmatter.get("tool_discovery"), tools);
     Profile.DelegationConfig delegation = parseDelegation(frontmatter.get("delegation"), name);
+    MemoryExtractionConfig memoryExtraction =
+        parseMemoryExtraction(frontmatter.get("memory_extraction"), name);
 
     return new Profile(
         name,
@@ -216,7 +220,77 @@ public class AgentLoader {
         asTextList(frontmatter.get("bootstrap")),
         settings,
         toolDiscovery,
-        delegation);
+        delegation,
+        memoryExtraction);
+  }
+
+  /** {@code memory_extraction} 段键名（PMD 常量规则；全类只此一处拼写）。 */
+  private static final String KEY_MEMEX_ENABLED = "enabled";
+
+  private static final String KEY_MEMEX_PROVIDER = "provider";
+  private static final String KEY_MEMEX_MODEL = "model";
+  private static final String KEY_MEMEX_ALLOWED_CHANNELS = "allowed_channels";
+  private static final String KEY_MEMEX_ALLOWED_VISIBILITIES = "allowed_visibilities";
+  private static final String KEY_MEMEX_DEFAULT_TTL_DAYS = "default_ttl_days";
+  private static final String KEY_MEMEX_MAX_CANDIDATES = "max_candidates_per_run";
+  private static final String KEY_MEMEX_SENSITIVE_POLICY = "sensitive_policy";
+
+  /**
+   * 027：解析可选 {@code memory_extraction} 段。缺失时派生为 {@link MemoryExtractionConfig#disabled()}，对既有
+   * {@code AGENT.md} 100% 向后兼容；结构违规抛 {@link IllegalArgumentException}（与本类既有单目录容错一致）。
+   */
+  private static MemoryExtractionConfig parseMemoryExtraction(Object value, String agentName) {
+    Map<String, Object> extractionMap = asMap(value);
+    if (extractionMap == null) {
+      return MemoryExtractionConfig.disabled();
+    }
+    boolean enabled = Boolean.TRUE.equals(extractionMap.get(KEY_MEMEX_ENABLED));
+    Integer defaultTtlDays = intValue(extractionMap.get(KEY_MEMEX_DEFAULT_TTL_DAYS));
+    if (defaultTtlDays != null && defaultTtlDays < 1) {
+      throw new IllegalArgumentException(
+          "Agent " + agentName + " 的 memory_extraction.default_ttl_days 必须为正整数");
+    }
+    Integer maxCandidates = intValue(extractionMap.get(KEY_MEMEX_MAX_CANDIDATES));
+    boolean maxCandidatesOutOfRange =
+        maxCandidates != null
+            && (maxCandidates < 1 || maxCandidates > MemoryExtractionConfig.HARD_MAX_CANDIDATES);
+    if (maxCandidatesOutOfRange) {
+      throw new IllegalArgumentException(
+          "Agent "
+              + agentName
+              + " 的 memory_extraction.max_candidates_per_run 必须在 1.."
+              + MemoryExtractionConfig.HARD_MAX_CANDIDATES
+              + " 之间");
+    }
+    SensitiveExtractionPolicy policy =
+        parseSensitivePolicy(extractionMap.get(KEY_MEMEX_SENSITIVE_POLICY), agentName);
+    return new MemoryExtractionConfig(
+        enabled,
+        asText(extractionMap.get(KEY_MEMEX_PROVIDER)),
+        asText(extractionMap.get(KEY_MEMEX_MODEL)),
+        new java.util.LinkedHashSet<>(asTextList(extractionMap.get(KEY_MEMEX_ALLOWED_CHANNELS))),
+        new java.util.LinkedHashSet<>(
+            asTextList(extractionMap.get(KEY_MEMEX_ALLOWED_VISIBILITIES))),
+        defaultTtlDays,
+        maxCandidates == null ? MemoryExtractionConfig.DEFAULT_MAX_CANDIDATES : maxCandidates,
+        policy);
+  }
+
+  private static SensitiveExtractionPolicy parseSensitivePolicy(Object value, String agentName) {
+    String text = asText(value);
+    if (text == null) {
+      return SensitiveExtractionPolicy.FLAG_FOR_REVIEW;
+    }
+    try {
+      return SensitiveExtractionPolicy.valueOf(text.toUpperCase(java.util.Locale.ROOT));
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(
+          "Agent "
+              + agentName
+              + " 的 memory_extraction.sensitive_policy 必须是 SKIP 或 FLAG_FOR_REVIEW，收到: "
+              + text,
+          e);
+    }
   }
 
   /** {@code delegation} 段键名（PMD 常量规则；全类只此一处拼写）。 */

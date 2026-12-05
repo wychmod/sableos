@@ -150,8 +150,20 @@ public class ReactConfiguration {
       SessionStore sessionStore,
       RunCoordinator runCoordinator,
       com.sableos.core.interaction.InteractionStore interactionStore,
-      java.time.Clock clock) {
+      java.time.Clock clock,
+      org.springframework.beans.factory.ObjectProvider<com.sableos.core.memory.MemoryExtractor>
+          memoryExtractor) {
+    // 027：把终态后候选提取挂成单向监听器；提取器缺席时监听器为 null，既有行为不变。
+    com.sableos.core.memory.MemoryExtractor extractor = memoryExtractor.getIfAvailable();
+    com.sableos.core.memory.PostRunMemoryExtractionListener listener =
+        extractor == null ? null : extractor::submitAsync;
     return new AgentService(
-        profileRegistry, reActLoop, sessionStore, runCoordinator, interactionStore, clock);
+        profileRegistry,
+        reActLoop,
+        sessionStore,
+        runCoordinator,
+        interactionStore,
+        clock,
+        listener);
   }
 }

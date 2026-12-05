@@ -12,4 +12,18 @@ public interface MemoryProvider {
 
   /** 本次 Profile 的长期记忆段文本；无记忆返回 null（或空白）。 */
   String memorySection(Profile profile);
+
+  /**
+   * 027 按需召回扩展（default 向后兼容）。
+   *
+   * <ul>
+   *   <li>CORE 分区永不截断；已过期核心事实保留原文并标注 {@code [已过期·待复核]}。
+   *   <li>ARCHIVAL 分区按 {@code query.taskText()} 相关性 × 来源有效性 × 未过期打分精选；过期 / 作废与跨 Agent 一律排除。
+   * </ul>
+   *
+   * <p>旧实现不重写本方法时行为与改动前完全一致。
+   */
+  default String memorySection(Profile profile, MemoryRecallQuery query) {
+    return memorySection(profile);
+  }
 }

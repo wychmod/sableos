@@ -1,6 +1,6 @@
 # SableOS 018–034 串行开发待办
 
-> 当前进度 **9 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
+> 当前进度 **10 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
 
 ## 1. 开发顺序
 
@@ -41,9 +41,9 @@
 
 ### 第三批 · 记忆、依赖与试跑
 
-- [ ] **10 · 027 自动记忆候选与按需召回** — 前置 018、019 · **V15**
+- [x] **10 · 027 自动记忆候选与按需召回** — 前置 018、019 · **V15**
 
-  演示异步候选、人工确认、按需召回及失效。验收重复确认、失败重试、重启对账和 Agent 隔离，核对提取失败时主运行终态仍可回查。[实施计划](027-memory-candidates-recall/plan.md) · [验收指南](027-memory-candidates-recall/quickstart.md)
+  演示异步候选、人工确认、按需召回及失效。验收重复确认、失败重试、重启对账和 Agent 隔离，核对提取失败时主运行终态仍可回查。[实施计划](027-memory-candidates-recall/plan.md) · [验收指南](027-memory-candidates-recall/quickstart.md) · [验收报告](027-memory-candidates-recall/acceptance-report.md)
 - [ ] **11 · 028 Skill 分发与远端 MCP** — 前置 018、021 · **V16**
 
   验收 Skill 包导入与绑定、引用中的删除保护、本地与远端 MCP 服务共存，以及撤权或失联后的工具限制。连接状态快照供 031 读取。[实施计划](028-skill-distribution-remote-mcp/plan.md) · [验收指南](028-skill-distribution-remote-mcp/quickstart.md)

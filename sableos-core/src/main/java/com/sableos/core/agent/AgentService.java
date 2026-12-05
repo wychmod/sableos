@@ -14,6 +14,8 @@ import com.sableos.core.interaction.ResolvedTarget;
 import com.sableos.core.interaction.RunInteraction;
 import com.sableos.core.interaction.RunSuspendException;
 import com.sableos.core.interaction.SuspendedRunState;
+import com.sableos.core.memory.MemoryExtractor;
+import com.sableos.core.memory.PostRunMemoryExtractionListener;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.profile.ProfileRegistry;
@@ -21,6 +23,8 @@ import com.sableos.core.react.ReActLoop;
 import com.sableos.core.run.RunCancelledException;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunMode;
+import com.sableos.core.run.RunStatus;
 import com.sableos.core.run.RunTimedOutException;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionStore;
@@ -36,6 +40,8 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * 统一处理入口（FR-011）：三种触发源（CLI / Web / 定时）复用同一入口。
@@ -47,6 +53,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * 保证「外层入口已开 链路则复用、否则新开根链路」（research D-06）。两个作用域与 {@code ProfileContext} 收口于同一处，异常也清。
  */
 public final class AgentService {
+
+  private static final Logger LOG = LoggerFactory.getLogger(AgentService.class);
 
   /**
    * 会话级串行化锁的分条数（条纹锁）。
@@ -68,6 +76,9 @@ public final class AgentService {
   private final InteractionStore interactionStore;
   private final Clock clock;
   private final ObjectMapper suspensionMapper;
+
+  /** 027：终态后候选提取钩子；null 时完全不影响既有行为。 */
+  private final PostRunMemoryExtractionListener memoryExtractionListener;
 
   /** 条纹锁：按下标取，永不增长，无需清理。 */
   private final ReentrantLock[] sessionLocks = new ReentrantLock[LOCK_STRIPES];
@@ -128,12 +139,33 @@ public final class AgentService {
       RunCoordinator runCoordinator,
       InteractionStore interactionStore,
       Clock clock) {
+    this(profileRegistry, reActLoop, sessionStore, runCoordinator, interactionStore, clock, null);
+  }
+
+  /**
+   * 027 完整装配：额外注入终态后候选提取钩子。
+   *
+   * @param memoryExtractionListener 终态后触发；可为 null（既有行为完全不变）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：全部参数均为注入的协作者引用，本类不暴露它们也不返回其内部集合。" + "撤销条件：新增暴露这些字段的 getter 或 public 字段。")
+  public AgentService(
+      ProfileRegistry profileRegistry,
+      ReActLoop reActLoop,
+      SessionStore sessionStore,
+      RunCoordinator runCoordinator,
+      InteractionStore interactionStore,
+      Clock clock,
+      PostRunMemoryExtractionListener memoryExtractionListener) {
     this.profileRegistry = profileRegistry;
     this.reActLoop = reActLoop;
     this.sessionStore = sessionStore;
     this.runCoordinator = runCoordinator;
     this.interactionStore = interactionStore;
     this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.memoryExtractionListener = memoryExtractionListener;
     this.suspensionMapper =
         new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     for (int i = 0; i < LOCK_STRIPES; i++) {
@@ -236,6 +268,7 @@ public final class AgentService {
     if (queued) {
       runCoordinator.complete(runId);
     }
+    notifyMemoryExtraction(session, profile, runId);
     return reply;
   }
 
@@ -312,7 +345,33 @@ public final class AgentService {
     }
     sessionStore.save(session);
     runCoordinator.complete(runId);
+    notifyMemoryExtraction(session, profile, runId);
     return reply;
+  }
+
+  /**
+   * 027：主运行已终态且会话已落库后触发后台候选提取。
+   *
+   * <p><b>异常隔离是硬要求</b>：本方法吞掉一切 {@link
+   * Throwable}（仅记日志），提取提交失败、执行器饱和或提取模型故障都绝不能改写主运行的返回值、终态、事件流或会话历史。是否真的提取由 {@code MemoryExtractor}
+   * 按开关、运行模式与终态自行判定。
+   */
+  private void notifyMemoryExtraction(Session session, Profile profile, String runId) {
+    if (memoryExtractionListener == null) {
+      return;
+    }
+    try {
+      RunContext context = RunContext.current();
+      RunMode mode = context == null ? RunMode.NORMAL : context.mode();
+      memoryExtractionListener.onRunTerminated(
+          new MemoryExtractor.ExtractionRequest(
+              runId, mode, RunStatus.COMPLETED, session, profile));
+    } catch (Throwable extractionFailure) {
+      LOG.warn(
+          "记忆候选提取提交失败（不影响主运行终态）：sessionId={} runId={}",
+          session.id().replaceAll("[\r\n]", "_"),
+          runId == null ? null : runId.replaceAll("[\r\n]", "_"));
+    }
   }
 
   private void suspend(
