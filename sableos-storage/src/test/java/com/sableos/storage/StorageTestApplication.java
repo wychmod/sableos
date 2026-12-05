@@ -113,4 +113,11 @@ public class StorageTestApplication {
       ToolInvocationRepository toolInvocationRepository) {
     return new com.sableos.storage.filechange.JpaUncoveredChangeDetector(toolInvocationRepository);
   }
+
+  /** 027：记忆候选持久化（与生产一致，由配置类显式装配而非组件扫描）。 */
+  @org.springframework.context.annotation.Bean
+  public com.sableos.storage.memory.JpaMemoryCandidateStore memoryCandidateStoreBean(
+      com.sableos.storage.memory.MemoryCandidateRepository repository) {
+    return new com.sableos.storage.memory.JpaMemoryCandidateStore(repository);
+  }
 }

@@ -2,6 +2,7 @@ package com.sableos.core.prompt;
 
 import com.sableos.core.context.ContextLoader;
 import com.sableos.core.memory.MemoryProvider;
+import com.sableos.core.memory.MemoryRecallQuery;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.provider.ChatMessage;
 import com.sableos.core.provider.ProviderRequest;
@@ -243,14 +244,15 @@ public final class PromptBuilder {
         .append(TIME_PREFIX)
         .append(LocalDateTime.now(zone).format(TIME_FORMAT));
 
-    String memory = (memoryProvider == null) ? null : memoryProvider.memorySection(profile);
+    List<SessionMessage> history =
+        historyFor(session.messages(), profile.settings().maxHistoryTurns());
+    int currentTurn = currentTurnStart(history);
+
+    String memory = (memoryProvider == null) ? null : memorySection(profile, session.messages());
     if (memory != null && !memory.isBlank()) {
       content.append(SECTION_SEPARATOR).append(memory.strip());
     }
 
-    List<SessionMessage> history =
-        historyFor(session.messages(), profile.settings().maxHistoryTurns());
-    int currentTurn = currentTurnStart(history);
     for (int index = 0; index < history.size(); index++) {
       if (index == currentTurn) {
         content.append(SECTION_SEPARATOR).append(CURRENT_TASK_MARKER);
@@ -487,6 +489,30 @@ public final class PromptBuilder {
     return context.estimator().estimateText(context.providerName(), context.modelName(), text);
   }
 
+  /**
+   * 027：按当前用户任务文本向长期记忆要「按需召回」段。
+   *
+   * <p>只在存在用户消息时构造带任务文本的 {@link MemoryRecallQuery}；否则退回无查询的兼容路径。核心记忆段仍计入 019
+   * 的必需输入（永不截断），按需召回的归档段服从既有截断与预算口径。
+   */
+  private String memorySection(Profile profile, List<SessionMessage> messages) {
+    int lastUser = lastUserIndex(messages);
+    if (memoryProvider == null) {
+      return null;
+    }
+    if (lastUser < 0) {
+      return memoryProvider.memorySection(profile);
+    }
+    String taskText = text(messages.get(lastUser).content());
+    return memoryProvider.memorySection(
+        profile,
+        new MemoryRecallQuery(
+            taskText,
+            MemoryRecallQuery.DEFAULT_MAX_ENTRIES,
+            MemoryRecallQuery.DEFAULT_MAX_CHARS,
+            Instant.now()));
+  }
+
   private static BudgetBreakdown emptyBreakdown(BudgetContext context) {
     return emptyBreakdown(
         context.providerName(), context.modelName(), context.window(), context.estimator());
@@ -524,7 +550,7 @@ public final class PromptBuilder {
             + TIME_PREFIX
             + LocalDateTime.now(zone).format(TIME_FORMAT);
     String memory =
-        (memoryProvider == null) ? null : memoryProvider.memorySection(context.profile());
+        (memoryProvider == null) ? null : memorySection(context.profile(), context.messages());
     if (memory != null && memory.isBlank()) {
       memory = null;
     }

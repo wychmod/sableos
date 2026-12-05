@@ -1,5 +1,6 @@
 package com.sableos.core.profile;
 
+import com.sableos.core.memory.MemoryExtractionConfig;
 import java.util.List;
 import java.util.Set;
 
@@ -21,6 +22,7 @@ import java.util.Set;
  * @param settings 运行参数（含默认值，恒非 null）
  * @param toolDiscovery 按需工具发现配置（021，缺省 DISABLED，既有行为不变）
  * @param delegation 受控子 Agent 委派配置（023，缺省 DISABLED，既有行为不变）
+ * @param memoryExtraction 自动记忆候选提取配置（027，缺省 DISABLED，既有行为不变）
  */
 public record Profile(
     String name,
@@ -34,7 +36,8 @@ public record Profile(
     List<String> bootstrap,
     Settings settings,
     ToolDiscoveryConfig toolDiscovery,
-    DelegationConfig delegation) {
+    DelegationConfig delegation,
+    MemoryExtractionConfig memoryExtraction) {
 
   public Profile {
     // 内联 List.copyOf：SpotBugs 经 helper 间接调用无法识别不可变包装（EI_EXPOSE_REP），勿改回抽方法
@@ -46,9 +49,11 @@ public record Profile(
     settings = (settings == null) ? new Settings(null, null) : settings;
     toolDiscovery = (toolDiscovery == null) ? ToolDiscoveryConfig.DISABLED : toolDiscovery;
     delegation = (delegation == null) ? DelegationConfig.DISABLED : delegation;
+    memoryExtraction =
+        (memoryExtraction == null) ? MemoryExtractionConfig.disabled() : memoryExtraction;
   }
 
-  /** 021 前既有 10 参构造：发现与委派默认关闭。 */
+  /** 021 前既有 10 参构造：发现、委派与记忆提取默认关闭。 */
   public Profile(
       String name,
       String description,
@@ -74,7 +79,7 @@ public record Profile(
         ToolDiscoveryConfig.DISABLED);
   }
 
-  /** 023 前既有 11 参构造：委派默认关闭。 */
+  /** 023 前既有 11 参构造：委派与记忆提取默认关闭。 */
   public Profile(
       String name,
       String description,
@@ -100,6 +105,36 @@ public record Profile(
         settings,
         toolDiscovery,
         DelegationConfig.DISABLED);
+  }
+
+  /** 027 前既有 12 参构造：记忆提取默认关闭。 */
+  public Profile(
+      String name,
+      String description,
+      Identity identity,
+      ProviderRef provider,
+      List<String> tools,
+      List<String> mcpServers,
+      List<String> channels,
+      List<ScheduleConfig> schedules,
+      List<String> bootstrap,
+      Settings settings,
+      ToolDiscoveryConfig toolDiscovery,
+      DelegationConfig delegation) {
+    this(
+        name,
+        description,
+        identity,
+        provider,
+        tools,
+        mcpServers,
+        channels,
+        schedules,
+        bootstrap,
+        settings,
+        toolDiscovery,
+        delegation,
+        MemoryExtractionConfig.disabled());
   }
 
   /**

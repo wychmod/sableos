@@ -325,6 +325,41 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.NOT_FOUND, "运行不存在");
   }
 
+  /** 404 — 记忆候选不存在或不属于目标 Agent（027）。message 为固定话术。 */
+  @ExceptionHandler(com.sableos.core.memory.MemoryCandidateNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleMemoryCandidateNotFound(
+      com.sableos.core.memory.MemoryCandidateNotFoundException ex) {
+    LOG.warn("Memory candidate not found");
+    return error(HttpStatus.NOT_FOUND, ex.getMessage());
+  }
+
+  /** 404 — 长期记忆条目不存在或不属于目标 Agent（027）。message 为固定话术。 */
+  @ExceptionHandler(com.sableos.core.memory.MemoryEntryNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleMemoryEntryNotFound(
+      com.sableos.core.memory.MemoryEntryNotFoundException ex) {
+    LOG.warn("Memory entry not found");
+    return error(HttpStatus.NOT_FOUND, ex.getMessage());
+  }
+
+  /** 409 — 候选状态不允许本次操作（027）：已拒绝 / 已过期 / 正在写入 / 已以其它 scope 批准。 */
+  @ExceptionHandler(com.sableos.core.memory.MemoryCandidateConflictException.class)
+  public ResponseEntity<ApiResponse<Void>> handleMemoryCandidateConflict(
+      com.sableos.core.memory.MemoryCandidateConflictException ex) {
+    LOG.warn(
+        "Memory candidate conflict: reason={} message={}",
+        sanitize(ex.reasonCode()),
+        sanitize(ex.getMessage()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
+  /** 503 — 提交前确证长期记忆后端不可达（027）：状态已安全回退，调用方可重试。 */
+  @ExceptionHandler(com.sableos.core.memory.MemoryBackendUnavailableException.class)
+  public ResponseEntity<ApiResponse<Void>> handleMemoryBackendUnavailable(
+      com.sableos.core.memory.MemoryBackendUnavailableException ex) {
+    LOG.error("Memory backend unavailable: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+  }
+
   /** 409 — 定位冲突：同一名称匹配多个实体等。 */
   @ExceptionHandler(ConflictException.class)
   public ResponseEntity<ApiResponse<Void>> handleConflict(ConflictException ex) {

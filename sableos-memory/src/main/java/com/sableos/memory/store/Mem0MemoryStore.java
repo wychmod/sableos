@@ -3,9 +3,15 @@ package com.sableos.memory.store;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.memory.MemoryCategory;
+import com.sableos.core.memory.MemoryEntryRecord;
+import com.sableos.core.memory.MemoryFactMetadata;
+import com.sableos.core.memory.MemoryReconciliationProbe;
 import com.sableos.memory.LongTermMemoryStore;
 import com.sableos.memory.Mem0Mode;
 import com.sableos.memory.MemoryScope;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +34,11 @@ import org.springframework.web.client.RestClient;
  *
  * <p><b>scope 过滤在客户端完成</b>：两种形态的响应都带 metadata，{@code recall} 只留归档区，{@code load} 返回核心区全量 + 归档区前
  * {@value #MAX_ARCHIVE_ROWS} 条。
+ *
+ * <p><b>027 元信息</b>：{@code metadata} 载荷补充 {@code correlation_id} / {@code candidate_id} / {@code
+ * source_run_id} / {@code source_session_id} / {@code category} / {@code expires_at} / {@code
+ * confirmed_by} / {@code confirmed_at} / {@code created_at}，读取时解析 {@code id}、{@code score} 与 {@code
+ * invalidated_at}。 缺这些字段的旧记录一律按「无过期、未作废」解析，与改动前行为完全一致。
  */
 public class Mem0MemoryStore implements LongTermMemoryStore {
 
@@ -36,10 +47,12 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
   private static final String PLATFORM_ADD_URI = "/v3/memories/add/";
   private static final String PLATFORM_GET_URI = "/v3/memories/";
   private static final String PLATFORM_SEARCH_URI = "/v3/memories/search/";
+  private static final String PLATFORM_DELETE_URI = "/v3/memories/";
 
   private static final String OSS_ADD_URI = "/memories";
   private static final String OSS_GET_URI = "/memories";
   private static final String OSS_SEARCH_URI = "/search";
+  private static final String OSS_DELETE_URI = "/memories";
 
   /** Platform 单页上限。 */
   private static final int PAGE_SIZE = 200;
@@ -54,19 +67,48 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
   private static final int SEARCH_TOP_K = 50;
 
   private static final String SCOPE_KEY = "scope";
+  private static final String CID_KEY = "correlation_id";
+  private static final String CANDIDATE_KEY = "candidate_id";
+  private static final String RUN_KEY = "source_run_id";
+  private static final String SESSION_KEY = "source_session_id";
+  private static final String CATEGORY_KEY = "category";
+  private static final String EXPIRES_KEY = "expires_at";
+  private static final String CONFIRMED_BY_KEY = "confirmed_by";
+  private static final String CONFIRMED_AT_KEY = "confirmed_at";
+  private static final String CREATED_AT_KEY = "created_at";
+  private static final String INVALIDATED_AT_KEY = "invalidated_at";
+  private static final String INVALIDATED_BY_KEY = "invalidated_by";
+  private static final String EXPIRED_MARK_FORMAT = "[已过期·待复核 expiredAt=%s] ";
+  private static final String EXPIRED_CORE_NOTICE =
+      "以下标注 [已过期·待复核] 的核心记忆已超过有效期，仅供核对参考，请勿作为当前有效事实直接执行，待授权用户更新或作废。";
 
   private final RestClient restClient;
   private final String userId;
   private final Mem0Mode mode;
+  private final Clock clock;
+  private final boolean probeEnabled;
 
   public Mem0MemoryStore(RestClient restClient, String userId, Mem0Mode mode) {
+    this(restClient, userId, mode, Clock.systemUTC(), true);
+  }
+
+  public Mem0MemoryStore(
+      RestClient restClient, String userId, Mem0Mode mode, Clock clock, boolean probeEnabled) {
     this.restClient = Objects.requireNonNull(restClient, "restClient 不能为空");
     this.userId = Objects.requireNonNull(userId, "userId 不能为空");
     this.mode = Objects.requireNonNull(mode, "mode 不能为空");
+    this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.probeEnabled = probeEnabled;
   }
 
   @Override
   public void append(String content, MemoryScope scope, String profileName) {
+    appendWithMetadata(content, scope, profileName, MemoryFactMetadata.empty());
+  }
+
+  @Override
+  public String appendWithMetadata(
+      String content, MemoryScope scope, String profileName, MemoryFactMetadata metadata) {
     Objects.requireNonNull(content, "content 不能为空");
     Objects.requireNonNull(scope, "scope 不能为空");
     Objects.requireNonNull(profileName, "profileName 不能为空");
@@ -74,10 +116,16 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("messages", List.of(Map.of("role", "user", "content", content)));
     body.put("user_id", userIdOf(profileName));
-    body.put("metadata", Map.of(SCOPE_KEY, scope.name()));
+    body.put("metadata", metadataPayload(scope, metadata));
     body.put("infer", false);
 
-    restClient.post().uri(addUri()).body(body).retrieve().toBodilessEntity();
+    try {
+      restClient.post().uri(addUri()).body(body).retrieve().toBodilessEntity();
+    } catch (org.springframework.web.client.ResourceAccessException notSent) {
+      // 连接建立失败 / 请求尚未发出：可确证未写入，交由确认服务安全回退 PENDING 并可重试。
+      throw new com.sableos.core.memory.MemoryBackendUnavailableException("Mem0 后端不可达", notSent);
+    }
+    return metadata == null ? null : metadata.correlationId();
   }
 
   @Override
@@ -85,8 +133,9 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
     Objects.requireNonNull(profileName, "profileName 不能为空");
 
     List<MemoryItem> all = fetchAll(profileName);
-    String core = render(filterByScope(all, MemoryScope.CORE), Integer.MAX_VALUE);
-    String archive = render(filterByScope(all, MemoryScope.ARCHIVAL), MAX_ARCHIVE_ROWS);
+    Instant now = clock.instant();
+    String core = renderCore(filterByScope(all, MemoryScope.CORE), now);
+    String archive = renderArchive(filterByScope(all, MemoryScope.ARCHIVAL), now, MAX_ARCHIVE_ROWS);
     return (core + "\n" + archive).strip();
   }
 
@@ -102,11 +151,89 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
             .body(searchBody(keyword, profileName))
             .retrieve()
             .body(JsonNode.class);
-    // 契约四：检索会跨 scope，必须在结果侧收一次，只留归档区
+    // 契约四：检索会跨 scope，必须在结果侧收一次，只留归档区，且排除过期 / 作废
+    Instant now = clock.instant();
     return filterByScope(parseItems(response), MemoryScope.ARCHIVAL).stream()
+        .filter(item -> !isSuppressed(item, now))
         .map(MemoryItem::memory)
         .filter(Objects::nonNull)
         .toList();
+  }
+
+  @Override
+  public List<MemoryEntryRecord> loadEntries(String profileName, boolean includeInvalidated) {
+    Objects.requireNonNull(profileName, "profileName 不能为空");
+    List<MemoryEntryRecord> records = new ArrayList<>();
+    for (MemoryItem item : fetchAll(profileName)) {
+      String cid = metadataText(item, INVALIDATED_AT_KEY);
+      if (!includeInvalidated && cid != null) {
+        continue;
+      }
+      MemoryScope scope =
+          scopeOf(item).equals(MemoryScope.CORE.name()) ? MemoryScope.CORE : MemoryScope.ARCHIVAL;
+      records.add(
+          new MemoryEntryRecord(
+              item.id() == null ? fallbackId(profileName, scope, item) : item.id(),
+              profileName,
+              scope.toFactScope(),
+              item.memory(),
+              parseInstant(metadataText(item, CREATED_AT_KEY)),
+              metadataOf(item),
+              item.score()));
+    }
+    return List.copyOf(records);
+  }
+
+  @Override
+  public MemoryReconciliationProbe.ProbeResult probeByCorrelationId(
+      String profileName, MemoryScope scope, String correlationId) {
+    if (!probeEnabled) {
+      return MemoryReconciliationProbe.ProbeResult.indeterminate("回查探针已禁用");
+    }
+    if (correlationId == null || correlationId.isBlank()) {
+      return MemoryReconciliationProbe.ProbeResult.indeterminate("缺少关联键");
+    }
+    ProbeFetch result;
+    try {
+      result = fetchForProbe(profileName);
+    } catch (RuntimeException networkFailure) {
+      return MemoryReconciliationProbe.ProbeResult.indeterminate("读取 Mem0 记忆失败");
+    }
+    if (result.truncated()) {
+      // 触及分页上限时无法证明「不存在」，一律保守返回 INDETERMINATE。
+      return MemoryReconciliationProbe.ProbeResult.indeterminate("分页截断，无法证明写入证据不存在");
+    }
+    for (MemoryItem item : result.items()) {
+      if (!scope.name().equals(scopeOf(item)) && !scopeOf(item).isBlank()) {
+        continue;
+      }
+      if (correlationId.equals(metadataText(item, CID_KEY))) {
+        return MemoryReconciliationProbe.ProbeResult.found(
+            item.id() == null ? metadataText(item, CID_KEY) : item.id());
+      }
+    }
+    return MemoryReconciliationProbe.ProbeResult.notFound();
+  }
+
+  @Override
+  public boolean invalidateEntry(
+      String profileName, String entryId, String operatorId, Instant invalidatedAt) {
+    if (entryId == null || entryId.isBlank()) {
+      return false;
+    }
+    List<MemoryItem> owned;
+    try {
+      owned = fetchAll(profileName);
+    } catch (RuntimeException networkFailure) {
+      return false;
+    }
+    boolean belongs = owned.stream().anyMatch(item -> entryId.equals(item.id()));
+    if (!belongs) {
+      // 非本 Agent 归属（或不存在）：拒绝作废，避免跨 Agent 影响。
+      return false;
+    }
+    restClient.delete().uri(deleteUri(entryId)).retrieve().toBodilessEntity();
+    return true;
   }
 
   private String addUri() {
@@ -115,6 +242,11 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
 
   private String searchUri() {
     return mode == Mem0Mode.PLATFORM ? PLATFORM_SEARCH_URI : OSS_SEARCH_URI;
+  }
+
+  private String deleteUri(String entryId) {
+    String base = mode == Mem0Mode.PLATFORM ? PLATFORM_DELETE_URI : OSS_DELETE_URI;
+    return base.endsWith("/") ? base + entryId + "/" : base + "/" + entryId;
   }
 
   private Map<String, Object> searchBody(String keyword, String profileName) {
@@ -128,12 +260,59 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
     return Map.of("query", keyword, "user_id", userIdOf(profileName));
   }
 
+  private Map<String, Object> metadataPayload(MemoryScope scope, MemoryFactMetadata metadata) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put(SCOPE_KEY, scope.name());
+    payload.put(CREATED_AT_KEY, clock.instant().toString());
+    if (metadata == null) {
+      return payload;
+    }
+    putIfPresent(payload, CID_KEY, metadata.correlationId());
+    putIfPresent(payload, CANDIDATE_KEY, metadata.candidateId());
+    putIfPresent(payload, RUN_KEY, metadata.sourceRunId());
+    putIfPresent(payload, SESSION_KEY, metadata.sourceSessionId());
+    putIfPresent(
+        payload, CATEGORY_KEY, metadata.category() == null ? null : metadata.category().name());
+    putIfPresent(
+        payload,
+        EXPIRES_KEY,
+        metadata.expiresAt() == null ? null : metadata.expiresAt().toString());
+    putIfPresent(payload, CONFIRMED_BY_KEY, metadata.confirmedBy());
+    putIfPresent(
+        payload,
+        CONFIRMED_AT_KEY,
+        metadata.confirmedAt() == null ? null : metadata.confirmedAt().toString());
+    putIfPresent(
+        payload,
+        INVALIDATED_AT_KEY,
+        metadata.invalidatedAt() == null ? null : metadata.invalidatedAt().toString());
+    putIfPresent(payload, INVALIDATED_BY_KEY, metadata.invalidatedBy());
+    return payload;
+  }
+
+  private static void putIfPresent(Map<String, Object> payload, String key, String value) {
+    if (value != null) {
+      payload.put(key, value);
+    }
+  }
+
   private List<MemoryItem> fetchAll(String profileName) {
     return mode == Mem0Mode.PLATFORM ? fetchPlatform(profileName) : fetchOss(profileName);
   }
 
+  private ProbeFetch fetchForProbe(String profileName) {
+    if (mode == Mem0Mode.PLATFORM) {
+      return fetchPlatformForProbe(profileName);
+    }
+    return fetchOssForProbe(profileName);
+  }
+
   /** Platform：POST + filters + page/page_size，响应为分页信封。 */
   private List<MemoryItem> fetchPlatform(String profileName) {
+    return fetchPlatformForProbe(profileName).items();
+  }
+
+  private ProbeFetch fetchPlatformForProbe(String profileName) {
     List<MemoryItem> items = new ArrayList<>();
     for (int page = 1; page <= MAX_PAGES; page++) {
       int currentPage = page;
@@ -152,30 +331,61 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
               .body(JsonNode.class);
       List<MemoryItem> pageItems = parseItems(envelope);
       if (pageItems.isEmpty()) {
-        break;
+        return new ProbeFetch(items, false);
       }
       items.addAll(pageItems);
       if (envelope.path("next").isNull() || items.size() >= envelope.path("count").asInt(0)) {
-        break;
+        return new ProbeFetch(items, false);
+      }
+      if (page == MAX_PAGES) {
+        // 用满页数仍有下一页：数据被截断，探针不能据此断言「不存在」。
+        return new ProbeFetch(items, true);
       }
     }
-    return items;
+    return new ProbeFetch(items, false);
   }
 
   /** OSS：GET + user_id 查询，响应为数组（或带 results 的对象）。 */
   private List<MemoryItem> fetchOss(String profileName) {
-    JsonNode response =
-        restClient
-            .get()
-            .uri(
-                uriBuilder ->
-                    uriBuilder
-                        .path(OSS_GET_URI)
-                        .queryParam("user_id", userIdOf(profileName))
-                        .build())
-            .retrieve()
-            .body(JsonNode.class);
-    return parseItems(response);
+    return fetchOssForProbe(profileName).items();
+  }
+
+  /**
+   * OSS 探针抓取：按 {@code page/page_size} 分页拉取并统计是否触顶。
+   *
+   * <p><b>为什么必须分页</b>：OSS server 默认对 {@code GET /memories} 分页，单次请求只返回首页；若不分页就断言 {@code
+   * NOT_FOUND}，会把「在后续页里」的已写入事实误判为未写，触发盲目追加（违反 TC-027-05 与 §C-027 ③）。
+   */
+  private ProbeFetch fetchOssForProbe(String profileName) {
+    List<MemoryItem> items = new ArrayList<>();
+    for (int page = 1; page <= MAX_PAGES; page++) {
+      int currentPage = page;
+      JsonNode response =
+          restClient
+              .get()
+              .uri(
+                  uriBuilder ->
+                      uriBuilder
+                          .path(OSS_GET_URI)
+                          .queryParam("user_id", userIdOf(profileName))
+                          .queryParam("page", currentPage)
+                          .queryParam("page_size", PAGE_SIZE)
+                          .build())
+              .retrieve()
+              .body(JsonNode.class);
+      List<MemoryItem> pageItems = parseItems(response);
+      if (pageItems.isEmpty()) {
+        return new ProbeFetch(items, false);
+      }
+      items.addAll(pageItems);
+      if (pageItems.size() < PAGE_SIZE) {
+        return new ProbeFetch(items, false);
+      }
+      if (page == MAX_PAGES) {
+        return new ProbeFetch(items, true);
+      }
+    }
+    return new ProbeFetch(items, false);
   }
 
   /** 兼容三种响应壳：裸数组、{@code {results:[...]}}、{@code {memories:[...]}}。 */
@@ -208,14 +418,108 @@ public class Mem0MemoryStore implements LongTermMemoryStore {
     return item.metadata() == null ? "" : item.metadata().path(SCOPE_KEY).asText("");
   }
 
-  private String render(List<MemoryItem> items, int limit) {
-    return items.stream()
-        .limit(limit)
-        .map(MemoryItem::memory)
-        .filter(Objects::nonNull)
-        .collect(java.util.stream.Collectors.joining("\n"));
+  private static String metadataText(MemoryItem item, String key) {
+    if (item.metadata() == null || !item.metadata().hasNonNull(key)) {
+      return null;
+    }
+    return item.metadata().path(key).asText(null);
   }
 
+  private static MemoryFactMetadata metadataOf(MemoryItem item) {
+    return new MemoryFactMetadata(
+        metadataText(item, CANDIDATE_KEY),
+        metadataText(item, CID_KEY),
+        metadataText(item, RUN_KEY),
+        metadataText(item, SESSION_KEY),
+        parseCategory(metadataText(item, CATEGORY_KEY)),
+        parseInstant(metadataText(item, EXPIRES_KEY)),
+        metadataText(item, CONFIRMED_BY_KEY),
+        parseInstant(metadataText(item, CONFIRMED_AT_KEY)),
+        parseInstant(metadataText(item, INVALIDATED_AT_KEY)),
+        metadataText(item, INVALIDATED_BY_KEY));
+  }
+
+  private static MemoryCategory parseCategory(String value) {
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+    try {
+      return MemoryCategory.valueOf(value);
+    } catch (IllegalArgumentException unknown) {
+      return null;
+    }
+  }
+
+  private static Instant parseInstant(String value) {
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+    try {
+      return Instant.parse(value);
+    } catch (RuntimeException malformed) {
+      return null;
+    }
+  }
+
+  /** 归档区有效性：已作废或已过期一律不注入。 */
+  private static boolean isSuppressed(MemoryItem item, Instant now) {
+    if (metadataText(item, INVALIDATED_AT_KEY) != null) {
+      return true;
+    }
+    Instant expiresAt = parseInstant(metadataText(item, EXPIRES_KEY));
+    return expiresAt != null && !expiresAt.isAfter(now);
+  }
+
+  private static boolean isExpired(MemoryItem item, Instant now) {
+    Instant expiresAt = parseInstant(metadataText(item, EXPIRES_KEY));
+    return expiresAt != null && !expiresAt.isAfter(now);
+  }
+
+  /** 核心区：永不截断；已作废不注入；已过期保留原文并标注。 */
+  private String renderCore(List<MemoryItem> items, Instant now) {
+    List<String> rendered = new ArrayList<>(items.size());
+    boolean anyExpired = false;
+    for (MemoryItem item : items) {
+      if (metadataText(item, INVALIDATED_AT_KEY) != null) {
+        continue;
+      }
+      if (isExpired(item, now)) {
+        anyExpired = true;
+        rendered.add(
+            String.format(EXPIRED_MARK_FORMAT, metadataText(item, EXPIRES_KEY)) + item.memory());
+      } else if (item.memory() != null) {
+        rendered.add(item.memory());
+      }
+    }
+    if (anyExpired) {
+      rendered.add(0, EXPIRED_CORE_NOTICE);
+    }
+    return String.join("\n", rendered);
+  }
+
+  /** 归档区：已作废或已过期一律不注入。 */
+  private String renderArchive(List<MemoryItem> items, Instant now, int limit) {
+    List<String> rendered = new ArrayList<>();
+    for (MemoryItem item : items) {
+      if (rendered.size() >= limit) {
+        break;
+      }
+      if (isSuppressed(item, now) || item.memory() == null) {
+        continue;
+      }
+      rendered.add(item.memory());
+    }
+    return String.join("\n", rendered);
+  }
+
+  private static String fallbackId(String profileName, MemoryScope scope, MemoryItem item) {
+    return "mem0_"
+        + Integer.toHexString((profileName + ":" + scope.name() + ":" + item.memory()).hashCode());
+  }
+
+  /** 探针抓取结果：条目是否因分页上限被截断。 */
+  private record ProbeFetch(List<MemoryItem> items, boolean truncated) {}
+
   /** Mem0 单条记忆；未知字段由 Jackson 忽略。 */
-  record MemoryItem(String memory, JsonNode metadata) {}
+  record MemoryItem(String id, String memory, JsonNode metadata, Double score) {}
 }
