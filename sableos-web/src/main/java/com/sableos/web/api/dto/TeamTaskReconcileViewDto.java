@@ -9,7 +9,7 @@ import java.util.List;
  * @param scopeType 范围类型
  * @param workOrder 关联工单摘要，可空
  * @param tasks 逐任务对账项
- * @param recentAudit 范围内全部审计记录（按时间与流水号升序）
+ * @param recentAudit 范围内的审计记录（按时间与流水号升序，最多保留最近 500 条）
  * @param generatedAt 视图生成时间（ISO-8601）
  */
 public record TeamTaskReconcileViewDto(

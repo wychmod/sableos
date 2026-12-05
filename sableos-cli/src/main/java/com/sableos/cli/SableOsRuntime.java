@@ -129,8 +129,11 @@ public class SableOsRuntime {
   /** 会话任务清单持久化（024）：按 sessionId 隔离，跨重启可恢复；与共享任务三张表物理隔离。 */
   @Bean
   public SessionTodoStore sessionTodoStore(
-      SessionTodoRepository repository, ObjectProvider<Clock> clockProvider) {
-    return new JpaSessionTodoStore(repository, clockProvider.getIfAvailable(Clock::systemUTC));
+      SessionTodoRepository repository,
+      ObjectProvider<Clock> clockProvider,
+      PlatformTransactionManager transactionManager) {
+    return new JpaSessionTodoStore(
+        repository, clockProvider.getIfAvailable(Clock::systemUTC), transactionManager);
   }
 
   /** 共享团队任务持久化（024）：条件版本 CAS + 依赖边 + 审计同事务落库。 */

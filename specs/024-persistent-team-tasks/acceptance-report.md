@@ -2,7 +2,7 @@
 
 **Feature**: `024-persistent-team-tasks` · **验收日期**: 2026-12-05 · **分支**: `024-persistent-team-tasks`
 
-**结论**：**全部必验用例实跑通过，H0–H6 有据可查。** `mvn -B clean verify` 全绿（**1046 项测试，0 失败 0 错误 0 跳过**，10 个模块 SpotBugs `BugInstance size is 0`）。
+**结论**：**全部必验用例实跑通过，H0–H6 有据可查。** `mvn -B clean verify` 全绿（**1052 项测试，0 失败 0 错误 0 跳过**，10 个模块 SpotBugs `BugInstance size is 0`）。
 
 ## H0 开工与依赖
 
@@ -83,7 +83,7 @@ mvn -B spotless:apply
 mvn -B clean verify -Dowasp.skip=true
 ```
 
-实跑结果：**BUILD SUCCESS，10 个模块全绿，1046 项测试**（0 失败 / 0 错误 / 0 跳过），Spotless / Checkstyle / PMD（8 个 `ali-*` ruleset）/ SpotBugs+findsecbugs 全部 `BugInstance size is 0`。本规格没有新增 `@Tag("integration")` 用例，默认构建即覆盖全部必验断言。独立 OWASP Dependency-Check job 由 CI 强制执行（本地按 `AGENTS.md` §5.3 结论默认 `-Dowasp.skip=true`）。
+实跑结果：**BUILD SUCCESS，10 个模块全绿，1052 项测试**（0 失败 / 0 错误 / 0 跳过），Spotless / Checkstyle / PMD（8 个 `ali-*` ruleset）/ SpotBugs+findsecbugs 全部 `BugInstance size is 0`。本规格没有新增 `@Tag("integration")` 用例，默认构建即覆盖全部必验断言。独立 OWASP Dependency-Check job 由 CI 强制执行（本地按 `AGENTS.md` §5.3 结论默认 `-Dowasp.skip=true`）。
 
 ## H6 验收与留证
 
@@ -123,6 +123,11 @@ mvn -B clean verify -Dowasp.skip=true
 | TC-024-04 | 失权后历史审计仍可由范围内成员追溯 | `DefaultTeamTaskServiceImplTest.auditRemainsTraceableAfterPermissionChange` |
 | TC-024-04 | 整机：同幂等键经 HTTP 重试零重复任务 | `PersistentTeamTasksIntegrationTest.idempotentCreateOverHttpProducesNoDuplicate` |
 | TC-024-04 | 工具层缺可信主体一律拒绝，绝不回退匿名 | `TeamTaskToolsTest.missingPrincipalIsRejected` / `anonymousPrincipalIsRejected` |
+| TC-024-02 | 取消 / 指派 / 调整依赖仅 `LEAD`——负责人本人（`MEMBER`）三项全部 403，同批动作 `LEAD` 放行 | `DefaultTeamTaskServiceImplTest.cancelAssignAndDependencyAdjustAreLeadOnly` |
+| TC-024-02 | 范围类型一致性：`WORK_ORDER` 必须指向真实工单、`TEAM` 不得带 `workOrderId`、同范围不得混类型 | `DefaultTeamTaskServiceImplTest.scopeTypeMustMatchTheRealScope` / `PersistentTeamTasksIntegrationTest.workOrderScopeWithoutRealWorkOrderIsRejected` |
+| TC-024-02 | 关联子运行必须归属本人或范围 `LEAD`；`MEMBER` 挂他人 / 不存在的运行 403，任务状态与版本不变 | `DefaultTeamTaskServiceImplTest.childRunMustBelongToActorOrLead` |
+| TC-024-02 | 离开 `BLOCKED` 后阻塞原因不残留，任务视图与对账视图口径一致 | `DefaultTeamTaskServiceImplTest.blockedReasonIsClearedWhenLeavingBlocked` |
+| TC-024-01 | 首次并发写同一会话：主键冲突 / `SQLITE_BUSY_SNAPSHOT` 后换新事务重读改走 `UPDATE`，收敛为单行 | `JpaSessionTodoStoreTest.concurrentFirstWriteConvergesToSingleRow` |
 
 ### 额外加固用例
 
@@ -134,16 +139,16 @@ mvn -B clean verify -Dowasp.skip=true
 
 | 模块 | 024 前 | 024 后 | 新增 |
 | --- | --- | --- | --- |
-| sableos-core | 323 | **346** | +23 |
+| sableos-core | 323 | **350** | +27 |
 | sableos-provider | 43 | 43 | 0 |
 | sableos-tool | 234 | **240** | +6 |
-| sableos-storage | 100 | **111** | +11 |
+| sableos-storage | 100 | **112** | +12 |
 | sableos-memory | 44 | 44 | 0 |
 | sableos-channel-cli | 17 | 17 | 0 |
 | sableos-web | 146 | **169** | +23 |
 | sableos-cli | 14 | 14 | 0 |
-| sableos-boot | 57 | **62** | +5 |
-| **合计** | **978** | **1046** | **+68** |
+| sableos-boot | 57 | **63** | +6 |
+| **合计** | **978** | **1052** | **+74** |
 
 ### 环境与提交
 
@@ -153,4 +158,12 @@ mvn -B clean verify -Dowasp.skip=true
 
 ### 评审整改
 
-见 PR 评论中的评审处置表（子代理只读评审后逐条修复）。
+子代理（上下文干净、只读）评审 PR 后逐条修复，处置表贴在 PR 评论里。修复后的回归证据：
+
+- **范围类型一致性**：`createTask` 在按 `scopeId` 分条的锁内校验「同范围任务类型一致」+「`WORK_ORDER` 范围的 `scopeId` 必须是真实工单」+「`workOrderId` 与 `scopeId` 一致」，避免授权随数据漂移（范围属主反而 403、`listScopeTasks` / `reconcileScope` 授权结果不确定）。
+- **子运行归属**：`createTask` / `updateTask` 写 `childRunId` 时校验运行属主（本人 / 范围 `LEAD` / 系统管理员），运行不存在同样 403（不给存在性探针），堵住「范围内 `VIEWER` 经对账视图读他人运行状态与 `sessionId`」的 018 属主隔离绕过。
+- **角色矩阵留证**：新增「负责人本人三项全 403 + `LEAD` 同批放行」用例——此前唯一的取消尝试在 `UPDATE` 归属边界就 403，测不到 `CANCEL` / `ASSIGN` / `ADJUST_DEPENDENCIES` 的 `LEAD` 规则。
+- **对账审计有界**：`recentAudit` 上限 500 条、单任务审计上限 100 条（保留最近），Javadoc 与 DTO 注释同步。
+- **阻塞原因不残留**：离开 `BLOCKED`（含转 `IN_PROGRESS` / 终态）即清空阻塞原因。
+- **`session_todos` 首次并发写**：写路径改用 `TransactionTemplate`，主键冲突与 `SQLITE_BUSY_SNAPSHOT` 都换新事务重读后改走 `UPDATE`（上限 5 次）。
+- **文档同步**：`AGENTS.md` §2 两处「023–034 尚无 `tasks.md`」改为「025–034」。

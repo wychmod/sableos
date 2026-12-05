@@ -5,7 +5,8 @@ import java.util.List;
 /**
  * 409 — DAG 成环、跨范围依赖、前置任务未完成阻止启动，或终态 / 非法状态流转（024）。
  *
- * <p>message 由服务层按原因码构造，<b>不含调用方输入</b>（任务标题等业务内容不进异常消息）。
+ * <p>message 由服务层按原因码构造，<b>不含任务标题、说明等业务内容</b>（那些可由调用方写入，不得反射进异常消息）。 会出现在 message 里的只有任务 ID
+ * 与状态枚举——任务 ID 由 {@code TeamTaskIds} 生成，状态是固定枚举，二者都不是自由文本。
  */
 public final class TaskDependencyException extends RuntimeException {
 

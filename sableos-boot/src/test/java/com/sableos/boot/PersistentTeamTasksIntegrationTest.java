@@ -49,8 +49,8 @@ class PersistentTeamTasksIntegrationTest {
   private static final String LEAD_TOKEN = "tok-lead";
   private static final String MEMBER_TOKEN = "tok-member";
   private static final String OUTSIDER_TOKEN = "tok-outsider";
-  private static final String FLOW_SCOPE = "wo-024-flow";
-  private static final String IDEM_SCOPE = "wo-024-idem";
+  private static final String FLOW_SCOPE = "team-024-flow";
+  private static final String IDEM_SCOPE = "team-024-idem";
   private static final String SESSION_ID = "web:lead-a:mock-agent";
 
   @DynamicPropertySource
@@ -196,7 +196,7 @@ class PersistentTeamTasksIntegrationTest {
 
     // 对账视图：负责人、进度、未满足前置、审计操作者与时间
     JsonNode reconcile = get("/api/v1/scopes/" + FLOW_SCOPE + "/tasks/reconcile", LEAD_TOKEN);
-    assertThat(reconcile.path("data").path("scopeType").asText()).isEqualTo("WORK_ORDER");
+    assertThat(reconcile.path("data").path("scopeType").asText()).isEqualTo("TEAM");
     assertThat(reconcile.path("data").path("tasks").size()).isEqualTo(2);
     JsonNode secondItem = findTask(reconcile, second);
     assertThat(secondItem.path("task").path("assigneePrincipalId").asText()).isEqualTo("member-a");
@@ -210,7 +210,7 @@ class PersistentTeamTasksIntegrationTest {
   @Test
   @DisplayName("TC-024-04：同一 Idempotency-Key 重试零重复任务、零重复审计")
   void idempotentCreateOverHttpProducesNoDuplicate() {
-    Map<String, Object> body = Map.of("scopeType", "WORK_ORDER", "title", "幂等任务");
+    Map<String, Object> body = Map.of("scopeType", "TEAM", "title", "幂等任务");
     HttpHeaders headers = bearer(LEAD_TOKEN);
     headers.set("Idempotency-Key", "idem-024");
     headers.setContentType(MediaType.APPLICATION_JSON);
@@ -244,13 +244,26 @@ class PersistentTeamTasksIntegrationTest {
     assertThat(idempotentTasks).isEqualTo(1L);
   }
 
+  @Test
+  @DisplayName("范围类型一致性：WORK_ORDER 范围必须指向真实工单，否则 400")
+  void workOrderScopeWithoutRealWorkOrderIsRejected() {
+    ResponseEntity<String> response =
+        postWith(
+            "/api/v1/scopes/" + FLOW_SCOPE + "/tasks",
+            LEAD_TOKEN,
+            Map.of("scopeType", "WORK_ORDER", "title", "指向不存在的工单"));
+
+    assertThat(response.getStatusCode().value()).isEqualTo(400);
+    assertThat(response.getBody()).contains("已存在的工单");
+  }
+
   // ---------- 辅助 ----------
 
   private String createTask(String scope, String token, String title, List<String> dependsOn) {
     Map<String, Object> body =
         dependsOn == null
-            ? Map.of("scopeType", "WORK_ORDER", "title", title)
-            : Map.of("scopeType", "WORK_ORDER", "title", title, "dependsOnTaskIds", dependsOn);
+            ? Map.of("scopeType", "TEAM", "title", title)
+            : Map.of("scopeType", "TEAM", "title", title, "dependsOnTaskIds", dependsOn);
     ResponseEntity<String> response = postWith("/api/v1/scopes/" + scope + "/tasks", token, body);
     assertThat(response.getStatusCode().value()).isEqualTo(200);
     return readJson(response).path("data").path("task").path("taskId").asText();

@@ -3,6 +3,14 @@ package com.sableos.core.task;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.sableos.core.delegation.DelegationMode;
+import com.sableos.core.delegation.MemoryWorkOrderStore;
+import com.sableos.core.delegation.WorkOrder;
+import com.sableos.core.delegation.WorkOrderStatus;
+import com.sableos.core.run.RunMode;
+import com.sableos.core.run.RunRecord;
+import com.sableos.core.run.RunStatus;
+import com.sableos.core.run.RunStore;
 import com.sableos.core.security.DefaultAccessAuthorizer;
 import com.sableos.core.security.ForbiddenException;
 import com.sableos.core.security.Principal;
@@ -24,16 +32,20 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 /**
  * 024 / TC-024-02~04：共享任务编排的权限矩阵、依赖阻断与成环、乐观并发 CAS、幂等重试与对账视图。
  *
  * <p>存储用 {@link InMemoryTeamTaskStore}（忠实复现条件 CAS 与唯一约束），授权用真实的 {@link DefaultTaskScopeAuthorizer}
- * + 固定成员表。
+ * + 固定成员表，工单用 {@link MemoryWorkOrderStore}。
  */
 class DefaultTeamTaskServiceImplTest {
 
   private static final String SCOPE = "wo-1";
+  private static final String MISSING_SCOPE = "wo-missing";
+  private static final String FOREIGN_RUN_ID = "run-foreign";
+  private static final String OWN_RUN_ID = "run-own";
   private static final Clock CLOCK =
       Clock.fixed(Instant.parse("2026-03-01T10:00:00Z"), ZoneOffset.UTC);
 
@@ -44,11 +56,15 @@ class DefaultTeamTaskServiceImplTest {
   private static final Principal OUTSIDER = user("outsider");
 
   private InMemoryTeamTaskStore store;
+  private MemoryWorkOrderStore workOrders;
+  private TaskScopeAuthorizer authorizer;
   private DefaultTeamTaskServiceImpl service;
 
   @BeforeEach
   void setUp() {
     store = new InMemoryTeamTaskStore();
+    workOrders = new MemoryWorkOrderStore();
+    workOrders.createOrGetExisting(workOrder(SCOPE));
     Map<String, Map<String, TaskScopeRole>> members = new LinkedHashMap<>();
     members.put(
         SCOPE,
@@ -57,15 +73,15 @@ class DefaultTeamTaskServiceImplTest {
             "member-a", TaskScopeRole.MEMBER,
             "member-b", TaskScopeRole.MEMBER,
             "viewer-c", TaskScopeRole.VIEWER));
+    members.put(MISSING_SCOPE, Map.of("lead-a", TaskScopeRole.LEAD));
     TaskScopeMembershipResolver resolver =
         (principal, scopeId, scopeType) ->
             Optional.ofNullable(
                 members
                     .getOrDefault(scopeId, Map.of())
                     .get(principal == null ? null : principal.id()));
-    TaskScopeAuthorizer authorizer =
-        new DefaultTaskScopeAuthorizer(new DefaultAccessAuthorizer(false), resolver);
-    service = new DefaultTeamTaskServiceImpl(store, authorizer, null, null, CLOCK);
+    authorizer = new DefaultTaskScopeAuthorizer(new DefaultAccessAuthorizer(false), resolver);
+    service = new DefaultTeamTaskServiceImpl(store, authorizer, workOrders, null, CLOCK);
   }
 
   // ---------- TC-024-02 ----------
@@ -155,6 +171,247 @@ class DefaultTeamTaskServiceImplTest {
 
     assertThat(service.listScopeTasks(VIEWER_C, SCOPE)).hasSize(1);
     assertThat(service.getTask(VIEWER_C, t1).taskId()).isEqualTo(t1);
+  }
+
+  @Test
+  @DisplayName("TC-024-02：取消 / 指派 / 调整依赖仅 LEAD——负责人本人（MEMBER）三项全部 403")
+  void cancelAssignAndDependencyAdjustAreLeadOnly() {
+    String taskId = createAssigned("需 LEAD 才能改的三件事", "member-a");
+
+    assertThatThrownBy(() -> cancelBy(MEMBER_A, taskId, 1L)).isInstanceOf(ForbiddenException.class);
+    assertThatThrownBy(
+            () ->
+                service.updateTask(
+                    MEMBER_A,
+                    new TeamTaskService.UpdateTeamTaskCommand(
+                        taskId,
+                        1L,
+                        null,
+                        null,
+                        null,
+                        "member-b",
+                        false,
+                        null,
+                        false,
+                        null,
+                        null,
+                        null)))
+        .isInstanceOf(ForbiddenException.class);
+    assertThatThrownBy(
+            () ->
+                service.updateTask(
+                    MEMBER_A,
+                    new TeamTaskService.UpdateTeamTaskCommand(
+                        taskId, 1L, null, null, null, null, false, null, false, null, List.of(),
+                        null)))
+        .isInstanceOf(ForbiddenException.class);
+
+    assertThat(service.getTask(LEAD, taskId).version()).isEqualTo(1L);
+    assertThat(service.getTask(LEAD, taskId).status()).isEqualTo(TeamTaskStatus.PENDING);
+    assertThat(service.getTask(LEAD, taskId).assigneePrincipalId()).isEqualTo("member-a");
+
+    // 同一批动作 LEAD 全部放行，证明拒绝来自角色矩阵而不是别处。
+    assertThat(
+            service
+                .updateTask(
+                    LEAD,
+                    new TeamTaskService.UpdateTeamTaskCommand(
+                        taskId,
+                        1L,
+                        null,
+                        null,
+                        null,
+                        "member-b",
+                        false,
+                        null,
+                        false,
+                        null,
+                        null,
+                        null))
+                .task()
+                .assigneePrincipalId())
+        .isEqualTo("member-b");
+  }
+
+  @Test
+  @DisplayName("范围类型一致性：WORK_ORDER 必须是真实工单，TEAM 不得带 workOrderId，同范围不得混类型")
+  void scopeTypeMustMatchTheRealScope() {
+    assertThatThrownBy(
+            () ->
+                service.createTask(
+                    LEAD,
+                    new TeamTaskService.CreateTeamTaskCommand(
+                        MISSING_SCOPE,
+                        TaskScopeType.WORK_ORDER,
+                        null,
+                        null,
+                        null,
+                        "指向不存在的工单",
+                        null,
+                        null,
+                        null,
+                        null)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("已存在的工单");
+
+    assertThatThrownBy(
+            () ->
+                service.createTask(
+                    LEAD,
+                    new TeamTaskService.CreateTeamTaskCommand(
+                        SCOPE,
+                        TaskScopeType.WORK_ORDER,
+                        "wo-other",
+                        null,
+                        null,
+                        "workOrderId 与 scopeId 不一致",
+                        null,
+                        null,
+                        null,
+                        null)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("workOrderId");
+
+    create("先把范围定型为 WORK_ORDER", null);
+
+    assertThatThrownBy(
+            () ->
+                service.createTask(
+                    LEAD,
+                    new TeamTaskService.CreateTeamTaskCommand(
+                        SCOPE,
+                        TaskScopeType.TEAM,
+                        null,
+                        null,
+                        null,
+                        "同范围混类型",
+                        null,
+                        null,
+                        null,
+                        null)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("scopeType");
+  }
+
+  @Test
+  @DisplayName("关联子运行必须归属本人或范围 LEAD——MEMBER 挂他人运行 403，对账视图读不到他人运行元数据")
+  void childRunMustBelongToActorOrLead() {
+    RunStore runStore = Mockito.mock(RunStore.class);
+    Mockito.when(runStore.findById(OWN_RUN_ID))
+        .thenReturn(Optional.of(run(OWN_RUN_ID, "member-a")));
+    Mockito.when(runStore.findById(FOREIGN_RUN_ID))
+        .thenReturn(Optional.of(run(FOREIGN_RUN_ID, "outsider")));
+    DefaultTeamTaskServiceImpl guarded =
+        new DefaultTeamTaskServiceImpl(store, authorizer, workOrders, runStore, CLOCK);
+
+    String taskId =
+        guarded
+            .createTask(
+                LEAD,
+                new TeamTaskService.CreateTeamTaskCommand(
+                    SCOPE,
+                    TaskScopeType.WORK_ORDER,
+                    SCOPE,
+                    null,
+                    null,
+                    "待关联子运行",
+                    null,
+                    "member-a",
+                    null,
+                    null))
+            .task()
+            .taskId();
+
+    // 负责人（MEMBER）不是该运行的属主，也不是范围 LEAD → 403。
+    assertThatThrownBy(
+            () ->
+                guarded.updateTask(
+                    MEMBER_A,
+                    new TeamTaskService.UpdateTeamTaskCommand(
+                        taskId,
+                        1L,
+                        null,
+                        null,
+                        null,
+                        null,
+                        false,
+                        null,
+                        false,
+                        FOREIGN_RUN_ID,
+                        null,
+                        null)))
+        .isInstanceOf(ForbiddenException.class);
+    // 运行不存在同样拒绝，不给存在性探针。
+    assertThatThrownBy(
+            () ->
+                guarded.updateTask(
+                    MEMBER_A,
+                    new TeamTaskService.UpdateTeamTaskCommand(
+                        taskId,
+                        1L,
+                        null,
+                        null,
+                        null,
+                        null,
+                        false,
+                        null,
+                        false,
+                        "run-unknown",
+                        null,
+                        null)))
+        .isInstanceOf(ForbiddenException.class);
+    assertThat(guarded.getTask(LEAD, taskId).childRunId()).isNull();
+    assertThat(guarded.getTask(LEAD, taskId).version()).isEqualTo(1L);
+
+    // 关联自己拥有的运行放行，版本推进一次。
+    assertThat(
+            guarded
+                .updateTask(
+                    MEMBER_A,
+                    new TeamTaskService.UpdateTeamTaskCommand(
+                        taskId,
+                        1L,
+                        null,
+                        null,
+                        null,
+                        null,
+                        false,
+                        null,
+                        false,
+                        OWN_RUN_ID,
+                        null,
+                        null))
+                .task()
+                .childRunId())
+        .isEqualTo(OWN_RUN_ID);
+    assertThat(guarded.reconcileScope(LEAD, SCOPE).tasks().get(0).childRun()).isNotNull();
+  }
+
+  @Test
+  @DisplayName("离开 BLOCKED 后阻塞原因不残留，任务视图与对账视图口径一致")
+  void blockedReasonIsClearedWhenLeavingBlocked() {
+    String taskId = create("先阻塞再恢复", null);
+    block(LEAD, taskId, 1L, "等待外部数据");
+    assertThat(service.getTask(LEAD, taskId).blockedReason()).isEqualTo("等待外部数据");
+
+    service.updateTask(
+        LEAD,
+        new TeamTaskService.UpdateTeamTaskCommand(
+            taskId,
+            2L,
+            null,
+            null,
+            TeamTaskStatus.IN_PROGRESS,
+            null,
+            false,
+            null,
+            false,
+            null,
+            null,
+            null));
+
+    assertThat(service.getTask(LEAD, taskId).status()).isEqualTo(TeamTaskStatus.IN_PROGRESS);
+    assertThat(service.getTask(LEAD, taskId).blockedReason()).isNull();
   }
 
   @Test
@@ -543,6 +800,80 @@ class DefaultTeamTaskServiceImplTest {
 
   private static Principal user(String id) {
     return new Principal(id, PrincipalType.USER, Set.of(), Set.of());
+  }
+
+  private static WorkOrder workOrder(String workOrderId) {
+    return new WorkOrder(
+        workOrderId,
+        "run-parent",
+        "web:lead-a:agent",
+        null,
+        null,
+        "key-" + workOrderId,
+        "fp-" + workOrderId,
+        "agent",
+        "agent",
+        DelegationMode.SYNC,
+        1,
+        "lead-a",
+        "trace",
+        "t",
+        "{}",
+        List.of(),
+        null,
+        1000L,
+        WorkOrderStatus.RUNNING,
+        null,
+        null,
+        0L,
+        null,
+        null,
+        null,
+        Instant.parse("2026-01-01T00:00:00Z"),
+        null,
+        null,
+        Instant.parse("2026-01-01T00:00:00Z"));
+  }
+
+  private static RunRecord run(String runId, String ownerPrincipalId) {
+    return new RunRecord(
+        runId,
+        "web:" + ownerPrincipalId + ":agent",
+        null,
+        "agent",
+        "web",
+        RunMode.NORMAL,
+        ownerPrincipalId,
+        "trace",
+        RunStatus.RUNNING,
+        null,
+        null,
+        false,
+        0L,
+        Instant.parse("2026-01-01T00:00:00Z"),
+        Instant.parse("2026-01-01T00:00:00Z"),
+        Instant.parse("2026-01-01T01:00:00Z"),
+        null,
+        Instant.parse("2026-01-01T00:00:00Z"));
+  }
+
+  private String createAssigned(String title, String assignee) {
+    return service
+        .createTask(
+            LEAD,
+            new TeamTaskService.CreateTeamTaskCommand(
+                SCOPE,
+                TaskScopeType.WORK_ORDER,
+                SCOPE,
+                null,
+                null,
+                title,
+                null,
+                assignee,
+                null,
+                null))
+        .task()
+        .taskId();
   }
 
   private String create(String title, List<String> dependsOn) {

@@ -10,7 +10,8 @@ import java.util.List;
  * @param scopeType 范围类型
  * @param workOrder 关联工单摘要，可空
  * @param tasks 逐任务对账项
- * @param recentAudit 范围内全部审计记录（按 {@code createdAt ASC, id ASC}）
+ * @param recentAudit 范围内的审计记录（按 {@code createdAt ASC, id ASC}，最多保留最近 {@code
+ *     DefaultTeamTaskServiceImpl#MAX_RECONCILE_AUDIT_ENTRIES} 条）
  * @param generatedAt 视图生成时间
  */
 public record TeamTaskReconcileView(
@@ -50,7 +51,7 @@ public record TeamTaskReconcileView(
    * @param unmetDependencies 未满足的前置依赖
    * @param blockingReasons 可读阻塞原因
    * @param childRun 关联子运行摘要，可空
-   * @param auditEntries 该任务的审计流
+   * @param auditEntries 该任务的审计流（最多保留最近 {@code DefaultTeamTaskServiceImpl#MAX_TASK_AUDIT_ENTRIES} 条）
    */
   public record ReconciledTaskItem(
       TeamTask task,

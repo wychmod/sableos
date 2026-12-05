@@ -3,12 +3,14 @@ package com.sableos.core.task;
 import com.sableos.core.delegation.WorkOrderStore;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.run.RunStore;
+import com.sableos.core.security.ForbiddenException;
 import com.sableos.core.security.Principal;
 import com.sableos.core.trace.TraceContext;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -51,6 +53,12 @@ public final class DefaultTeamTaskServiceImpl implements TeamTaskService {
 
   /** 会话标识长度上限。 */
   public static final int MAX_SESSION_ID_LENGTH = 255;
+
+  /** 对账视图返回的审计条数上限（范围内全部任务合计），超出只保留最近若干条。 */
+  public static final int MAX_RECONCILE_AUDIT_ENTRIES = 500;
+
+  /** 对账视图单个任务返回的审计条数上限。 */
+  public static final int MAX_TASK_AUDIT_ENTRIES = 100;
 
   /** 按范围分条的锁条数。 */
   static final int LOCK_STRIPES = 64;
@@ -122,10 +130,27 @@ public final class DefaultTeamTaskServiceImpl implements TeamTaskService {
     Map<String, List<TeamTaskAuditEntry>> auditByTask = groupAudit(audit);
     List<TeamTaskReconcileView.ReconciledTaskItem> items = new ArrayList<>(tasks.size());
     for (TeamTask task : tasks) {
-      items.add(reconcileOne(task, byId, auditByTask.getOrDefault(task.taskId(), List.of())));
+      items.add(
+          reconcileOne(
+              task,
+              byId,
+              tail(auditByTask.getOrDefault(task.taskId(), List.of()), MAX_TASK_AUDIT_ENTRIES)));
     }
     return new TeamTaskReconcileView(
-        scopeId, scopeType, workOrderSummary(scopeId), items, audit, clock.instant());
+        scopeId,
+        scopeType,
+        workOrderSummary(scopeId),
+        items,
+        tail(audit, MAX_RECONCILE_AUDIT_ENTRIES),
+        clock.instant());
+  }
+
+  /** 保留最近 {@code limit} 条（入参按 {@code createdAt ASC, id ASC} 升序），避免长生命周期范围的响应体与内存无界。 */
+  private static List<TeamTaskAuditEntry> tail(List<TeamTaskAuditEntry> entries, int limit) {
+    if (entries.size() <= limit) {
+      return entries;
+    }
+    return List.copyOf(entries.subList(entries.size() - limit, entries.size()));
   }
 
   // ---------- 创建 ----------
@@ -135,6 +160,7 @@ public final class DefaultTeamTaskServiceImpl implements TeamTaskService {
     validateCreate(command);
     authorizer.requireScopeAccess(
         principal, command.scopeId(), command.scopeType(), TaskAction.CREATE, null);
+    requireChildRunAccess(principal, command.scopeId(), command.scopeType(), command.childRunId());
     String key = normalizeIdempotencyKey(command.idempotencyKey());
     String fingerprint = createFingerprint(command);
     Optional<TaskMutationResult> replay = findReplay(command.scopeId(), key, fingerprint, null);
@@ -149,12 +175,10 @@ public final class DefaultTeamTaskServiceImpl implements TeamTaskService {
       Principal principal, CreateTeamTaskCommand command, String key, String fingerprint) {
     String taskId = TeamTaskIds.newTaskId();
     Instant now = clock.instant();
+    Map<String, TeamTask> scopeTasks = indexById(store.findByScopeId(command.scopeId()));
+    requireScopeConsistency(command, scopeTasks.values());
     List<TeamTaskDependency> dependencies =
-        validateDependencies(
-            command.scopeId(),
-            taskId,
-            command.dependsOnTaskIds(),
-            indexById(store.findByScopeId(command.scopeId())));
+        validateDependencies(command.scopeId(), taskId, command.dependsOnTaskIds(), scopeTasks);
     TeamTask task =
         new TeamTask(
             taskId,
@@ -334,6 +358,60 @@ public final class DefaultTeamTaskServiceImpl implements TeamTaskService {
     if (command.status() == TeamTaskStatus.CANCELLED) {
       authorizer.requireScopeAccess(
           principal, task.scopeId(), task.scopeType(), TaskAction.CANCEL, task);
+    }
+    requireChildRunAccess(principal, task.scopeId(), task.scopeType(), command.childRunId());
+  }
+
+  /**
+   * 关联子运行必须归属当前主体，或当前主体是范围 {@code LEAD} / 系统管理员。
+   *
+   * <p>不校验时，范围内任一 {@code MEMBER} 都能把任意 {@code runId} 挂到任务上，随后范围内 {@code VIEWER}
+   * 通过对账视图读到该运行的状态、终止原因与 {@code sessionId}——018 的运行级属主隔离被绕过。运行不存在同样拒绝， 不给存在性探针。
+   */
+  private void requireChildRunAccess(
+      Principal principal, String scopeId, TaskScopeType scopeType, String childRunId) {
+    if (childRunId == null) {
+      return;
+    }
+    if (runStore == null) {
+      throw new ForbiddenException("Access denied");
+    }
+    Optional<RunRecord> record = runStore.findById(childRunId);
+    if (record.isEmpty()) {
+      throw new ForbiddenException("Access denied");
+    }
+    if (principal.isAdmin() || principal.id().equals(record.get().ownerPrincipalId())) {
+      return;
+    }
+    // 范围 LEAD 可关联本范围内成员创建的子运行（023 委派）；ASSIGN 的所需角色正是 LEAD。
+    authorizer.requireScopeAccess(principal, scopeId, scopeType, TaskAction.ASSIGN, null);
+  }
+
+  /**
+   * 范围类型一致性：同一 {@code scopeId} 下的任务必须同类型，且 {@code WORK_ORDER} 范围的 {@code scopeId} 必须是真实存在的工单。
+   *
+   * <p>不校验就会让授权随数据漂移——LEAD 在工单范围里用 {@code TEAM} 建任务后，读取侧按任务自身的 {@code scopeType} 解析成员，配置里查不到即
+   * 403，范围属主反而访问不到自己范围里的任务；{@code listScopeTasks} / {@code reconcileScope}
+   * 取首个任务的类型，同一范围的授权结果还会变得不确定。
+   */
+  private void requireScopeConsistency(
+      CreateTeamTaskCommand command, Collection<TeamTask> existing) {
+    for (TeamTask task : existing) {
+      if (task.scopeType() != command.scopeType()) {
+        throw new IllegalArgumentException("scopeType 与该范围已有任务不一致");
+      }
+    }
+    if (command.scopeType() != TaskScopeType.WORK_ORDER) {
+      if (command.workOrderId() != null) {
+        throw new IllegalArgumentException("scopeType=TEAM 时不得提供 workOrderId");
+      }
+      return;
+    }
+    if (workOrderStore == null || workOrderStore.findById(command.scopeId()).isEmpty()) {
+      throw new IllegalArgumentException("scopeType=WORK_ORDER 时 scopeId 必须是已存在的工单");
+    }
+    if (command.workOrderId() != null && !command.workOrderId().equals(command.scopeId())) {
+      throw new IllegalArgumentException("workOrderId 必须与 scopeId 一致");
     }
   }
 
@@ -548,12 +626,22 @@ public final class DefaultTeamTaskServiceImpl implements TeamTaskService {
         : command.assigneePrincipalId();
   }
 
+  /**
+   * 阻塞原因只在任务处于 {@code BLOCKED} 时保留：离开阻塞态（含转 {@code IN_PROGRESS} / 终态）即清空， 否则任务视图与工具 JSON
+   * 会一直带着过期的阻塞原因，而对账视图只在 {@code status == BLOCKED} 时展示它，看不出不一致。
+   */
   private static String resolveBlockedReason(
       TeamTask task, UpdateTeamTaskCommand command, TeamTaskStatus target) {
-    if (target == TeamTaskStatus.COMPLETED || command.clearBlockedReason()) {
+    if (command.clearBlockedReason()) {
       return null;
     }
-    return command.blockedReason() == null ? task.blockedReason() : command.blockedReason();
+    if (command.blockedReason() != null) {
+      return command.blockedReason();
+    }
+    if (target == TeamTaskStatus.BLOCKED && task.status() == TeamTaskStatus.BLOCKED) {
+      return task.blockedReason();
+    }
+    return null;
   }
 
   private static void requireBlockedReason(UpdateTeamTaskCommand command, TeamTask task) {

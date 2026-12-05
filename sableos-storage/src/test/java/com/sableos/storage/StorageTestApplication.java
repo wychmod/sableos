@@ -71,8 +71,11 @@ public class StorageTestApplication {
   /** 024：会话任务清单持久化。 */
   @Bean
   public com.sableos.storage.task.JpaSessionTodoStore sessionTodoStore(
-      com.sableos.storage.task.SessionTodoRepository repository, java.time.Clock taskClock) {
-    return new com.sableos.storage.task.JpaSessionTodoStore(repository, taskClock);
+      com.sableos.storage.task.SessionTodoRepository repository,
+      java.time.Clock taskClock,
+      org.springframework.transaction.PlatformTransactionManager transactionManager) {
+    return new com.sableos.storage.task.JpaSessionTodoStore(
+        repository, taskClock, transactionManager);
   }
 
   /** 024：共享团队任务持久化。 */
