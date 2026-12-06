@@ -20,10 +20,15 @@ import com.sableos.core.provider.ProviderService;
 import com.sableos.core.provider.StreamDeltaConsumer;
 import com.sableos.core.provider.ToolCallRequest;
 import com.sableos.core.provider.Usage;
+import com.sableos.core.recovery.ClassifiedProviderFailure;
+import com.sableos.core.recovery.FailureCategory;
+import com.sableos.core.recovery.ProviderAttemptContext;
+import com.sableos.core.recovery.ProviderErrorClassifier;
 import com.sableos.core.run.CancellationToken;
 import com.sableos.core.run.RunCancelledException;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunTimedOutException;
+import com.sableos.core.security.SensitiveDataSanitizer;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -32,6 +37,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -69,12 +75,16 @@ public class SpringAiProviderServiceImpl implements ProviderService {
   private static final String JSON_PROMPT_TOKENS_DETAILS = "prompt_tokens_details";
   private static final String JSON_CACHED_TOKENS = "cached_tokens";
   private static final String JSON_CACHE_CREATION_INPUT_TOKENS = "cache_creation_input_tokens";
+  private static final int HTTP_ERROR_BODY_LIMIT = 4096;
 
   private final Map<String, ChatModel> models;
   private final ProvidersProperties properties;
   private final ToolSchemaAdapter toolSchemaAdapter;
   private final LlmCallAuditor auditor;
   private final ModelCapabilityRegistry capabilityRegistry;
+  private final ProviderErrorClassifier errorClassifier;
+  private final ToolCallCompletenessValidator completenessValidator =
+      new ToolCallCompletenessValidator();
   private final SpringAiMessageMapper messageMapper = new SpringAiMessageMapper();
 
   public SpringAiProviderServiceImpl(
@@ -96,11 +106,26 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       ToolSchemaAdapter toolSchemaAdapter,
       LlmCallAuditor auditor,
       ModelCapabilityRegistry capabilityRegistry) {
+    this(models, properties, toolSchemaAdapter, auditor, capabilityRegistry, null);
+  }
+
+  public SpringAiProviderServiceImpl(
+      Map<String, ChatModel> models,
+      ProvidersProperties properties,
+      ToolSchemaAdapter toolSchemaAdapter,
+      LlmCallAuditor auditor,
+      ModelCapabilityRegistry capabilityRegistry,
+      ProviderErrorClassifier errorClassifier) {
     this.models = Map.copyOf(models);
     this.properties = properties;
     this.toolSchemaAdapter = toolSchemaAdapter;
     this.auditor = auditor;
     this.capabilityRegistry = capabilityRegistry;
+    this.errorClassifier =
+        errorClassifier != null
+            ? errorClassifier
+            : new SpringAiProviderErrorClassifier(
+                properties, new SensitiveDataSanitizer(List.of()), Clock.systemUTC());
   }
 
   @Override
@@ -122,30 +147,94 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       response = model.call(new Prompt(messages, options));
     } catch (RuntimeException callError) {
       long durationMs = elapsedMs(startedAtNanos);
+      ClassifiedProviderFailure classified = classifyFailure(ref, callError);
+      String safeMessage = classified.safeMessage();
       try {
         recordAudit(
-            sessionId, ref, null, FinishReason.ERROR, false, callError.getMessage(), durationMs);
+            sessionId,
+            ref,
+            null,
+            FinishReason.ERROR,
+            classified.category(),
+            false,
+            safeMessage,
+            durationMs);
       } catch (RuntimeException auditError) {
         LOG.error(
             "失败路径审计写入失败：sessionId={} error={}", safe(sessionId), safe(auditError.getMessage()));
         callError.addSuppressed(auditError);
       }
       // 包装而非原样上抛：Web 层不能依赖 provider 模块，core 异常是唯一可跨模块识别的 503 信号
-      throw new ProviderFailureException("模型提供方调用失败: " + callError.getMessage(), callError);
+      throw new ProviderFailureException("模型提供方调用失败: " + safeMessage, callError, classified);
     }
 
     long durationMs = elapsedMs(startedAtNanos);
     Usage usage = mapUsage(response);
     FinishReason finishReason = finishReasonOf(response, null);
-    try {
-      recordAudit(sessionId, ref, usage, finishReason, true, null, durationMs);
-    } catch (RuntimeException auditError) {
-      LOG.error(
-          "成功路径审计写入失败（fail-open，不影响业务结果）：sessionId={} error={}",
-          safe(sessionId),
-          safe(auditError.getMessage()));
+    return finalizeResponse(
+        sessionId, ref, mapResponse(response, usage, finishReason), false, durationMs);
+  }
+
+  /** 校验工具调用完整性并分类截断；安全纯文本截断记成功审计后原样返回，残缺工具调用拒绝返回。 */
+  private ProviderResponse finalizeResponse(
+      String sessionId,
+      Profile.ProviderRef ref,
+      ProviderResponse response,
+      boolean observedToolCallDeltaInStream,
+      long durationMs) {
+    List<ToolCallRequest> normalized =
+        completenessValidator.normalize(response.toolCalls(), response.finishReason());
+    ProviderResponse checked =
+        new ProviderResponse(
+            response.content(), normalized, response.usage(), response.finishReason());
+    ClassifiedProviderFailure classified =
+        errorClassifier.classifyResponse(
+            ref.name(), providerType(ref.name()), checked, observedToolCallDeltaInStream);
+    if (classified == null) {
+      recordAudit(
+          sessionId, ref, checked.usage(), checked.finishReason(), null, true, null, durationMs);
+      return checked;
     }
-    return mapResponse(response, usage, finishReason);
+    if (classified.safeToContinue()) {
+      recordAudit(
+          sessionId,
+          ref,
+          checked.usage(),
+          checked.finishReason(),
+          classified.category(),
+          true,
+          null,
+          durationMs);
+      return checked;
+    }
+    String safeMessage = classified.safeMessage();
+    recordAudit(
+        sessionId,
+        ref,
+        checked.usage(),
+        checked.finishReason(),
+        classified.category(),
+        false,
+        safeMessage,
+        durationMs);
+    throw new ProviderFailureException("模型提供方调用失败: " + safeMessage, null, classified);
+  }
+
+  private ClassifiedProviderFailure classifyFailure(Profile.ProviderRef ref, Throwable failure) {
+    ClassifiedProviderFailure classified =
+        errorClassifier.classifyFailure(ref.name(), providerType(ref.name()), failure);
+    return classified == null
+        ? new ClassifiedProviderFailure(
+            FailureCategory.UNRECOVERABLE,
+            null,
+            null,
+            null,
+            false,
+            null,
+            false,
+            com.sableos.core.recovery.RecoveryReasonCode.UNKNOWN_ERROR,
+            "未知上游错误")
+        : classified;
   }
 
   /** 首次发往上游前的能力门禁：带工具或带原生工具消息而模型不支持时，上游调用数为 0。 */
@@ -220,6 +309,26 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       StreamDeltaConsumer deltaConsumer,
       CancellationToken cancellationToken) {
     long startedAtNanos = System.nanoTime();
+    HttpResponse<InputStream> httpResponse =
+        openStream(sessionId, ref, request, cancellationToken, startedAtNanos);
+    StreamReadState state = new StreamReadState();
+    consumeStream(
+        sessionId, ref, httpResponse, deltaConsumer, cancellationToken, startedAtNanos, state);
+    List<ToolCallRequest> calls = toToolCalls(state.toolCalls);
+    FinishReason finishReason =
+        FinishReasonNormalizer.normalize(state.rawFinishReason, !calls.isEmpty());
+    ProviderResponse response =
+        new ProviderResponse(state.text.toString(), calls, state.usage, finishReason);
+    return finalizeResponse(
+        sessionId, ref, response, state.observedToolCallDelta, elapsedMs(startedAtNanos));
+  }
+
+  private HttpResponse<InputStream> openStream(
+      String sessionId,
+      Profile.ProviderRef ref,
+      ProviderRequest request,
+      CancellationToken cancellationToken,
+      long startedAtNanos) {
     HttpRequest httpRequest = streamHttpRequest(ref, request);
     HttpClient client =
         HttpClient.newBuilder()
@@ -234,58 +343,118 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       Thread.currentThread().interrupt();
       throw cancelledOrTimedOut(cancellationToken);
     } catch (java.io.IOException ioError) {
-      audit(sessionId, ref, null, false, ioError.getMessage(), startedAtNanos);
-      throw new ProviderFailureException("模型提供方调用失败: " + ioError.getMessage(), ioError);
+      ClassifiedProviderFailure classified = classifyFailure(ref, ioError);
+      audit(
+          sessionId,
+          ref,
+          null,
+          false,
+          classified.safeMessage(),
+          startedAtNanos,
+          classified.category());
+      throw new ProviderFailureException(
+          "模型提供方调用失败: " + classified.safeMessage(), ioError, classified);
     }
     if (httpResponse.statusCode() >= HTTP_ERROR_STATUS) {
-      String message = "HTTP " + httpResponse.statusCode();
-      audit(sessionId, ref, null, false, message, startedAtNanos);
-      throw new ProviderFailureException("模型提供方调用失败: " + message, null);
+      throw streamHttpFailure(sessionId, ref, httpResponse, startedAtNanos);
     }
-    AutoCloseable cancelHook = null;
-    if (cancellationToken != null) {
-      cancelHook =
-          cancellationToken.onCancel(
-              () -> {
-                try {
-                  httpResponse.body().close();
-                } catch (java.io.IOException ignored) {
-                  // 关闭上游流即可让读取端退出
-                }
-              });
-    }
-    StringBuilder text = new StringBuilder();
-    Map<Integer, AssistantMessage.ToolCall> toolCalls = new LinkedHashMap<>();
-    Usage[] usage = new Usage[1];
-    String[] rawFinishReason = new String[1];
+    return httpResponse;
+  }
+
+  private ProviderFailureException streamHttpFailure(
+      String sessionId,
+      Profile.ProviderRef ref,
+      HttpResponse<InputStream> httpResponse,
+      long startedAtNanos) {
+    String body = readErrorBody(httpResponse);
+    ClassifiedProviderFailure classified =
+        errorClassifier.classifyHttp(
+            ref.name(),
+            providerType(ref.name()),
+            httpResponse.statusCode(),
+            httpResponse.headers().map(),
+            body);
+    audit(
+        sessionId,
+        ref,
+        null,
+        false,
+        classified.safeMessage(),
+        startedAtNanos,
+        classified.category());
+    return new ProviderFailureException("模型提供方调用失败: " + classified.safeMessage(), null, classified);
+  }
+
+  private void consumeStream(
+      String sessionId,
+      Profile.ProviderRef ref,
+      HttpResponse<InputStream> httpResponse,
+      StreamDeltaConsumer deltaConsumer,
+      CancellationToken cancellationToken,
+      long startedAtNanos,
+      StreamReadState state) {
+    AutoCloseable cancelHook = installCancelHook(httpResponse, cancellationToken);
     try (BufferedReader reader =
         new BufferedReader(new InputStreamReader(httpResponse.body(), StandardCharsets.UTF_8))) {
-      readSse(reader, deltaConsumer, cancellationToken, text, toolCalls, usage, rawFinishReason);
+      readSse(reader, deltaConsumer, cancellationToken, state);
     } catch (RunCancelledException | RunTimedOutException stopped) {
-      audit(sessionId, ref, null, false, stopped.getMessage(), startedAtNanos);
+      audit(sessionId, ref, null, false, stopped.getMessage(), startedAtNanos, null);
       throw stopped;
     } catch (java.io.IOException ioError) {
       if (cancellationToken != null && cancellationToken.isCancelled()) {
         RuntimeException stopped = cancelledOrTimedOut(cancellationToken);
-        audit(sessionId, ref, null, false, stopped.getMessage(), startedAtNanos);
+        audit(sessionId, ref, null, false, stopped.getMessage(), startedAtNanos, null);
         throw stopped;
       }
-      audit(sessionId, ref, null, false, ioError.getMessage(), startedAtNanos);
-      throw new ProviderFailureException("模型提供方调用失败: " + ioError.getMessage(), ioError);
+      ClassifiedProviderFailure classified = classifyFailure(ref, ioError);
+      audit(
+          sessionId,
+          ref,
+          null,
+          false,
+          classified.safeMessage(),
+          startedAtNanos,
+          classified.category());
+      throw new ProviderFailureException(
+          "模型提供方调用失败: " + classified.safeMessage(), ioError, classified);
     } finally {
-      if (cancelHook != null) {
-        try {
-          cancelHook.close();
-        } catch (Exception closeError) {
-          LOG.debug("取消钩子关闭失败");
-        }
-      }
+      closeCancelHook(cancelHook);
     }
-    List<ToolCallRequest> calls = toToolCalls(toolCalls);
-    FinishReason finishReason =
-        FinishReasonNormalizer.normalize(rawFinishReason[0], !calls.isEmpty());
-    audit(sessionId, ref, usage[0], finishReason, true, null, startedAtNanos);
-    return new ProviderResponse(text.toString(), calls, usage[0], finishReason);
+  }
+
+  private static AutoCloseable installCancelHook(
+      HttpResponse<InputStream> httpResponse, CancellationToken cancellationToken) {
+    if (cancellationToken == null) {
+      return null;
+    }
+    return cancellationToken.onCancel(
+        () -> {
+          try {
+            httpResponse.body().close();
+          } catch (java.io.IOException ignored) {
+            // 关闭上游流即可让读取端退出
+          }
+        });
+  }
+
+  private static void closeCancelHook(AutoCloseable cancelHook) {
+    if (cancelHook == null) {
+      return;
+    }
+    try {
+      cancelHook.close();
+    } catch (Exception closeError) {
+      LOG.debug("取消钩子关闭失败");
+    }
+  }
+
+  private static String readErrorBody(HttpResponse<InputStream> response) {
+    try (InputStream body = response.body()) {
+      byte[] bytes = body.readNBytes(HTTP_ERROR_BODY_LIMIT);
+      return new String(bytes, StandardCharsets.UTF_8);
+    } catch (java.io.IOException ignored) {
+      return "";
+    }
   }
 
   /** 构造流式请求（端点、鉴权头与请求体在独立方法里组装，保持主流程可读）。 */
@@ -307,10 +476,7 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       BufferedReader reader,
       StreamDeltaConsumer deltaConsumer,
       CancellationToken cancellationToken,
-      StringBuilder text,
-      Map<Integer, AssistantMessage.ToolCall> toolCalls,
-      Usage[] usage,
-      String[] finishReason)
+      StreamReadState state)
       throws java.io.IOException {
     String line;
     while ((line = reader.readLine()) != null) {
@@ -333,19 +499,31 @@ public class SpringAiProviderServiceImpl implements ProviderService {
         JsonNode delta = choice.path("delta");
         String piece = delta.path("content").asText("");
         if (!piece.isEmpty()) {
-          text.append(piece);
+          state.text.append(piece);
           if (deltaConsumer != null) {
             deltaConsumer.onTextDelta(piece, true);
           }
         }
-        mergeToolCallNodes(toolCalls, delta.path("tool_calls"));
+        mergeToolCallNodes(state.toolCalls, delta.path("tool_calls"));
+        if (delta.path("tool_calls").isArray() && !delta.path("tool_calls").isEmpty()) {
+          state.observedToolCallDelta = true;
+        }
         JsonNode reason = choice.path("finish_reason");
         if (!reason.isMissingNode() && !reason.isNull() && !reason.asText().isBlank()) {
-          finishReason[0] = reason.asText();
+          state.rawFinishReason = reason.asText();
         }
       }
-      usage[0] = usageFrom(chunk, usage[0]);
+      state.usage = usageFrom(chunk, state.usage);
     }
+  }
+
+  /** 流式读取过程中的可变累加器，避免在同一方法中传递多组单元素数组。 */
+  private static final class StreamReadState {
+    private final StringBuilder text = new StringBuilder();
+    private final Map<Integer, AssistantMessage.ToolCall> toolCalls = new LinkedHashMap<>();
+    private Usage usage;
+    private String rawFinishReason;
+    private boolean observedToolCallDelta;
   }
 
   private String streamBody(
@@ -495,28 +673,18 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       Usage usage,
       boolean success,
       String errorMessage,
-      long startedAtNanos) {
+      long startedAtNanos,
+      FailureCategory failureCategory) {
     // 该重载只用于未拿到响应的失败路径：终止原因必须是 ERROR，不能留 null。
     recordAudit(
         sessionId,
         ref,
         usage,
         success ? null : FinishReason.ERROR,
+        failureCategory,
         success,
         errorMessage,
         elapsedMs(startedAtNanos));
-  }
-
-  private void audit(
-      String sessionId,
-      Profile.ProviderRef ref,
-      Usage usage,
-      FinishReason finishReason,
-      boolean success,
-      String errorMessage,
-      long startedAtNanos) {
-    recordAudit(
-        sessionId, ref, usage, finishReason, success, errorMessage, elapsedMs(startedAtNanos));
   }
 
   private void recordAudit(
@@ -524,20 +692,24 @@ public class SpringAiProviderServiceImpl implements ProviderService {
       Profile.ProviderRef ref,
       Usage usage,
       FinishReason finishReason,
+      FailureCategory failureCategory,
       boolean success,
       String errorMessage,
       long durationMs) {
     String runId = RunContext.currentRunId();
+    ProviderAttemptContext.AttemptMeta attempt = ProviderAttemptContext.currentOrDefault();
     try {
       auditor.record(
           new LlmCallAuditEntry(
               sessionId,
               runId,
-              1,
+              attempt.attemptIndex(),
               ref.name(),
               ref.model(),
               usage,
               finishReason,
+              failureCategory,
+              attempt.recoveryAction(),
               success,
               errorMessage,
               durationMs));

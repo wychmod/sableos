@@ -317,6 +317,30 @@ sableos:
     test-targets: {}
     revision: preflight-v1
 
+  # --- 模型故障按原因恢复（032）---
+  # 默认关闭（显式 opt-in）；开启后每受影响模型步骤至多自动恢复 max-recoveries-per-step 次。
+  # 恢复仅针对当前 Provider 重试，绝不跨 Provider 自动切换。
+  provider:
+    recovery:
+      enabled: false
+      max-recoveries-per-step: 1
+      # 恢复尝试前必须保留的最小执行余量；无 018 RunContext 时使用局部步骤预算。
+      min-remaining-budget-ms: 500
+      fallback-step-budget-ms: 60000
+      rate-limit:
+        enabled: true
+        missing-hint-strategy: BOUNDED_WAIT
+        default-wait-ms: 1000
+        max-wait-ms: 10000
+      context-too-long:
+        enabled: true
+        shrink-ratio: 0.75
+        allow-summary: true
+      output-truncated:
+        enabled: true
+        max-overlap-chars: 128
+        min-overlap-chars: 4
+
   # --- Provider 清单（核心能力一；契约见 specs/001-lesson16-provider/contracts/provider-config.md）---
   # 空清单 = 无 provider 可路由（未登记名调用抛点名异常），零 key 可正常启动；凭证一律环境变量占位。
   providers: []

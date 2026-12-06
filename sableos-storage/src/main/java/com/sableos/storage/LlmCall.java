@@ -55,6 +55,12 @@ public class LlmCall {
   @Column(name = "finish_reason")
   private String finishReason;
 
+  @Column(name = "failure_category")
+  private String failureCategory;
+
+  @Column(name = "recovery_action")
+  private String recoveryAction;
+
   @Column(name = "trace_id")
   private String traceId;
 
@@ -170,6 +176,22 @@ public class LlmCall {
 
   public void setFinishReason(String finishReason) {
     this.finishReason = finishReason;
+  }
+
+  public String getFailureCategory() {
+    return failureCategory;
+  }
+
+  public void setFailureCategory(String failureCategory) {
+    this.failureCategory = failureCategory;
+  }
+
+  public String getRecoveryAction() {
+    return recoveryAction;
+  }
+
+  public void setRecoveryAction(String recoveryAction) {
+    this.recoveryAction = recoveryAction;
   }
 
   public String getTraceId() {

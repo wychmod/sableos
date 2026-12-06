@@ -4,6 +4,8 @@ import com.sableos.core.provider.FinishReason;
 import com.sableos.core.provider.LlmCallAuditEntry;
 import com.sableos.core.provider.LlmCallAuditor;
 import com.sableos.core.provider.Usage;
+import com.sableos.core.recovery.FailureCategory;
+import com.sableos.core.recovery.RecoveryAction;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.trace.TraceContext;
 import org.slf4j.Logger;
@@ -38,7 +40,18 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
     String runId = RunContext.currentRunId();
     Integer attempt = runId == null ? null : 1;
     save(
-        sessionId, runId, attempt, provider, model, usage, null, success, errorMessage, durationMs);
+        sessionId,
+        runId,
+        attempt,
+        provider,
+        model,
+        usage,
+        null,
+        null,
+        null,
+        success,
+        errorMessage,
+        durationMs);
   }
 
   @Override
@@ -61,6 +74,8 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
         model,
         usage,
         finishReason,
+        null,
+        null,
         success,
         errorMessage,
         durationMs);
@@ -77,6 +92,8 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
         entry.model(),
         entry.usage(),
         entry.finishReason(),
+        nameOf(entry.failureCategory()),
+        nameOf(entry.recoveryAction()),
         entry.success(),
         entry.errorMessage(),
         entry.durationMs());
@@ -90,6 +107,8 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
       String model,
       Usage usage,
       FinishReason finishReason,
+      String failureCategory,
+      String recoveryAction,
       boolean success,
       String errorMessage,
       long durationMs) {
@@ -108,6 +127,8 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
       call.setCacheWriteTokens(usage.cacheWriteTokens());
     }
     call.setFinishReason(finishReason == null ? null : finishReason.name());
+    call.setFailureCategory(failureCategory);
+    call.setRecoveryAction(recoveryAction);
     call.setTraceId(TraceContext.traceId());
     call.setSuccess(success);
     call.setErrorMessage(errorMessage);
@@ -127,5 +148,13 @@ public class JpaLlmCallAuditor implements LlmCallAuditor {
   /** CRLF 净化（保持 replaceAll 字面形态，findsecbugs 只认这种写法）。 */
   private static String safe(String value) {
     return (value == null) ? null : value.replaceAll("[\r\n]", "_");
+  }
+
+  private static String nameOf(FailureCategory category) {
+    return category == null ? null : category.name();
+  }
+
+  private static String nameOf(RecoveryAction action) {
+    return action == null ? null : action.name();
   }
 }

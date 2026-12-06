@@ -7,6 +7,7 @@ import com.sableos.core.hook.LifecycleHookEngine;
 import com.sableos.core.interaction.InteractionPolicy;
 import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.provider.ProviderFailureException;
+import com.sableos.core.recovery.ProviderRecoveryAbortException;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import java.time.Clock;
 import java.time.Duration;
@@ -848,6 +849,10 @@ public final class RunCoordinator implements AutoCloseable {
       if (current instanceof com.sableos.core.prompt.BudgetExceededException) {
         // 019：必需输入超限属于可读失败，零次模型调用；终态原因固定为 CONTEXT_BUDGET_EXCEEDED。
         return com.sableos.core.prompt.BudgetExceededException.ERROR_CODE;
+      }
+      if (current instanceof ProviderRecoveryAbortException recoveryAbort) {
+        // 032：恢复明确中止时沿用标准化原因码，便于重启后按终态原因对账。
+        return recoveryAbort.reasonCode().name();
       }
       if (current instanceof ProviderFailureException) {
         return "PROVIDER_ERROR";

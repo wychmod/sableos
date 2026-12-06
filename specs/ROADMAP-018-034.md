@@ -1,6 +1,6 @@
 # SableOS 018–034 串行开发待办
 
-> 当前进度 **14 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
+> 当前进度 **15 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
 
 ## 1. 开发顺序
 
@@ -59,9 +59,9 @@
 
 ### 第四批 · 恢复、脚本运行与清理
 
-- [ ] **15 · 032 模型故障按原因恢复** — 功能前置 018、019、020、022 · **V19，发布须等 V18**
+- [x] **15 · 032 模型故障按原因恢复** — 功能前置 018、019、020、022 · **V19，发布须等 V18**
 
-  分别验收限流等待、上下文缩减和文本续写，以及超预算、取消、残缺工具调用拦截。核对已执行的副作用没有被恢复流程重放，每次模型尝试可独立对账。[实施计划](032-provider-failure-recovery/plan.md) · [验收指南](032-provider-failure-recovery/quickstart.md)
+  分别验收限流等待、上下文缩减和文本续写，以及超预算、取消、残缺工具调用拦截。核对已执行的副作用没有被恢复流程重放，每次模型尝试可独立对账。[实施计划](032-provider-failure-recovery/plan.md) · [验收指南](032-provider-failure-recovery/quickstart.md) · [验收报告](032-provider-failure-recovery/acceptance-report.md)
 - [ ] **16 · 033 CLI 非交互单次执行** — 前置 017、018、026、032 · 无新增迁移
 
   在无终端的脚本中运行 `sableos run`，核对标准输出、JSON/JSONL、退出码、无人值守拒答和运行审计。[实施计划](033-cli-single-run/plan.md) · [验收指南](033-cli-single-run/quickstart.md)
