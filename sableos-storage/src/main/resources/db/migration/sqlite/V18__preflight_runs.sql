@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS preflight_runs (
     config_source             TEXT    NOT NULL,
     policy_revision           TEXT    NOT NULL,
     preview_text              TEXT,
+    preview_truncated         INTEGER NOT NULL DEFAULT 0,
     details_json              TEXT    NOT NULL DEFAULT '{}',
     test_delivery_status      TEXT    NOT NULL DEFAULT 'NOT_REQUESTED',
     test_delivery_call_id     TEXT,

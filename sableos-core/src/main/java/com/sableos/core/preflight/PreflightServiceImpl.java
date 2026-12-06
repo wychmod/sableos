@@ -81,7 +81,7 @@ public final class PreflightServiceImpl implements PreflightService {
         sessions,
         coordinator,
         store,
-        new DefaultPreflightAcceptancePort(coordinator, store),
+        new DefaultPreflightAcceptancePort(coordinator, store, sessions),
         agentService,
         policy,
         assembler,
@@ -193,31 +193,37 @@ public final class PreflightServiceImpl implements PreflightService {
       throw new PreflightTargetNotFoundException(profileName);
     }
     PreflightConfigSnapshot snapshot = capture(profile);
-    Session session =
-        sessions.openOwned(
-            PreflightSessions.CHANNEL,
-            actor.id(),
-            profileName,
-            SessionManager.OpenIntent.NEW,
-            actor.id(),
-            SessionVisibility.PROTECTED);
-    if (session == null || session.id() == null) {
-      throw new IllegalStateException("试跑会话创建失败");
-    }
     String runId = RunIds.newRunId();
-    RunCoordinator.Request request =
-        new RunCoordinator.Request(
-            session.id(),
-            profileName,
-            RunCoordinator.PREFLIGHT_ENTRY_POINT,
-            RunMode.PREFLIGHT,
-            actor.id(),
-            TraceContext.traceId(),
-            preflightTimeout(),
-            null);
     PreflightRun extension =
         PreflightRun.accepted(runId, snapshot, policy.revision(), clock.instant());
-    RunRecord record = acceptancePort.accept(request, runId, extension);
+    PreflightAcceptancePort.Accepted accepted =
+        acceptancePort.accept(
+            new PreflightAcceptancePort.Acceptance(
+                runId,
+                extension,
+                () ->
+                    sessions.openOwned(
+                        PreflightSessions.CHANNEL,
+                        actor.id(),
+                        profileName,
+                        SessionManager.OpenIntent.NEW,
+                        actor.id(),
+                        SessionVisibility.PROTECTED),
+                session ->
+                    new RunCoordinator.Request(
+                        session.id(),
+                        profileName,
+                        RunCoordinator.PREFLIGHT_ENTRY_POINT,
+                        RunMode.PREFLIGHT,
+                        actor.id(),
+                        TraceContext.traceId(),
+                        preflightTimeout(),
+                        null)));
+    Session session = accepted.session();
+    RunRecord record = accepted.record();
+    if (session == null || session.id() == null || record == null) {
+      throw new IllegalStateException("试跑受理结果不完整");
+    }
     // 先发布 ACCEPTED 再提交执行线程：执行器一启动就可能发 TOOL_STARTED 等事件，
     // 若此时 seq 尚未归零，事件序号会从错误基线开始，订阅端只看到尾部。
     RuntimeContextSnapshot runtime =
@@ -264,7 +270,10 @@ public final class PreflightServiceImpl implements PreflightService {
         PreflightRuntime.Scope sinkScope = PreflightRuntime.open(sink)) {
       agentService.process(session, message);
     } catch (Throwable failure) {
-      LOG.warn("试跑执行失败（终态由 018 收敛）：runId={} reason={}", safe(runId), safe(failure.getMessage()));
+      LOG.warn(
+          "试跑执行失败（终态由 018 收敛）：runId={} reason={}",
+          safe(runId),
+          sanitizer.sanitizeForLog(failure.getMessage()));
       coordinator.fail(runId, failure);
     } finally {
       sink.flush();
@@ -356,11 +365,11 @@ public final class PreflightServiceImpl implements PreflightService {
     return value == null ? null : value.replaceAll("[\r\n]", "_");
   }
 
-  /** 运行期观察口：累积计划渠道与首个正文，结束时一次性写入扩展行。 */
+  /** 运行期观察口：累积计划渠道与首个正文，状态一出现就落库，运行结束时再写最终快照。 */
   private final class RecordingSink implements PreflightRuntime.Sink {
 
     private final String runId;
-    private String preview;
+    private PreflightPreview preview;
     private final List<PlannedChannelView> channels = new ArrayList<>();
 
     private RecordingSink(String runId) {
@@ -370,26 +379,41 @@ public final class PreflightServiceImpl implements PreflightService {
     @Override
     public void plannedChannel(String toolCallId, String channel, String type) {
       channels.add(new PlannedChannelView(toolCallId, channel, type));
+      persist();
     }
 
     @Override
-    public void preview(String content) {
-      if (preview == null && content != null && !content.isBlank()) {
+    public void preview(PreflightPreview content) {
+      if (preview == null
+          && content != null
+          && content.text() != null
+          && !content.text().isBlank()) {
         preview = content;
+        persist();
       }
     }
 
+    /**
+     * 运行结束时的最终快照（成功、失败、取消与超时都经 finally 调用）。
+     *
+     * <p>预览与渠道在产生时已各自落库，这里再写一次完整快照兜底。写入失败不回滚 018 终态，只记安全日志。
+     */
     private void flush() {
+      persist();
+    }
+
+    private void persist() {
       try {
-        String sanitized = preview == null ? null : sanitizer.sanitize(preview).text();
-        PreflightTexts.Truncated bounded =
-            PreflightTexts.truncateUtf8(sanitized, PreflightTexts.PREVIEW_MAX_BYTES);
-        PreflightPreview stored = new PreflightPreview(bounded.text(), bounded.truncated());
+        // 工具闸口已按契约完成脱敏与 32 KiB 截断：这里原样落库，保证报告正文与测试接收器正文一致。
+        PreflightPreview stored = preview == null ? PreflightPreview.EMPTY : preview;
         PreflightDetails details =
             new PreflightDetails(List.of(), List.copyOf(dedupe(channels)), false);
         store.updateReport(runId, stored, details, clock.instant());
       } catch (RuntimeException failure) {
-        LOG.warn("试跑报告扩展数据写入失败：runId={}", safe(runId));
+        LOG.warn(
+            "试跑报告扩展数据写入失败（执行继续）：runId={} error={}",
+            safe(runId),
+            sanitizer.sanitizeForLog(failure.getMessage()));
       }
     }
 

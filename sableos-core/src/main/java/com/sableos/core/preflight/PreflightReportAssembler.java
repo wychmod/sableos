@@ -93,11 +93,7 @@ public final class PreflightReportAssembler {
 
     List<SourceView> sources = sources(extension, invocations);
     List<PlannedChannelView> plannedChannels = plannedChannels(extension);
-    String rawPreview = previewText(extension, run);
-    PreflightTexts.Truncated preview =
-        PreflightTexts.truncateUtf8(
-            sanitizer.sanitize(rawPreview == null ? null : rawPreview).text(),
-            PreflightTexts.PREVIEW_MAX_BYTES);
+    PreflightTexts.Truncated preview = preview(extension, run);
 
     return new PreflightReport(
         run.runId(),
@@ -121,19 +117,25 @@ public final class PreflightReportAssembler {
         clock.instant());
   }
 
-  private String previewText(PreflightRun extension, RunRecord run) {
+  private PreflightTexts.Truncated preview(PreflightRun extension, RunRecord run) {
     String stored = extension.preview().text();
     if (stored != null && !stored.isEmpty()) {
-      return stored;
+      // 写入侧（PreflightToolGate → PreflightRuntime.Sink）已按契约脱敏并截断。
+      // 这里不再二次脱敏：二次清洗可能改写已净化的文本，导致报告正文与测试接收器实际收到的正文不一致。
+      return PreflightTexts.truncateUtf8(stored, PreflightTexts.PREVIEW_MAX_BYTES);
     }
     if (outputSource == null) {
-      return null;
+      return new PreflightTexts.Truncated(null, false);
     }
+    String fallback;
     try {
-      return outputSource.lastOutput(run.runId(), run.sessionId());
+      fallback = outputSource.lastOutput(run.runId(), run.sessionId());
     } catch (RuntimeException readFailure) {
-      return null;
+      return new PreflightTexts.Truncated(null, false);
     }
+    // 没有通知意图时回退到会话最后一段生成内容：这是原始文本，必须脱敏后再截断。
+    String sanitized = sanitizer.sanitize(fallback).text();
+    return PreflightTexts.truncateUtf8(sanitized, PreflightTexts.PREVIEW_MAX_BYTES);
   }
 
   private List<ToolInvocationAuditRecord> readInvocations(String runId) {
@@ -151,12 +153,12 @@ public final class PreflightReportAssembler {
     }
   }
 
-  /** 再按 runId 过滤一遍：共享 traceId 的正式运行即便出现在审计结果里也不得混入报告。 */
+  /** 再按 runId 严格过滤一遍：共享 traceId 的正式运行即便出现在审计结果里也不得混入报告。 */
   private static List<ToolInvocationAuditRecord> ownedBy(
       List<ToolInvocationAuditRecord> records, String runId) {
     List<ToolInvocationAuditRecord> owned = new ArrayList<>(records.size());
     for (ToolInvocationAuditRecord record : records) {
-      if (record.runId() == null || record.runId().isBlank() || runId.equals(record.runId())) {
+      if (runId.equals(record.runId())) {
         owned.add(record);
       }
     }
@@ -174,7 +176,7 @@ public final class PreflightReportAssembler {
       }
       List<HookExecutionRecord> owned = new ArrayList<>(records.size());
       for (HookExecutionRecord record : records) {
-        if (record.runId() == null || record.runId().isBlank() || runId.equals(record.runId())) {
+        if (runId.equals(record.runId())) {
           owned.add(record);
         }
       }

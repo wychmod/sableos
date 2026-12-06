@@ -14,8 +14,8 @@ public final class PreflightRuntime {
     /** 记录一次计划通知渠道（逻辑名与类型，不能是真实地址）。 */
     void plannedChannel(String toolCallId, String channel, String type);
 
-    /** 记录首个有效通知正文。 */
-    void preview(String content);
+    /** 记录首个有效通知正文（写入方已按契约脱敏并按 UTF-8 截断）。 */
+    void preview(PreflightPreview preview);
   }
 
   private static final ThreadLocal<Sink> CURRENT = new ThreadLocal<>();

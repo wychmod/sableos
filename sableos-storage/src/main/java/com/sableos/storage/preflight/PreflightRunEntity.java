@@ -42,6 +42,9 @@ public class PreflightRunEntity implements Persistable<String> {
   @Column(name = "preview_text")
   private String previewText;
 
+  @Column(name = "preview_truncated", nullable = false)
+  private boolean previewTruncated;
+
   @Column(name = "details_json", nullable = false)
   private String detailsJson;
 
@@ -133,6 +136,14 @@ public class PreflightRunEntity implements Persistable<String> {
 
   public void setPreviewText(String previewText) {
     this.previewText = previewText;
+  }
+
+  public boolean isPreviewTruncated() {
+    return previewTruncated;
+  }
+
+  public void setPreviewTruncated(boolean previewTruncated) {
+    this.previewTruncated = previewTruncated;
   }
 
   public String getDetailsJson() {

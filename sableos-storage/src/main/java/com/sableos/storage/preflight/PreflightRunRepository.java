@@ -18,11 +18,13 @@ public interface PreflightRunRepository extends JpaRepository<PreflightRunEntity
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
       "update PreflightRunEntity r set r.previewText = :previewText,"
+          + " r.previewTruncated = :previewTruncated,"
           + " r.detailsJson = :detailsJson, r.updatedAt = :observedAt"
           + " where r.runId = :runId")
   int updateReport(
       @Param("runId") String runId,
       @Param("previewText") String previewText,
+      @Param("previewTruncated") boolean previewTruncated,
       @Param("detailsJson") String detailsJson,
       @Param("observedAt") Instant observedAt);
 

@@ -118,8 +118,10 @@ public final class PreflightToolGate {
       boolean deliveryAllowed,
       String denialReason) {
     String channel = text(argumentsJson, "channel");
-    String content = text(argumentsJson, "content");
-    observeNotify(toolCallId, channel, content);
+    String rawContent = text(argumentsJson, "content");
+    // 只计算一次：报告正文与测试接收器正文必须是同一份脱敏且 ≤32 KiB 的文本。
+    PreflightPreview preview = boundedPreview(rawContent);
+    observeNotify(toolCallId, channel, preview);
     String alias = policy.targetAlias(activeProfileName(), channelOrDefault(channel));
     if (store == null) {
       return simulated(REASON_NO_PORT);
@@ -139,7 +141,13 @@ public final class PreflightToolGate {
       return skipped(REASON_TIMED_OUT);
     }
     PreflightTestDelivery.TestDeliveryOutcome outcome =
-        deliver(sessionId, toolCallId, channel, content, deadline, alias);
+        deliver(
+            sessionId,
+            toolCallId,
+            channel,
+            preview == null ? null : preview.text(),
+            deadline,
+            alias);
     TestDeliveryStatus status =
         (outcome == null || outcome.status() == null)
             ? TestDeliveryStatus.UNKNOWN
@@ -154,15 +162,29 @@ public final class PreflightToolGate {
     return deliveredResult(status, reason);
   }
 
-  private void observeNotify(String toolCallId, String channel, String content) {
+  private void observeNotify(String toolCallId, String channel, PreflightPreview preview) {
     PreflightRuntime.Sink sink = PreflightRuntime.current();
     if (sink == null) {
       return;
     }
     sink.plannedChannel(toolCallId, channelOrDefault(channel), null);
-    if (content != null && !content.isBlank()) {
-      sink.preview(content);
+    if (preview != null && preview.text() != null && !preview.text().isBlank()) {
+      sink.preview(preview);
     }
+  }
+
+  /** 写入报告与投递测试接收器共用的正文：先脱敏，再按 UTF-8 32 KiB 截断。 */
+  private PreflightPreview boundedPreview(String content) {
+    if (content == null) {
+      return null;
+    }
+    if (content.isEmpty()) {
+      return new PreflightPreview("", false);
+    }
+    String sanitized = sanitizer.sanitize(content).text();
+    PreflightTexts.Truncated bounded =
+        PreflightTexts.truncateUtf8(sanitized, PreflightTexts.PREVIEW_MAX_BYTES);
+    return new PreflightPreview(bounded.text(), bounded.truncated());
   }
 
   private Result recordWithoutSend(

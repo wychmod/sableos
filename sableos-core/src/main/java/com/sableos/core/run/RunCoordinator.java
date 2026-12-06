@@ -98,11 +98,14 @@ public final class RunCoordinator implements AutoCloseable {
                     while (open) {
                       try {
                         Thread.sleep(50);
+                        sweepExpiredRuns();
                       } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         return;
+                      } catch (RuntimeException failure) {
+                        // 单次巡检失败绝不能让全局截止时间线程退出：否则之后所有运行都不再自动超时。
+                        LOG.warn("运行截止时间巡检失败（继续下一轮）：error={}", sanitize(failure.getMessage()));
                       }
-                      sweepExpiredRuns();
                     }
                   });
     } else {
@@ -142,6 +145,18 @@ public final class RunCoordinator implements AutoCloseable {
    * 以便幂等冲突时零子运行、零额外执行）。为空时按既有规则生成。
    */
   public String accept(Request request, String explicitRunId) {
+    PreparedRun prepared = prepare(request, explicitRunId);
+    activate(prepared);
+    return prepared.runId();
+  }
+
+  /**
+   * 只落运行行并构建内存句柄，不登记活跃表。
+   *
+   * <p>030：受理事务把会话、018 接受行与 V18 扩展行放在同一事务时，必须在提交成功后才能登记活跃运行，否则回滚会留下永远可被 watchdog
+   * 扫到、却查不到持久化行的空运行。调用方拿到结果后应在提交边界调用 {@link #activate(PreparedRun)}。
+   */
+  public PreparedRun prepare(Request request, String explicitRunId) {
     Objects.requireNonNull(request, "request 不能为空");
     store
         .findWaitingBySessionId(request.sessionId())
@@ -189,8 +204,20 @@ public final class RunCoordinator implements AutoCloseable {
     run.context.waitTimeout(request.waitTimeout());
     run.context.interactionPolicy(
         request.interactionPolicy() == null ? configuredPolicy : request.interactionPolicy());
-    active.put(runId, run);
-    return runId;
+    return new PreparedRun(record, run);
+  }
+
+  /**
+   * 登记已经持久化成功的运行为活跃运行。
+   *
+   * <p>只应在运行行提交成功后调用；重复登记同一句柄无副作用。
+   */
+  public void activate(PreparedRun prepared) {
+    Objects.requireNonNull(prepared, "prepared 不能为空");
+    ActiveRun existing = active.putIfAbsent(prepared.record.runId(), prepared.run);
+    if (existing != null && existing != prepared.run) {
+      throw new IllegalStateException("运行已经激活：" + prepared.record.runId());
+    }
   }
 
   /**
@@ -586,7 +613,15 @@ public final class RunCoordinator implements AutoCloseable {
     Instant now = clock.instant();
     for (ActiveRun run : active.values()) {
       if (run.outcome == null && !run.waiting && !run.childPaused && !now.isBefore(run.deadline)) {
-        timeout(run.runId);
+        try {
+          timeout(run.runId);
+        } catch (RuntimeException failure) {
+          // 单个运行的行缺失不能阻断同一轮里其它到期运行的收敛。
+          LOG.warn(
+              "到期运行收敛失败（继续检查其它运行）：runId={} error={}",
+              safe(run.runId),
+              sanitize(failure.getMessage()));
+        }
       }
     }
   }
@@ -612,7 +647,12 @@ public final class RunCoordinator implements AutoCloseable {
   private TerminalResult finish(String runId, RunStatus status, String reason, String error) {
     ActiveRun run = active.get(runId);
     if (run == null) {
-      RunRecord existing = store.findById(runId).orElseThrow(() -> missing(runId));
+      RunRecord existing = store.findById(runId).orElse(null);
+      if (existing == null) {
+        // 没有任何持久化行可迁移：只记安全日志并返回「未迁移」，绝不把异常抛给 watchdog。
+        LOG.warn("运行行缺失，终态未迁移：runId={} status={}", safe(runId), safe(status.name()));
+        return new TerminalResult(null, false);
+      }
       if (existing.status().isTerminal()) {
         return new TerminalResult(existing, false);
       }
@@ -659,7 +699,15 @@ public final class RunCoordinator implements AutoCloseable {
       boolean won =
           store.transitionToTerminal(
               runId, status, reason, sanitize(error), partial, seq, clock.instant());
-      RunRecord record = store.findById(runId).orElseThrow(() -> missing(runId));
+      RunRecord record = store.findById(runId).orElse(null);
+      if (record == null) {
+        // 行在终态写入后仍不可见（例如受理事务回滚前的残留活跃句柄）：返回「未迁移」的内存终态，
+        // 释放等待者并让 watchdog 继续处理后续运行，绝不 orElseThrow 杀死巡检线程。
+        LOG.warn("运行行在终态写入后不可见，终态未迁移：runId={} status={}", safe(runId), safe(status.name()));
+        record =
+            terminalRecord(run.acceptedRecord, status, reason, sanitize(error), clock.instant());
+        won = false;
+      }
       if (won) {
         RunEvent terminal = event(run, seq, RunEventType.RUN_TERMINAL, terminalPayload(record));
         bus.publish(terminal);
@@ -867,6 +915,35 @@ public final class RunCoordinator implements AutoCloseable {
     }
   }
 
+  /** 运行行已不可见时，用受理时固化的数据构造只存在于内存的终态视图。 */
+  private static RunRecord terminalRecord(
+      RunRecord base, RunStatus status, String reason, String error, Instant finishedAt) {
+    if (base == null) {
+      return null;
+    }
+    return new RunRecord(
+        base.runId(),
+        base.sessionId(),
+        base.parentRunId(),
+        base.profileName(),
+        base.entryPoint(),
+        base.mode(),
+        base.ownerPrincipalId(),
+        base.traceId(),
+        status,
+        reason,
+        error,
+        base.partialOutputIncomplete(),
+        Math.max(base.lastSeq(), 1),
+        base.acceptedAt(),
+        base.startedAt(),
+        base.deadlineAt(),
+        finishedAt,
+        finishedAt,
+        base.waitingRequestId(),
+        base.suspendedStateJson());
+  }
+
   /** 受理参数。时限为空时用协调器默认值，并在受理时固化。 */
   public record Request(
       String sessionId,
@@ -917,7 +994,32 @@ public final class RunCoordinator implements AutoCloseable {
   /** 一次终态尝试。只有赢得条件更新的调用方 {@code transitioned=true}。 */
   public record TerminalResult(RunRecord record, boolean transitioned) {}
 
+  /**
+   * 已落库但尚未登记活跃表的运行句柄（030 受理事务）。
+   *
+   * <p>对外只暴露运行标识与记录；活跃句柄由协调器在提交成功后自行登记。
+   */
+  public static final class PreparedRun {
+
+    private final RunRecord record;
+    private final ActiveRun run;
+
+    private PreparedRun(RunRecord record, ActiveRun run) {
+      this.record = record;
+      this.run = run;
+    }
+
+    public String runId() {
+      return record.runId();
+    }
+
+    public RunRecord record() {
+      return record;
+    }
+  }
+
   private static final class ActiveRun {
+    private final RunRecord acceptedRecord;
     private final String runId;
     private final String sessionId;
     private final String parentRunId;
@@ -941,6 +1043,7 @@ public final class RunCoordinator implements AutoCloseable {
     private volatile Thread worker;
 
     private ActiveRun(RunRecord record, RunCoordinator coordinator) {
+      this.acceptedRecord = record;
       this.runId = record.runId();
       this.sessionId = record.sessionId();
       this.parentRunId = record.parentRunId();

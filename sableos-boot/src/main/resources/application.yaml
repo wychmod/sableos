@@ -8,7 +8,7 @@ spring:
   datasource:
     # 工作区根下的 SQLite（路径随 workspace.root 联动）；工作区目录由 `sableos init` 创建
     # IMMEDIATE makes a read-then-write transaction wait before taking its snapshot.
-    url: jdbc:sqlite:${workspace.root:.sableos}/sableos.db?transaction_mode=IMMEDIATE
+    url: jdbc:sqlite:${workspace.root:.sableos}/sableos.db?transaction_mode=IMMEDIATE&foreign_keys=on
     driver-class-name: org.sqlite.JDBC
     hikari:
       data-source-properties:

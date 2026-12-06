@@ -79,6 +79,10 @@ class AgentPreflightIT {
   private static final String OUTSIDER_ID = "it-preflight-outsider";
   private static final String VIEWER_TOKEN = "it-preflight-viewer-token";
   private static final String VIEWER_ID = "it-preflight-viewer";
+  private static final String SCOPED_ADMIN_TOKEN = "it-preflight-scoped-admin-token";
+  private static final String SCOPED_ADMIN_ID = "it-preflight-scoped-admin";
+  private static final String AGENT_ADMIN_TOKEN = "it-preflight-agent-admin-token";
+  private static final String AGENT_ADMIN_ID = "it-preflight-agent-admin";
 
   private static final String HOOK_NAME = "it-preflight-outbound";
   private static final String TOOL_WRITE_PROBE = "write_probe";
@@ -132,6 +136,15 @@ class AgentPreflightIT {
     registry.add("sableos.security.tokens[2].token", () -> VIEWER_TOKEN);
     registry.add("sableos.security.tokens[2].type", () -> "USER");
     registry.add("sableos.security.tokens[2].allowed-agents[0]", () -> "weather-daily");
+    registry.add("sableos.security.tokens[3].id", () -> SCOPED_ADMIN_ID);
+    registry.add("sableos.security.tokens[3].token", () -> SCOPED_ADMIN_TOKEN);
+    registry.add("sableos.security.tokens[3].type", () -> "ADMIN");
+    registry.add("sableos.security.tokens[3].allowed-agents[0]", () -> "weather-daily");
+    registry.add("sableos.security.tokens[4].id", () -> AGENT_ADMIN_ID);
+    registry.add("sableos.security.tokens[4].token", () -> AGENT_ADMIN_TOKEN);
+    registry.add("sableos.security.tokens[4].type", () -> "USER");
+    registry.add("sableos.security.tokens[4].roles[0]", () -> "AGENT_ADMIN");
+    registry.add("sableos.security.tokens[4].allowed-agents[0]", () -> "weather-daily");
     registry.add("http.allowed_domains[0]", () -> "127.0.0.1");
     registry.add("sableos.preflight.read-allowlist[0]", () -> "http_get");
     registry.add("sableos.preflight.http-get-allowed-urls[0]", () -> WEATHER_URL);
@@ -419,6 +432,27 @@ class AgentPreflightIT {
     assertThat(
             getStatus("/api/v1/agents/weather-daily/preflights/" + started.runId(), VIEWER_TOKEN))
         .isEqualTo(403);
+    // 范围管理员 / AGENT_ADMIN 即使能管理该 Agent，也不是本次试跑发起人：报告、SSE、审计与取消一律 403。
+    assertThat(
+            getStatus(
+                "/api/v1/agents/weather-daily/preflights/" + started.runId(), SCOPED_ADMIN_TOKEN))
+        .isEqualTo(403);
+    assertThat(
+            getStatus(
+                "/api/v1/agents/weather-daily/preflights/" + started.runId(), AGENT_ADMIN_TOKEN))
+        .isEqualTo(403);
+    assertThat(getStatus("/api/v1/runs/" + started.runId() + "/events", SCOPED_ADMIN_TOKEN))
+        .isEqualTo(403);
+    assertThat(getStatus("/api/v1/runs/" + started.runId() + "/audit", SCOPED_ADMIN_TOKEN))
+        .isEqualTo(403);
+    assertThat(postStatus("/api/v1/runs/" + started.runId() + "/cancel", SCOPED_ADMIN_TOKEN))
+        .isEqualTo(403);
+    assertThat(getStatus("/api/v1/runs/" + started.runId() + "/events", AGENT_ADMIN_TOKEN))
+        .isEqualTo(403);
+    assertThat(getStatus("/api/v1/runs/" + started.runId() + "/audit", AGENT_ADMIN_TOKEN))
+        .isEqualTo(403);
+    assertThat(postStatus("/api/v1/runs/" + started.runId() + "/cancel", AGENT_ADMIN_TOKEN))
+        .isEqualTo(403);
     assertThat(getStatus("/api/v1/runs/" + started.runId(), OUTSIDER_TOKEN)).isEqualTo(403);
     assertThat(getStatus("/api/v1/runs/" + started.runId() + "/events", OUTSIDER_TOKEN))
         .isEqualTo(403);
@@ -428,6 +462,21 @@ class AgentPreflightIT {
         .isEqualTo(403);
     assertThat(postStatus("/api/v1/runs/" + started.runId() + "/cancel", OUTSIDER_TOKEN))
         .isEqualTo(403);
+
+    // 试跑临时会话不暴露给普通会话 / 运行 / 工具引用 / 待办路由：属主与管理员同样得到 404。
+    String sessionId = started.sessionId();
+    for (String token : List.of(ADMIN_TOKEN, VIEWER_TOKEN)) {
+      assertThat(getStatus("/api/v1/sessions/" + sessionId, token)).isEqualTo(404);
+      assertThat(getStatus("/api/v1/sessions/" + sessionId + "/waiting", token)).isEqualTo(404);
+      assertThat(getStatus("/api/v1/sessions/" + sessionId + "/tool-refs", token)).isEqualTo(404);
+      assertThat(getStatus("/api/v1/sessions/" + sessionId + "/todos", token)).isEqualTo(404);
+      ResponseEntity<String> stream =
+          postRaw(
+              "/api/v1/sessions/" + sessionId + "/runs/stream", Map.of("content", "不应受理"), token);
+      assertThat(stream.getStatusCode().value())
+          .as("试跑会话的普通运行入口应 404：%s", stream.getBody())
+          .isEqualTo(404);
+    }
 
     assertThat(count("SELECT count(*) FROM preflight_runs")).isEqualTo(runsAfterStart);
     assertThat(TEST_HITS.get()).isZero();

@@ -132,6 +132,15 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.NOT_FOUND, ex.getMessage());
   }
 
+  /** 404 — 会话不存在或不可通过普通路由访问（试跑临时会话，030）。固定话术，不泄露会话是否存在。 */
+  @ExceptionHandler(com.sableos.core.session.SessionNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleSessionNotFound(
+      com.sableos.core.session.SessionNotFoundException ex) {
+    LOG.warn("Session not available via normal route");
+    return error(
+        HttpStatus.NOT_FOUND, com.sableos.core.session.SessionNotFoundException.SAFE_MESSAGE);
+  }
+
   /**
    * 400 — Sandbox 白名单值校验失败。
    *

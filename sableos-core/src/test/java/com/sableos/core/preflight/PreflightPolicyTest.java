@@ -234,7 +234,60 @@ class PreflightPolicyTest {
   }
 
   @Test
-  @DisplayName("报告正文按 UTF-8 32 KiB 截断并按字符边界净化")
+  @DisplayName("通知正文只脱敏截断一次：测试接收器正文与报告正文一致且不超过 32 KiB")
+  void notifyDeliveryMatchesReportPreview() throws Exception {
+    Fixture fixture = fixture(true);
+    fixture.tool("notify", ToolExecutionAttributes.EXTERNAL_NOTIFY_SERIAL);
+
+    String secret = "sk-abcdefghijklmnopqrstuvwxyz";
+    StringBuilder longText = new StringBuilder(secret);
+    while (longText.length() < 40_000) {
+      longText.append("天气晴朗，适合出门。");
+    }
+    String arguments =
+        new com.fasterxml.jackson.databind.ObjectMapper()
+            .writeValueAsString(
+                Map.of("content", longText.toString(), "channel", "lesson31-weather"));
+
+    try (PreflightRuntime.Scope ignored = PreflightRuntime.open(fixture.sink)) {
+      fixture.execute("notify", arguments);
+    }
+
+    String receiverBody = fixture.deliveryPort.lastContent();
+    assertThat(receiverBody).isNotNull();
+    assertThat(receiverBody).doesNotContain(secret);
+    assertThat(receiverBody.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
+        .isLessThanOrEqualTo(PreflightTexts.PREVIEW_MAX_BYTES);
+
+    fixture.store.updateReport(RUN_ID, fixture.sink.preview(), PreflightDetails.EMPTY, START);
+    InMemoryRunStore runs = new InMemoryRunStore();
+    runs.insert(run(RUN_ID, RunMode.PREFLIGHT, "trace-1"));
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            runs,
+            new RunEventBus(8),
+            new MutableClock(START),
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    PreflightReport report =
+        new PreflightReportAssembler(
+                coordinator,
+                fixture.store,
+                null,
+                null,
+                new SensitiveDataSanitizer(List.of()),
+                new MutableClock(START))
+            .assemble(RUN_ID);
+
+    assertThat(report.previewText()).isEqualTo(receiverBody);
+    assertThat(report.previewText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
+        .isLessThanOrEqualTo(PreflightTexts.PREVIEW_MAX_BYTES);
+    assertThat(report.previewTruncated()).isTrue();
+  }
+
+  @Test
+  @DisplayName("通知正文按 UTF-8 32 KiB 截断并按字符边界净化")
   void reportPreviewIsSanitizedAndTruncated() {
     InMemoryRunStore runs = new InMemoryRunStore();
     MutableClock clock = new MutableClock(START);
@@ -257,13 +310,20 @@ class PreflightPolicyTest {
             START,
             PreflightConfigSource.REGISTERED,
             "preflight-v1",
-            new PreflightPreview(longText.toString(), false),
+            PreflightPreview.EMPTY,
             PreflightDetails.EMPTY,
             TestDeliveryResult.notRequested(),
             START));
 
     PreflightReport report =
-        new PreflightReportAssembler(coordinator, store, null, null, sanitizer, clock)
+        new PreflightReportAssembler(
+                coordinator,
+                store,
+                null,
+                null,
+                sanitizer,
+                clock,
+                (runId, sessionId) -> longText.toString())
             .assemble(RUN_ID);
 
     assertThat(report.previewTruncated()).isTrue();
@@ -386,6 +446,7 @@ class PreflightPolicyTest {
     private final RecordingAuditor auditor;
     private final InMemoryPreflightStore store;
     private final RecordingDelivery deliveryPort;
+    private final CapturingSink sink = new CapturingSink();
     private final Profile profile;
 
     private Fixture(
@@ -552,15 +613,45 @@ class PreflightPolicyTest {
   private static final class RecordingDelivery implements PreflightTestDelivery {
 
     private final AtomicInteger calls = new AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicReference<DeliveryRequest> last =
+        new java.util.concurrent.atomic.AtomicReference<>();
 
     private int calls() {
       return calls.get();
     }
 
+    private String lastContent() {
+      DeliveryRequest request = last.get();
+      return request == null ? null : request.content();
+    }
+
     @Override
     public TestDeliveryOutcome deliver(DeliveryRequest request) {
       calls.incrementAndGet();
+      last.set(request);
       return new TestDeliveryOutcome(TestDeliveryStatus.DELIVERED, "weather-test", null);
+    }
+  }
+
+  private static final class CapturingSink implements PreflightRuntime.Sink {
+
+    private final List<PlannedChannelView> channels = new CopyOnWriteArrayList<>();
+    private volatile PreflightPreview preview;
+
+    @Override
+    public void plannedChannel(String toolCallId, String channel, String type) {
+      channels.add(new PlannedChannelView(toolCallId, channel, type));
+    }
+
+    @Override
+    public void preview(PreflightPreview content) {
+      if (preview == null) {
+        preview = content;
+      }
+    }
+
+    private PreflightPreview preview() {
+      return preview;
     }
   }
 

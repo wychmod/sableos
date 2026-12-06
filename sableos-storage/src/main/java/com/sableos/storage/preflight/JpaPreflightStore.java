@@ -83,10 +83,11 @@ public class JpaPreflightStore implements PreflightStore {
       return;
     }
     String text = preview == null ? null : preview.text();
+    boolean truncated = preview != null && preview.truncated();
     String detailsJson = serializeDetails(details);
     Instant now = observedAt == null ? Instant.now() : observedAt;
     requiresNew.executeWithoutResult(
-        status -> repository.updateReport(runId, text, detailsJson, now));
+        status -> repository.updateReport(runId, text, truncated, detailsJson, now));
   }
 
   @Override
@@ -163,6 +164,7 @@ public class JpaPreflightStore implements PreflightStore {
     entity.setConfigSource(run.configSource().name());
     entity.setPolicyRevision(run.policyRevision());
     entity.setPreviewText(run.preview().text());
+    entity.setPreviewTruncated(run.preview().truncated());
     entity.setDetailsJson(serializeDetails(run.details()));
     TestDeliveryResult delivery = run.testDelivery();
     entity.setTestDeliveryStatus(delivery.status().name());
@@ -182,7 +184,7 @@ public class JpaPreflightStore implements PreflightStore {
         entity.getConfigObservedAt(),
         configSource(entity.getConfigSource()),
         entity.getPolicyRevision(),
-        new PreflightPreview(entity.getPreviewText(), false),
+        new PreflightPreview(entity.getPreviewText(), entity.isPreviewTruncated()),
         parseDetails(entity.getDetailsJson()),
         new TestDeliveryResult(
             deliveryStatus(entity.getTestDeliveryStatus()),

@@ -1,6 +1,7 @@
 package com.sableos.storage.preflight;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.sableos.core.preflight.PlannedChannelView;
 import com.sableos.core.preflight.PreflightConfigSource;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -36,7 +38,7 @@ import org.springframework.test.context.DynamicPropertySource;
 @SpringBootTest(classes = StorageTestApplication.class)
 class JpaPreflightStoreTest {
 
-  private static final String DB_URL = "jdbc:sqlite:" + tempDbPath();
+  private static final String DB_URL = "jdbc:sqlite:" + tempDbPath() + "?foreign_keys=on";
   private static final Instant NOW = Instant.parse("2026-12-06T03:00:00Z");
   private static final String PROFILE = "weather-daily";
   private static final String SESSION = "preflight:operator:weather-daily:1";
@@ -89,6 +91,7 @@ class JpaPreflightStoreTest {
             "config_source",
             "policy_revision",
             "preview_text",
+            "preview_truncated",
             "details_json",
             "test_delivery_status",
             "test_delivery_call_id",
@@ -132,11 +135,16 @@ class JpaPreflightStoreTest {
 
     PreflightRun report = store.findByRunId("run_roundtrip").orElseThrow();
     assertThat(report.preview().text()).isEqualTo("北京 4°C，建议穿保暖外套。");
+    assertThat(report.preview().truncated()).isFalse();
     assertThat(report.details().sources()).hasSize(1);
     assertThat(report.details().sources().get(0).source()).isEqualTo("open-meteo");
     assertThat(report.details().plannedChannels()).hasSize(1);
     assertThat(report.details().plannedChannels().get(0).channel()).isEqualTo("lesson31-weather");
     assertThat(report.details().stepsTruncated()).isFalse();
+
+    store.updateReport(
+        "run_roundtrip", new PreflightPreview("已截断正文", true), PreflightDetails.EMPTY, NOW);
+    assertThat(store.findByRunId("run_roundtrip").orElseThrow().preview().truncated()).isTrue();
 
     PreflightDetails huge = hugeDetails();
     store.updateReport("run_roundtrip", PreflightPreview.EMPTY, huge, NOW);
@@ -241,6 +249,20 @@ class JpaPreflightStoreTest {
     }
     assertThat(failed).isTrue();
     assertThat(repository.count()).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("SQLite foreign_keys 已开启：孤儿扩展行与删除仍被引用的父运行都被真实约束拒绝")
+  void foreignKeysEnforced() {
+    assertThat(jdbcTemplate.queryForObject("pragma foreign_keys", Integer.class)).isEqualTo(1);
+
+    assertThatThrownBy(() -> store.insert(run("run_orphan")))
+        .isInstanceOf(DataAccessException.class);
+
+    insertRun("run_fk_parent", NOW, run("run_fk_parent"));
+    assertThatThrownBy(
+            () -> jdbcTemplate.update("delete from runs where run_id = ?", "run_fk_parent"))
+        .isInstanceOf(DataAccessException.class);
   }
 
   private void insertRun(String runId, Instant acceptedAt, PreflightRun extension) {

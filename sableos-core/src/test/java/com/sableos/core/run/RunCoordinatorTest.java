@@ -108,6 +108,41 @@ class RunCoordinatorTest {
     coordinator.close();
   }
 
+  @Test
+  void missingRunRowDoesNotBreakLaterDeadlineSweeps() {
+    MemoryStore store = new MemoryStore();
+    MutableClock clock = new MutableClock(Instant.parse("2026-12-03T00:00:00Z"));
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            store,
+            new RunEventBus(8),
+            clock,
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    RunCoordinator.PreparedRun stale =
+        coordinator.prepare(
+            new RunCoordinator.Request(
+                "s-stale", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null),
+            "run_stale");
+    // 模拟受理事务回滚后残留的活跃句柄：运行行已不存在。
+    store.record = null;
+    coordinator.activate(stale);
+
+    clock.advance(Duration.ofSeconds(61));
+    coordinator.sweepExpiredRuns();
+
+    String later =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                "s-later", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null));
+    clock.advance(Duration.ofSeconds(61));
+    coordinator.sweepExpiredRuns();
+
+    assertThat(coordinator.find(later).orElseThrow().status()).isEqualTo(RunStatus.TIMED_OUT);
+    coordinator.close();
+  }
+
   private static final class MemoryStore implements RunStore {
     private RunRecord record;
     private final AtomicInteger terminalWrites = new AtomicInteger();
