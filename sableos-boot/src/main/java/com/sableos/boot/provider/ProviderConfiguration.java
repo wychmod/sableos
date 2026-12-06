@@ -4,14 +4,18 @@ import com.sableos.core.provider.LlmCallAuditor;
 import com.sableos.core.provider.ModelCapabilityRegistry;
 import com.sableos.core.provider.ProviderHealthProbe;
 import com.sableos.core.provider.ProviderService;
+import com.sableos.core.recovery.ProviderErrorClassifier;
+import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.provider.ConfiguredModelCapabilityRegistry;
 import com.sableos.provider.HttpProviderHealthProbe;
 import com.sableos.provider.ProviderChatModelFactory;
 import com.sableos.provider.ProvidersProperties;
+import com.sableos.provider.SpringAiProviderErrorClassifier;
 import com.sableos.provider.SpringAiProviderServiceImpl;
 import com.sableos.provider.ToolSchemaAdapter;
 import com.sableos.storage.JpaLlmCallAuditor;
 import com.sableos.storage.LlmCallRepository;
+import java.time.Clock;
 import java.util.Map;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -24,7 +28,7 @@ import org.springframework.context.annotation.Configuration;
  * <p>ChatModel 映射不注册为 bean——显式映射表只交给 ProviderService 的内部路由（宪法原则 IV）。
  */
 @Configuration
-@EnableConfigurationProperties(ProvidersProperties.class)
+@EnableConfigurationProperties({ProvidersProperties.class, ProviderRecoveryProperties.class})
 public class ProviderConfiguration {
 
   @Bean
@@ -43,16 +47,31 @@ public class ProviderConfiguration {
     return new HttpProviderHealthProbe(providersProperties);
   }
 
+  /** 032：按原因恢复的确定性故障分类器（OpenAI / DashScope / Mock 协议差异收敛在 provider 模块）。 */
+  @Bean
+  public ProviderErrorClassifier providerErrorClassifier(
+      ProvidersProperties providersProperties,
+      SensitiveDataSanitizer sensitiveDataSanitizer,
+      Clock clock) {
+    return new SpringAiProviderErrorClassifier(providersProperties, sensitiveDataSanitizer, clock);
+  }
+
   @Bean
   public ProviderService providerService(
       ProvidersProperties providersProperties,
       ToolSchemaAdapter toolSchemaAdapter,
       LlmCallAuditor llmCallAuditor,
-      ModelCapabilityRegistry modelCapabilityRegistry) {
+      ModelCapabilityRegistry modelCapabilityRegistry,
+      ProviderErrorClassifier providerErrorClassifier) {
     providersProperties.validate();
     Map<String, ChatModel> models = new ProviderChatModelFactory().build(providersProperties);
     return new SpringAiProviderServiceImpl(
-        models, providersProperties, toolSchemaAdapter, llmCallAuditor, modelCapabilityRegistry);
+        models,
+        providersProperties,
+        toolSchemaAdapter,
+        llmCallAuditor,
+        modelCapabilityRegistry,
+        providerErrorClassifier);
   }
 
   /** 020：显式配置 > 内置基线 > 保守兜底的能力注册表，供预算 / 流式 / 前置校验共享。 */

@@ -1,6 +1,9 @@
 package com.sableos.core.run;
 
+import com.sableos.core.provider.FinishReason;
 import com.sableos.core.provider.Usage;
+import com.sableos.core.recovery.FailureCategory;
+import com.sableos.core.recovery.RecoveryAction;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Instant;
 import java.util.List;
@@ -36,7 +39,45 @@ public interface RunAuditReader {
       boolean success,
       String errorMessage,
       long durationMs,
-      Instant createdAt) {}
+      Instant createdAt,
+      FinishReason finishReason,
+      FailureCategory failureCategory,
+      RecoveryAction recoveryAction) {
+
+    /** 兼容 032 前的 13 参构造（新字段为 null）。 */
+    public LlmCallAuditRecord(
+        long id,
+        String sessionId,
+        String runId,
+        boolean runAssociationAvailable,
+        Integer attemptIndex,
+        String provider,
+        String model,
+        Usage usage,
+        String traceId,
+        boolean success,
+        String errorMessage,
+        long durationMs,
+        Instant createdAt) {
+      this(
+          id,
+          sessionId,
+          runId,
+          runAssociationAvailable,
+          attemptIndex,
+          provider,
+          model,
+          usage,
+          traceId,
+          success,
+          errorMessage,
+          durationMs,
+          createdAt,
+          null,
+          null,
+          null);
+    }
+  }
 
   record ToolInvocationAuditRecord(
       long id,

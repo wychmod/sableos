@@ -1,5 +1,6 @@
 package com.sableos.boot.react;
 
+import com.sableos.boot.provider.ProviderRecoveryProperties;
 import com.sableos.core.agent.AgentService;
 import com.sableos.core.context.ContextLoader;
 import com.sableos.core.memory.MemoryProvider;
@@ -7,6 +8,11 @@ import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.prompt.PromptBuilder;
 import com.sableos.core.provider.ProviderService;
 import com.sableos.core.react.ReActLoop;
+import com.sableos.core.recovery.InterruptibleRecoverySleeper;
+import com.sableos.core.recovery.ProviderErrorClassifier;
+import com.sableos.core.recovery.ProviderRecoveryCoordinator;
+import com.sableos.core.recovery.RecoveryPolicy;
+import com.sableos.core.recovery.RecoverySleeper;
 import com.sableos.core.run.RunCoordinator;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.session.SessionManager;
@@ -138,13 +144,53 @@ public class ReactConfiguration {
         toolExecutor, toolCatalog, parallelProperties.getMaxConcurrency(), clock);
   }
 
+  /** 032：恢复策略（默认关闭；启动期失败快校验配置合法性）。 */
+  @Bean
+  public RecoveryPolicy recoveryPolicy(ProviderRecoveryProperties recoveryProperties) {
+    return recoveryProperties.toPolicy();
+  }
+
+  /** 032：虚拟线程安全的可取消等待实现（ReentrantLock + Condition，严禁 synchronized）。 */
+  @Bean
+  public RecoverySleeper recoverySleeper(java.time.Clock clock) {
+    return new InterruptibleRecoverySleeper(clock);
+  }
+
+  /** 032：步骤级模型故障恢复协调器；策略关闭时仍负责分类与审计，但不发起追加调用。 */
+  @Bean
+  public ProviderRecoveryCoordinator providerRecoveryCoordinator(
+      ProviderService providerService,
+      PromptBuilder promptBuilder,
+      ProviderErrorClassifier providerErrorClassifier,
+      RecoveryPolicy recoveryPolicy,
+      com.sableos.core.prompt.ContextBudgetPolicy contextBudgetPolicy,
+      RecoverySleeper recoverySleeper,
+      java.time.Clock clock,
+      SensitiveDataSanitizer sensitiveDataSanitizer) {
+    return new ProviderRecoveryCoordinator(
+        providerService,
+        promptBuilder,
+        providerErrorClassifier,
+        recoveryPolicy,
+        contextBudgetPolicy,
+        recoverySleeper,
+        clock,
+        sensitiveDataSanitizer);
+  }
+
   @Bean
   public ReActLoop reActLoop(
       ProviderService providerService,
       PromptBuilder promptBuilder,
       ToolExecutor toolExecutor,
-      com.sableos.core.tool.ParallelToolDispatcher parallelToolDispatcher) {
-    return new ReActLoop(providerService, promptBuilder, toolExecutor, parallelToolDispatcher);
+      com.sableos.core.tool.ParallelToolDispatcher parallelToolDispatcher,
+      ProviderRecoveryCoordinator providerRecoveryCoordinator) {
+    return new ReActLoop(
+        providerService,
+        promptBuilder,
+        toolExecutor,
+        parallelToolDispatcher,
+        providerRecoveryCoordinator);
   }
 
   @Bean

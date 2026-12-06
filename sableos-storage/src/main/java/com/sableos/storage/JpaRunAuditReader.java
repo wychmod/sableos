@@ -1,6 +1,9 @@
 package com.sableos.storage;
 
+import com.sableos.core.provider.FinishReason;
 import com.sableos.core.provider.Usage;
+import com.sableos.core.recovery.FailureCategory;
+import com.sableos.core.recovery.RecoveryAction;
 import com.sableos.core.run.RunAuditReader;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import java.util.List;
@@ -55,7 +58,25 @@ public class JpaRunAuditReader implements RunAuditReader {
         call.isSuccess(),
         sanitize(call.getErrorMessage()),
         call.getDurationMs(),
-        call.getCreatedAt());
+        call.getCreatedAt(),
+        parseFinishReason(call.getFinishReason()),
+        parseEnum(FailureCategory.class, call.getFailureCategory()),
+        parseEnum(RecoveryAction.class, call.getRecoveryAction()));
+  }
+
+  private static FinishReason parseFinishReason(String value) {
+    return parseEnum(FinishReason.class, value);
+  }
+
+  private static <E extends Enum<E>> E parseEnum(Class<E> type, String value) {
+    if (value == null || value.isBlank()) {
+      return null;
+    }
+    try {
+      return Enum.valueOf(type, value);
+    } catch (IllegalArgumentException unknown) {
+      return null;
+    }
   }
 
   private ToolInvocationAuditRecord toTool(ToolInvocation invocation) {
