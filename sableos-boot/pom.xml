@@ -87,6 +87,7 @@
         <configuration>
           <includes>
             <include>**/AgentPreflightIT.java</include>
+            <include>**/recovery/ProviderFailureRecoveryAcceptanceIT.java</include>
           </includes>
           <!-- 父 POM 的 excludedGroups=integration 用于 surefire 默认排除；
                failsafe 参数同名且会继承该属性，这里显式换成一个不存在的标签，

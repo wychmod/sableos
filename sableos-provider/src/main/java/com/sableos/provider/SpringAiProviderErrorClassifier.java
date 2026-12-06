@@ -23,8 +23,8 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpHeaders;
@@ -42,6 +42,37 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
   private static final int RETRY_AFTER_HEADER_LIMIT = 64;
   private static final int RESET_HEADER_LIMIT = 32;
   private static final long MAX_HINT_SECONDS = 86_400L;
+  private static final long MILLIS_PER_SECOND = 1000L;
+  private static final int CAUSE_DEPTH_LIMIT = 12;
+  private static final int HTTP_BAD_REQUEST = 400;
+  private static final int HTTP_UNAUTHORIZED = 401;
+  private static final int HTTP_FORBIDDEN = 403;
+  private static final int HTTP_NOT_FOUND = 404;
+  private static final int HTTP_REQUEST_TIMEOUT = 408;
+  private static final int HTTP_PAYLOAD_TOO_LARGE = 413;
+  private static final int HTTP_UNPROCESSABLE_ENTITY = 422;
+  private static final int HTTP_TOO_MANY_REQUESTS = 429;
+  private static final int HTTP_INTERNAL_SERVER_ERROR = 500;
+  private static final String CODE_INVALID_PARAMETER = "invalidparameter";
+  private static final Set<String> BILLING_CODES =
+      Set.of(
+          "insufficient_quota",
+          "billing_hard_limit_reached",
+          "arrearage",
+          "quotaexhausted",
+          "freetieronly");
+  private static final Set<String> DASHSCOPE_RATE_LIMIT_CODES =
+      Set.of("throttling", "throttling.ratequota", "throttling.allocationquota", "limitrequests");
+  private static final Set<String> DASHSCOPE_CONTEXT_CODES =
+      Set.of(CODE_INVALID_PARAMETER, "rangeerror");
+  private static final Set<String> DASHSCOPE_AUTH_CODES =
+      Set.of("invalidapikey", "accessdenied", "noapikeyexception");
+  private static final Set<String> DASHSCOPE_NOT_FOUND_CODES =
+      Set.of("modelnotfound", "invalidurl");
+  private static final Set<String> DASHSCOPE_SERVER_CODES =
+      Set.of("internalerror", "serviceunavailable");
+  private static final Set<String> CONTEXT_LENGTH_CODES =
+      Set.of("context_length_exceeded", "string_above_max_length");
   private static final Pattern NUMERIC_SECONDS = Pattern.compile("^\\d+(?:\\.\\d{1,3})?$");
   private static final Pattern GO_DURATION_PART = Pattern.compile("(\\d+(?:\\.\\d+)?)(ms|s|m|h)");
   private static final Pattern CONTEXT_WINDOW =
@@ -172,18 +203,14 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
     ErrorDetails error = parseError(body);
     String code = error.code();
     String message = firstNonBlank(error.message(), fallbackMessage, "HTTP " + status);
-    if ("dashscope".equals(type)) {
+    if (ProvidersProperties.TYPE_DASHSCOPE.equals(type)) {
       ClassifiedProviderFailure dash = fromDashScope(code, message, status, headers, body);
       if (dash != null) {
         return dash;
       }
     }
-    String normalizedCode = code == null ? "" : code.toLowerCase(Locale.ROOT);
-    if ("insufficient_quota".equals(normalizedCode)
-        || "billing_hard_limit_reached".equals(normalizedCode)
-        || "arrearage".equals(normalizedCode)
-        || "quotaexhausted".equals(normalizedCode)
-        || "freetieronly".equals(normalizedCode)) {
+    String normalizedCode = code == null ? "" : asciiLower(code);
+    if (BILLING_CODES.contains(normalizedCode)) {
       return failure(
           FailureCategory.UNRECOVERABLE,
           status,
@@ -192,11 +219,12 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
           safe(status, message),
           false);
     }
-    if (status == 429) {
+    if (status == HTTP_TOO_MANY_REQUESTS) {
       ParsedWait wait = parseWait(headers);
       return rateLimit(status, code, wait, safe(status, message));
     }
-    if (status == 413 || isContextTooLong(code, message, error.contextWindowTokens())) {
+    if (status == HTTP_PAYLOAD_TOO_LARGE
+        || isContextTooLong(code, message, error.contextWindowTokens())) {
       return failure(
           FailureCategory.CONTEXT_TOO_LONG,
           status,
@@ -206,66 +234,36 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
           false,
           error.contextWindowTokens());
     }
-    if (status == 401 || status == 403) {
-      return failure(
-          FailureCategory.UNRECOVERABLE,
-          status,
-          code,
-          RecoveryReasonCode.AUTH_OR_PERMISSION_ERROR,
-          safe(status, message),
-          false);
-    }
-    if (status == 404) {
-      return failure(
-          FailureCategory.UNRECOVERABLE,
-          status,
-          code,
-          RecoveryReasonCode.INVALID_REQUEST_OR_SCHEMA,
-          safe(status, message),
-          false);
-    }
-    if (status == 400 || status == 422) {
-      return failure(
-          FailureCategory.UNRECOVERABLE,
-          status,
-          code,
-          RecoveryReasonCode.INVALID_REQUEST_OR_SCHEMA,
-          safe(status, message),
-          false);
-    }
-    if (status == 408 || status >= 500) {
-      return failure(
-          FailureCategory.UNRECOVERABLE,
-          status,
-          code,
-          RecoveryReasonCode.UPSTREAM_SERVER_OR_AMBIGUOUS_ERROR,
-          safe(status, message),
-          false);
+    return unrecoverableHttp(status, code, message);
+  }
+
+  private ClassifiedProviderFailure unrecoverableHttp(int status, String code, String message) {
+    RecoveryReasonCode reason;
+    if (status == HTTP_UNAUTHORIZED || status == HTTP_FORBIDDEN) {
+      reason = RecoveryReasonCode.AUTH_OR_PERMISSION_ERROR;
+    } else if (status == HTTP_NOT_FOUND
+        || status == HTTP_BAD_REQUEST
+        || status == HTTP_UNPROCESSABLE_ENTITY) {
+      reason = RecoveryReasonCode.INVALID_REQUEST_OR_SCHEMA;
+    } else if (status == HTTP_REQUEST_TIMEOUT || status >= HTTP_INTERNAL_SERVER_ERROR) {
+      reason = RecoveryReasonCode.UPSTREAM_SERVER_OR_AMBIGUOUS_ERROR;
+    } else {
+      reason = RecoveryReasonCode.UNKNOWN_ERROR;
     }
     return failure(
-        FailureCategory.UNRECOVERABLE,
-        status,
-        code,
-        RecoveryReasonCode.UNKNOWN_ERROR,
-        safe(status, message),
-        false);
+        FailureCategory.UNRECOVERABLE, status, code, reason, safe(status, message), false);
   }
 
   private ClassifiedProviderFailure fromDashScope(
       String code, String message, Integer status, Map<String, List<String>> headers, String body) {
     String dashCode = code == null ? "" : code.trim();
-    String lower = dashCode.toLowerCase(Locale.ROOT);
-    if ("throttling".equals(lower)
-        || "throttling.ratequota".equals(lower)
-        || "throttling.allocationquota".equals(lower)
-        || "limitrequests".equals(lower)) {
+    String lower = asciiLower(dashCode);
+    if (DASHSCOPE_RATE_LIMIT_CODES.contains(lower)) {
       ParsedWait wait = parseWait(headers);
       return rateLimit(
           status, dashCode, wait, safe(status, firstNonBlank(message, "DashScope 限流")));
     }
-    if ("arrearage".equals(lower)
-        || "quotaexhausted".equals(lower)
-        || "freetieronly".equals(lower)) {
+    if (BILLING_CODES.contains(lower)) {
       return failure(
           FailureCategory.UNRECOVERABLE,
           status,
@@ -276,8 +274,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
     }
     ErrorDetails error = parseError(body);
     Integer reported = error.contextWindowTokens();
-    if (("invalidparameter".equals(lower) || "rangeerror".equals(lower))
-        && matchesContext(message)) {
+    if (DASHSCOPE_CONTEXT_CODES.contains(lower) && matchesContext(message)) {
       return failure(
           FailureCategory.CONTEXT_TOO_LONG,
           status,
@@ -287,9 +284,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
           false,
           reported);
     }
-    if ("invalidapikey".equals(lower)
-        || "accessdenied".equals(lower)
-        || "noapikeyexception".equals(lower)) {
+    if (DASHSCOPE_AUTH_CODES.contains(lower)) {
       return failure(
           FailureCategory.UNRECOVERABLE,
           status,
@@ -298,7 +293,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
           safe(status, firstNonBlank(message, "DashScope 鉴权失败")),
           false);
     }
-    if ("modelnotfound".equals(lower) || "invalidurl".equals(lower)) {
+    if (DASHSCOPE_NOT_FOUND_CODES.contains(lower)) {
       return failure(
           FailureCategory.UNRECOVERABLE,
           status,
@@ -307,7 +302,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
           safe(status, firstNonBlank(message, "DashScope 模型或端点不存在")),
           false);
     }
-    if ("internalerror".equals(lower) || "serviceunavailable".equals(lower)) {
+    if (DASHSCOPE_SERVER_CODES.contains(lower)) {
       return failure(
           FailureCategory.UNRECOVERABLE,
           status,
@@ -316,7 +311,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
           safe(status, firstNonBlank(message, "DashScope 服务不可用")),
           false);
     }
-    if (status != null && status == 429) {
+    if (status != null && status == HTTP_TOO_MANY_REQUESTS) {
       ParsedWait wait = parseWait(headers);
       return rateLimit(
           status, dashCode, wait, safe(status, firstNonBlank(message, "DashScope 限流")));
@@ -385,13 +380,12 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
   }
 
   private static boolean isContextTooLong(String code, String message, Integer reportedWindow) {
-    String normalized = code == null ? "" : code.toLowerCase(Locale.ROOT);
-    if ("context_length_exceeded".equals(normalized)
-        || "string_above_max_length".equals(normalized)) {
+    String normalized = code == null ? "" : asciiLower(code);
+    if (CONTEXT_LENGTH_CODES.contains(normalized)) {
       return true;
     }
-    return (normalized.isEmpty() || "invalidparameter".equals(normalized))
-        && (matchesContext(message) || reportedWindow != null);
+    boolean genericContextCode = normalized.isEmpty() || CODE_INVALID_PARAMETER.equals(normalized);
+    return genericContextCode && (matchesContext(message) || reportedWindow != null);
   }
 
   private static boolean matchesContext(String message) {
@@ -412,10 +406,14 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
     if (requests != null) {
       best = requests;
     }
-    if (tokens != null && (best == null || tokens.compareTo(best) > 0)) {
+    if (tokens != null && isLater(tokens, best)) {
       best = tokens;
     }
     return new ParsedWait(best, best != null);
+  }
+
+  private static boolean isLater(Duration candidate, Duration current) {
+    return current == null || candidate.compareTo(current) > 0;
   }
 
   private Duration parseRetryAfter(String raw) {
@@ -431,7 +429,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
         }
         long millis =
             seconds
-                .multiply(BigDecimal.valueOf(1000L))
+                .multiply(BigDecimal.valueOf(MILLIS_PER_SECOND))
                 .setScale(0, RoundingMode.CEILING)
                 .longValueExact();
         return Duration.ofMillis(millis);
@@ -475,7 +473,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
     if (!matched || last != value.length()) {
       return null;
     }
-    if (millis.compareTo(BigDecimal.valueOf(MAX_HINT_SECONDS * 1000L)) > 0) {
+    if (millis.compareTo(BigDecimal.valueOf(MAX_HINT_SECONDS * MILLIS_PER_SECOND)) > 0) {
       return Duration.ofSeconds(MAX_HINT_SECONDS + 1);
     }
     return Duration.ofMillis(millis.setScale(0, RoundingMode.CEILING).longValueExact());
@@ -484,7 +482,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
   private static BigDecimal unitMillis(String unit) {
     return switch (unit) {
       case "ms" -> BigDecimal.ONE;
-      case "s" -> BigDecimal.valueOf(1000L);
+      case "s" -> BigDecimal.valueOf(MILLIS_PER_SECOND);
       case "m" -> BigDecimal.valueOf(60_000L);
       default -> BigDecimal.valueOf(3_600_000L);
     };
@@ -494,8 +492,9 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
     if (headers == null || headers.isEmpty()) {
       return null;
     }
+    String expected = asciiLower(name);
     for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-      if (entry.getKey() == null || !entry.getKey().equalsIgnoreCase(name)) {
+      if (entry.getKey() == null || !asciiLower(entry.getKey()).equals(expected)) {
         continue;
       }
       List<String> values = entry.getValue();
@@ -510,6 +509,16 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
       return trimmed.length() > limit ? null : trimmed;
     }
     return null;
+  }
+
+  /** 错误码与头部名都是 ASCII：逐字符折叠，避免 Unicode 大小写映射（SpotBugs IMPROPER_UNICODE）。 */
+  private static String asciiLower(String value) {
+    StringBuilder lowered = new StringBuilder(value.length());
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      lowered.append(c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c);
+    }
+    return lowered.toString();
   }
 
   private static Map<String, List<String>> headersOf(HttpHeaders headers) {
@@ -584,7 +593,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
 
   private static <T extends Throwable> T find(Throwable error, Class<T> type) {
     Throwable current = error;
-    for (int depth = 0; current != null && depth < 12; depth++) {
+    for (int depth = 0; current != null && depth < CAUSE_DEPTH_LIMIT; depth++) {
       if (type.isInstance(current)) {
         return type.cast(current);
       }
@@ -595,7 +604,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
 
   private static ClassifiedProviderFailure findClassified(Throwable error) {
     Throwable current = error;
-    for (int depth = 0; current != null && depth < 12; depth++) {
+    for (int depth = 0; current != null && depth < CAUSE_DEPTH_LIMIT; depth++) {
       if (current instanceof ProviderFailureException providerFailure
           && providerFailure.classifiedFailure() != null) {
         return providerFailure.classifiedFailure();
@@ -607,7 +616,7 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
 
   private static boolean isTransportFailure(Throwable error) {
     Throwable current = error;
-    for (int depth = 0; current != null && depth < 12; depth++) {
+    for (int depth = 0; current != null && depth < CAUSE_DEPTH_LIMIT; depth++) {
       if (current instanceof IOException
           || current instanceof HttpTimeoutException
           || current instanceof java.net.ConnectException

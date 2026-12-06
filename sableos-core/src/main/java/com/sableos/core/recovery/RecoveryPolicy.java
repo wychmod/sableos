@@ -23,6 +23,11 @@ public record RecoveryPolicy(
     ContextTooLongPolicy contextTooLong,
     OutputTruncatedPolicy outputTruncated) {
 
+  private static final int MAX_RECOVERIES = 3;
+  private static final double MIN_SHRINK_RATIO = 0.30;
+  private static final double MAX_SHRINK_RATIO = 0.95;
+  private static final int MIN_OVERLAP_CHARS = 16;
+
   /** 限流恢复策略。 */
   public record RateLimitPolicy(
       boolean enabled,
@@ -44,7 +49,7 @@ public record RecoveryPolicy(
   public record ContextTooLongPolicy(boolean enabled, double shrinkRatio, boolean allowSummary) {
 
     public ContextTooLongPolicy {
-      if (shrinkRatio < 0.30 || shrinkRatio > 0.95) {
+      if (shrinkRatio < MIN_SHRINK_RATIO || shrinkRatio > MAX_SHRINK_RATIO) {
         throw new IllegalArgumentException("contextTooLong.shrinkRatio 必须在 [0.30, 0.95] 之间");
       }
     }
@@ -54,7 +59,7 @@ public record RecoveryPolicy(
   public record OutputTruncatedPolicy(boolean enabled, int maxOverlapChars, int minOverlapChars) {
 
     public OutputTruncatedPolicy {
-      if (maxOverlapChars < 16 || minOverlapChars < 1) {
+      if (maxOverlapChars < MIN_OVERLAP_CHARS || minOverlapChars < 1) {
         throw new IllegalArgumentException("outputTruncated 重叠窗口参数非法");
       }
     }
@@ -74,7 +79,7 @@ public record RecoveryPolicy(
   }
 
   public RecoveryPolicy {
-    if (maxRecoveriesPerStep < 0 || maxRecoveriesPerStep > 3) {
+    if (maxRecoveriesPerStep < 0 || maxRecoveriesPerStep > MAX_RECOVERIES) {
       throw new IllegalArgumentException("maxRecoveriesPerStep 必须在 0..3 之间");
     }
     Objects.requireNonNull(minRemainingBudget, "minRemainingBudget 不能为空");

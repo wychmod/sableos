@@ -7,6 +7,8 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * JDK 21 虚拟线程安全的可取消等待实现。
@@ -15,6 +17,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * Object.wait}；取消回调只做信号唤醒， 不在锁内执行任何阻塞 IO。
  */
 public final class InterruptibleRecoverySleeper implements RecoverySleeper {
+
+  private static final Logger LOG = LoggerFactory.getLogger(InterruptibleRecoverySleeper.class);
 
   private final Clock clock;
   private final ReentrantLock lock = new ReentrantLock();
@@ -59,7 +63,10 @@ public final class InterruptibleRecoverySleeper implements RecoverySleeper {
           if (cancelled(cancellationToken) || !beforeDeadline(deadlineAt)) {
             return false;
           }
-          woken.awaitNanos(nanos);
+          long remaining = woken.awaitNanos(nanos);
+          if (remaining <= 0L && !clock.instant().isBefore(target)) {
+            return true;
+          }
         } finally {
           lock.unlock();
         }
@@ -95,8 +102,8 @@ public final class InterruptibleRecoverySleeper implements RecoverySleeper {
     }
     try {
       hook.close();
-    } catch (Exception ignored) {
-      // 注销失败不影响等待结果
+    } catch (Exception failure) {
+      LOG.debug("恢复等待取消回调注销失败：type={}", failure.getClass().getName());
     }
   }
 }

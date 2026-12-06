@@ -82,174 +82,244 @@ public final class ProviderRecoveryCoordinator {
       int turn, Session session, Profile profile, StreamDeltaConsumer deltaConsumer) {
     checkpoint();
     Instant deadlineAt = stepDeadline();
-    PromptBuildResult build = promptBuilder.buildWithBudget(session, profile);
-    int attempts = 0;
-    int recoveries = 0;
-    RecoveryAction action = RecoveryAction.NONE;
-    FailureCategory recoveredFrom = null;
+    StepState state = new StepState(promptBuilder.buildWithBudget(session, profile));
 
     while (true) {
       checkpoint();
-      attempts++;
+      state.attempts++;
       ProviderResponse response;
       try {
-        response = call(session, profile, build.request(), deltaConsumer, attempts, action);
-      } catch (ProviderFailureException failure) {
-        ClassifiedProviderFailure classified = resolve(failure, profile);
-        if (attempts > 1) {
-          abortAfterRecovery(turn, attempts, classified, action, deadlineAt);
-        }
-        RecoveryPlan plan =
-            planFailure(
-                turn, attempts, recoveries, classified, deadlineAt, build, session, profile);
-        recoveries++;
-        if (plan.build != null) {
-          build = plan.build;
-        }
-        action = plan.action;
-        recoveredFrom = classified.category();
-        continue;
-      }
-
-      ClassifiedProviderFailure truncation = classifyResponse(profile, response);
-      if (truncation == null) {
-        if (recoveredFrom != null) {
-          emitStage(
-              turn,
-              attempts,
-              null,
-              "RECOVERED",
-              recoveredFrom,
-              action,
-              RecoveryReasonCode.RECOVERED,
-              null,
-              deadlineAt,
-              "第 " + attempts + " 次尝试成功完成恢复");
-        }
-        return new StepExecutionResult(response, build, attempts, recoveredFrom != null);
-      }
-      if (!truncation.safeToContinue()) {
-        abort(
-            turn,
-            attempts,
-            truncation.category(),
-            RecoveryAction.ABORT,
-            truncation.reasonCode(),
-            truncation,
-            deadlineAt,
-            truncation.safeMessage());
-      }
-      if (recoveredFrom != null) {
-        abort(
-            turn,
-            attempts,
-            truncation.category(),
-            RecoveryAction.ABORT,
-            RecoveryReasonCode.RECOVERY_EXHAUSTED,
-            truncation,
-            deadlineAt,
-            "恢复次数已用尽，输出仍被截断");
-      }
-      if (!policy.enabled()) {
-        return new StepExecutionResult(response, build, attempts, false);
-      }
-      if (!policy.outputTruncated().enabled()) {
-        // 与 032 前行为一致：不做续写，原样返回已截断的纯文本响应。
-        return new StepExecutionResult(response, build, attempts, false);
-      }
-      if (recoveries >= policy.maxRecoveriesPerStep()) {
-        abort(
-            turn,
-            attempts,
-            truncation.category(),
-            RecoveryAction.ABORT,
-            RecoveryReasonCode.RECOVERY_EXHAUSTED,
-            truncation,
-            deadlineAt,
-            "恢复次数已用尽，输出仍被截断");
-      }
-      assertRecoveryBudget(turn, attempts, truncation, deadlineAt);
-      String prefix = response.content();
-      ProviderRequest continuation = continuationRequest(build.request(), prefix);
-      requireContinuationFits(turn, attempts, truncation, continuation, build, deadlineAt);
-      emitStage(
-          turn,
-          attempts,
-          attempts + 1,
-          "CONTINUING",
-          truncation.category(),
-          RecoveryAction.CONTINUE_TRUNCATED,
-          truncation.reasonCode(),
-          null,
-          deadlineAt,
-          "输出被截断，发起纯文本续写");
-      ContinuationDeltaDeduplicator deduplicator =
-          new ContinuationDeltaDeduplicator(
-              prefix,
-              policy.outputTruncated().maxOverlapChars(),
-              policy.outputTruncated().minOverlapChars(),
-              deltaConsumer);
-      recoveries++;
-      attempts++;
-      ProviderResponse continued;
-      try {
-        continued =
+        response =
             call(
                 session,
                 profile,
-                continuation,
-                deduplicator,
-                attempts,
-                RecoveryAction.CONTINUE_TRUNCATED);
+                state.build.request(),
+                deltaConsumer,
+                state.attempts,
+                state.action);
       } catch (ProviderFailureException failure) {
-        ClassifiedProviderFailure classified = resolve(failure, profile);
-        abortAfterRecovery(
-            turn, attempts, classified, RecoveryAction.CONTINUE_TRUNCATED, deadlineAt);
-        throw failure;
+        applyFailurePlan(turn, session, profile, failure, deadlineAt, state);
+        continue;
       }
-      ClassifiedProviderFailure nextTruncation = classifyResponse(profile, continued);
-      if (nextTruncation != null) {
-        String net = deduplicator.finishAndGetNetNewText();
-        abort(
+      return completeOrRecover(turn, session, profile, deltaConsumer, deadlineAt, state, response);
+    }
+  }
+
+  private void applyFailurePlan(
+      int turn,
+      Session session,
+      Profile profile,
+      ProviderFailureException failure,
+      Instant deadlineAt,
+      StepState state) {
+    ClassifiedProviderFailure classified = resolve(failure, profile);
+    if (state.attempts > 1) {
+      abortAfterRecovery(turn, state.attempts, classified, state.action, deadlineAt);
+    }
+    RecoveryPlan plan =
+        planFailure(
             turn,
-            attempts,
-            nextTruncation.category(),
-            RecoveryAction.ABORT,
-            RecoveryReasonCode.RECOVERY_EXHAUSTED,
-            nextTruncation,
+            state.attempts,
+            state.recoveries,
+            classified,
             deadlineAt,
-            "续写尝试仍被截断" + (net.isEmpty() ? "" : "，已交付内容不完整"));
-      }
-      if (!continued.toolCalls().isEmpty()) {
-        deduplicator.finishAndGetNetNewText();
-        abort(
-            turn,
-            attempts,
-            FailureCategory.OUTPUT_TRUNCATED,
-            RecoveryAction.ABORT,
-            RecoveryReasonCode.INCOMPLETE_TOOL_CALL,
-            truncation,
-            deadlineAt,
-            "续写返回了工具调用，拒绝执行");
-      }
-      String netNew = deduplicator.finishAndGetNetNewText();
-      ProviderResponse merged =
-          new ProviderResponse(
-              prefix + netNew, List.of(), continued.usage(), continued.finishReason());
+            state.build,
+            session,
+            profile);
+    state.recoveries++;
+    if (plan.build != null) {
+      state.build = plan.build;
+    }
+    state.action = plan.action;
+    state.recoveredFrom = classified.category();
+  }
+
+  private StepExecutionResult completeOrRecover(
+      int turn,
+      Session session,
+      Profile profile,
+      StreamDeltaConsumer deltaConsumer,
+      Instant deadlineAt,
+      StepState state,
+      ProviderResponse response) {
+    ClassifiedProviderFailure truncation = classifyResponse(profile, response);
+    if (truncation == null) {
+      return completeStep(turn, deadlineAt, state, response);
+    }
+    if (!truncation.safeToContinue()) {
+      abort(
+          turn,
+          state.attempts,
+          truncation.category(),
+          RecoveryAction.ABORT,
+          truncation.reasonCode(),
+          truncation,
+          deadlineAt,
+          truncation.safeMessage());
+    }
+    if (state.recoveredFrom != null) {
+      abort(
+          turn,
+          state.attempts,
+          truncation.category(),
+          RecoveryAction.ABORT,
+          RecoveryReasonCode.RECOVERY_EXHAUSTED,
+          truncation,
+          deadlineAt,
+          "恢复次数已用尽，输出仍被截断");
+    }
+    if (!policy.enabled() || !policy.outputTruncated().enabled()) {
+      // 与 032 前行为一致：不启用恢复时不续写，原样返回已截断的纯文本响应。
+      return new StepExecutionResult(response, state.build, state.attempts, false);
+    }
+    if (state.recoveries >= policy.maxRecoveriesPerStep()) {
+      abort(
+          turn,
+          state.attempts,
+          truncation.category(),
+          RecoveryAction.ABORT,
+          RecoveryReasonCode.RECOVERY_EXHAUSTED,
+          truncation,
+          deadlineAt,
+          "恢复次数已用尽，输出仍被截断");
+    }
+    assertRecoveryBudget(turn, state.attempts, truncation, deadlineAt);
+    String prefix = response.content();
+    ProviderRequest continuation = continuationRequest(state.build.request(), prefix);
+    requireContinuationFits(
+        turn, state.attempts, truncation, continuation, state.build, deadlineAt);
+    return continueStep(
+        turn, session, profile, deltaConsumer, deadlineAt, state, truncation, prefix, continuation);
+  }
+
+  private StepExecutionResult completeStep(
+      int turn, Instant deadlineAt, StepState state, ProviderResponse response) {
+    if (state.recoveredFrom != null) {
       emitStage(
           turn,
-          attempts,
+          state.attempts,
           null,
           "RECOVERED",
-          FailureCategory.OUTPUT_TRUNCATED,
-          RecoveryAction.CONTINUE_TRUNCATED,
+          state.recoveredFrom,
+          state.action,
           RecoveryReasonCode.RECOVERED,
           null,
           deadlineAt,
-          "截断已通过续写补齐");
-      return new StepExecutionResult(
-          merged, continuationBuild(continuation, build), attempts, true);
+          "第 " + state.attempts + " 次尝试成功完成恢复");
     }
+    return new StepExecutionResult(
+        response, state.build, state.attempts, state.recoveredFrom != null);
+  }
+
+  private StepExecutionResult continueStep(
+      int turn,
+      Session session,
+      Profile profile,
+      StreamDeltaConsumer deltaConsumer,
+      Instant deadlineAt,
+      StepState state,
+      ClassifiedProviderFailure truncation,
+      String prefix,
+      ProviderRequest continuation) {
+    emitStage(
+        turn,
+        state.attempts,
+        state.attempts + 1,
+        "CONTINUING",
+        truncation.category(),
+        RecoveryAction.CONTINUE_TRUNCATED,
+        truncation.reasonCode(),
+        null,
+        deadlineAt,
+        "输出被截断，发起纯文本续写");
+    ContinuationDeltaDeduplicator deduplicator =
+        new ContinuationDeltaDeduplicator(
+            prefix,
+            policy.outputTruncated().maxOverlapChars(),
+            policy.outputTruncated().minOverlapChars(),
+            deltaConsumer);
+    state.recoveries++;
+    state.attempts++;
+    ProviderResponse continued;
+    try {
+      continued =
+          call(
+              session,
+              profile,
+              continuation,
+              deduplicator,
+              state.attempts,
+              RecoveryAction.CONTINUE_TRUNCATED);
+    } catch (ProviderFailureException failure) {
+      ClassifiedProviderFailure classified = resolve(failure, profile);
+      abortAfterRecovery(
+          turn, state.attempts, classified, RecoveryAction.CONTINUE_TRUNCATED, deadlineAt);
+      throw failure;
+    }
+    return mergeContinuation(
+        turn,
+        profile,
+        deadlineAt,
+        state,
+        truncation,
+        prefix,
+        continuation,
+        deduplicator,
+        continued);
+  }
+
+  private StepExecutionResult mergeContinuation(
+      int turn,
+      Profile profile,
+      Instant deadlineAt,
+      StepState state,
+      ClassifiedProviderFailure truncation,
+      String prefix,
+      ProviderRequest continuation,
+      ContinuationDeltaDeduplicator deduplicator,
+      ProviderResponse continued) {
+    ClassifiedProviderFailure nextTruncation = classifyResponse(profile, continued);
+    if (nextTruncation != null) {
+      String net = deduplicator.finishAndGetNetNewText();
+      abort(
+          turn,
+          state.attempts,
+          nextTruncation.category(),
+          RecoveryAction.ABORT,
+          RecoveryReasonCode.RECOVERY_EXHAUSTED,
+          nextTruncation,
+          deadlineAt,
+          "续写尝试仍被截断" + (net.isEmpty() ? "" : "，已交付内容不完整"));
+    }
+    if (!continued.toolCalls().isEmpty()) {
+      deduplicator.finishAndGetNetNewText();
+      abort(
+          turn,
+          state.attempts,
+          FailureCategory.OUTPUT_TRUNCATED,
+          RecoveryAction.ABORT,
+          RecoveryReasonCode.INCOMPLETE_TOOL_CALL,
+          truncation,
+          deadlineAt,
+          "续写返回了工具调用，拒绝执行");
+    }
+    String netNew = deduplicator.finishAndGetNetNewText();
+    ProviderResponse merged =
+        new ProviderResponse(
+            prefix + netNew, List.of(), continued.usage(), continued.finishReason());
+    emitStage(
+        turn,
+        state.attempts,
+        null,
+        "RECOVERED",
+        FailureCategory.OUTPUT_TRUNCATED,
+        RecoveryAction.CONTINUE_TRUNCATED,
+        RecoveryReasonCode.RECOVERED,
+        null,
+        deadlineAt,
+        "截断已通过续写补齐");
+    return new StepExecutionResult(
+        merged, continuationBuild(continuation, state.build), state.attempts, true);
   }
 
   private RecoveryPlan planFailure(
@@ -318,49 +388,7 @@ public final class ProviderRecoveryCoordinator {
           "限流恢复已禁用");
     }
     assertRecoveryBudget(turn, attemptIndex, classified, deadlineAt);
-    RecoveryReasonCode reason;
-    Duration planned;
-    if (classified.retryAfterPresent() && classified.retryAfter() != null) {
-      planned = classified.retryAfter();
-      reason = RecoveryReasonCode.RATE_LIMIT_RETRY_AFTER;
-    } else if (policy.rateLimit().missingHintStrategy() == MissingHintStrategy.BOUNDED_WAIT) {
-      planned = policy.rateLimit().defaultWait();
-      reason = RecoveryReasonCode.RATE_LIMIT_MISSING_HINT_BOUNDED_WAIT;
-    } else {
-      abort(
-          turn,
-          attemptIndex,
-          FailureCategory.RATE_LIMIT,
-          RecoveryAction.ABORT,
-          RecoveryReasonCode.RATE_LIMIT_MISSING_HINT_FAIL_FAST,
-          classified,
-          deadlineAt,
-          "上游未提供可信等待提示，按策略快速失败");
-      return null;
-    }
-    if (planned.compareTo(policy.rateLimit().maxWait()) > 0) {
-      abort(
-          turn,
-          attemptIndex,
-          FailureCategory.RATE_LIMIT,
-          RecoveryAction.ABORT,
-          RecoveryReasonCode.WAIT_EXCEEDS_MAX_CAP,
-          classified,
-          deadlineAt,
-          "等待时长超过单次上限");
-    }
-    Duration remaining = remaining(deadlineAt);
-    if (remaining.minus(planned).compareTo(policy.minRemainingBudget()) < 0) {
-      abort(
-          turn,
-          attemptIndex,
-          FailureCategory.RATE_LIMIT,
-          RecoveryAction.ABORT,
-          RecoveryReasonCode.WAIT_EXCEEDS_BUDGET,
-          classified,
-          deadlineAt,
-          "等待时长超过剩余执行预算");
-    }
+    PlannedWait planned = rateLimitWait(turn, attemptIndex, classified, deadlineAt);
     emitStage(
         turn,
         attemptIndex,
@@ -368,11 +396,11 @@ public final class ProviderRecoveryCoordinator {
         "WAITING",
         FailureCategory.RATE_LIMIT,
         RecoveryAction.RETRY_AFTER_BACKOFF,
-        reason,
-        planned.toMillis(),
+        planned.reason(),
+        planned.duration().toMillis(),
         deadlineAt,
-        "上游限流，等待 " + planned.toMillis() + "ms 后发起第 " + (attemptIndex + 1) + " 次尝试");
-    boolean waited = sleeper.await(planned, deadlineAt, token());
+        "上游限流，等待 " + planned.duration().toMillis() + "ms 后发起第 " + (attemptIndex + 1) + " 次尝试");
+    boolean waited = sleeper.await(planned.duration(), deadlineAt, token());
     if (token() != null && token().isCancelled()) {
       abortCancelled(turn, attemptIndex, classified.category(), deadlineAt, true);
     }
@@ -388,6 +416,54 @@ public final class ProviderRecoveryCoordinator {
           "等待期间到达执行截止时间");
     }
     return new RecoveryPlan(RecoveryAction.RETRY_AFTER_BACKOFF, null);
+  }
+
+  private PlannedWait rateLimitWait(
+      int turn, int attemptIndex, ClassifiedProviderFailure classified, Instant deadlineAt) {
+    RecoveryReasonCode reason;
+    Duration duration;
+    if (classified.retryAfterPresent() && classified.retryAfter() != null) {
+      duration = classified.retryAfter();
+      reason = RecoveryReasonCode.RATE_LIMIT_RETRY_AFTER;
+    } else if (policy.rateLimit().missingHintStrategy() == MissingHintStrategy.BOUNDED_WAIT) {
+      duration = policy.rateLimit().defaultWait();
+      reason = RecoveryReasonCode.RATE_LIMIT_MISSING_HINT_BOUNDED_WAIT;
+    } else {
+      abort(
+          turn,
+          attemptIndex,
+          FailureCategory.RATE_LIMIT,
+          RecoveryAction.ABORT,
+          RecoveryReasonCode.RATE_LIMIT_MISSING_HINT_FAIL_FAST,
+          classified,
+          deadlineAt,
+          "上游未提供可信等待提示，按策略快速失败");
+      return null;
+    }
+    if (duration.compareTo(policy.rateLimit().maxWait()) > 0) {
+      abort(
+          turn,
+          attemptIndex,
+          FailureCategory.RATE_LIMIT,
+          RecoveryAction.ABORT,
+          RecoveryReasonCode.WAIT_EXCEEDS_MAX_CAP,
+          classified,
+          deadlineAt,
+          "等待时长超过单次上限");
+    }
+    Duration remaining = remaining(deadlineAt);
+    if (remaining.minus(duration).compareTo(policy.minRemainingBudget()) < 0) {
+      abort(
+          turn,
+          attemptIndex,
+          FailureCategory.RATE_LIMIT,
+          RecoveryAction.ABORT,
+          RecoveryReasonCode.WAIT_EXCEEDS_BUDGET,
+          classified,
+          deadlineAt,
+          "等待时长超过剩余执行预算");
+    }
+    return new PlannedWait(reason, duration);
   }
 
   private RecoveryPlan planCompression(
@@ -712,8 +788,8 @@ public final class ProviderRecoveryCoordinator {
         "模型步骤恢复中止：turn={} attempt={} category={} reason={}",
         turn,
         attemptIndex,
-        category,
-        reasonCode);
+        sanitize(category.name()),
+        sanitize(reasonCode.name()));
     throw new ProviderRecoveryAbortException(
         safeMessage.isEmpty() ? reasonCode.name() : safeMessage, category, reasonCode, classified);
   }
@@ -784,4 +860,19 @@ public final class ProviderRecoveryCoordinator {
   }
 
   private record RecoveryPlan(RecoveryAction action, PromptBuildResult build) {}
+
+  private record PlannedWait(RecoveryReasonCode reason, Duration duration) {}
+
+  private static final class StepState {
+
+    private PromptBuildResult build;
+    private int attempts;
+    private int recoveries;
+    private RecoveryAction action = RecoveryAction.NONE;
+    private FailureCategory recoveredFrom;
+
+    private StepState(PromptBuildResult build) {
+      this.build = build;
+    }
+  }
 }

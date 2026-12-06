@@ -64,8 +64,7 @@ class LlmCallRecoveryMigrationIT {
         jdbcTemplate.queryForList(
             "select version from flyway_schema_history order by installed_rank", String.class);
     assertThat(versions).contains("19");
-    List<Map<String, Object>> columns =
-        jdbcTemplate.queryForList("pragma table_info(llm_calls)");
+    List<Map<String, Object>> columns = jdbcTemplate.queryForList("pragma table_info(llm_calls)");
     Map<String, Object> category =
         columns.stream()
             .filter(row -> "failure_category".equals(String.valueOf(row.get("name"))))

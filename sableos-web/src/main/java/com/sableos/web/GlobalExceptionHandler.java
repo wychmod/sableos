@@ -476,7 +476,9 @@ public class GlobalExceptionHandler {
   public ResponseEntity<ApiResponse<Void>> handleProviderRecoveryAbort(
       com.sableos.core.recovery.ProviderRecoveryAbortException ex) {
     LOG.error(
-        "Provider recovery aborted: category={} reason={}", ex.failureCategory(), ex.reasonCode());
+        "Provider recovery aborted: category={} reason={}",
+        sanitize(String.valueOf(ex.failureCategory())),
+        sanitize(String.valueOf(ex.reasonCode())));
     return error(HttpStatus.SERVICE_UNAVAILABLE, "模型提供方调用失败");
   }
 

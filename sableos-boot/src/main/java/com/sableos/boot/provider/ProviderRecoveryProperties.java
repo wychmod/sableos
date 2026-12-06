@@ -2,6 +2,7 @@ package com.sableos.boot.provider;
 
 import com.sableos.core.recovery.MissingHintStrategy;
 import com.sableos.core.recovery.RecoveryPolicy;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -10,8 +11,19 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * <p>默认关闭（显式 opt-in），启动期 {@link #validate()} 失败快，不静默回落。
  */
+@SuppressFBWarnings(
+    value = "EI_EXPOSE_REP",
+    justification =
+        "确认误报：Spring Boot @ConfigurationProperties 需要返回嵌套可变配置对象的读访问器；"
+            + "这些对象只由容器绑定并在运行期按策略只读使用，调用方不会修改。"
+            + "撤销条件：改为不可变嵌套类型或在 getter 中复制返回。")
 @ConfigurationProperties("sableos.provider.recovery")
 public class ProviderRecoveryProperties {
+
+  private static final int MAX_RECOVERIES_LIMIT = 3;
+  private static final double MIN_SHRINK_RATIO = 0.30;
+  private static final double MAX_SHRINK_RATIO = 0.95;
+  private static final int MIN_MAX_OVERLAP_CHARS = 16;
 
   private boolean enabled;
   private int maxRecoveriesPerStep = 1;
@@ -67,7 +79,7 @@ public class ProviderRecoveryProperties {
 
   /** 启动期失败快校验，口径与 {@link RecoveryPolicy} 紧凑构造器一致。 */
   public void validate() {
-    if (maxRecoveriesPerStep < 0 || maxRecoveriesPerStep > 3) {
+    if (maxRecoveriesPerStep < 0 || maxRecoveriesPerStep > MAX_RECOVERIES_LIMIT) {
       throw new IllegalArgumentException(
           "sableos.provider.recovery.max-recoveries-per-step 必须在 0..3 之间，实际为 "
               + maxRecoveriesPerStep);
@@ -191,7 +203,7 @@ public class ProviderRecoveryProperties {
     }
 
     void validate() {
-      if (shrinkRatio < 0.30 || shrinkRatio > 0.95) {
+      if (shrinkRatio < MIN_SHRINK_RATIO || shrinkRatio > MAX_SHRINK_RATIO) {
         throw new IllegalArgumentException(
             "sableos.provider.recovery.context-too-long.shrink-ratio 必须在 [0.30, 0.95] 之间，实际为 "
                 + shrinkRatio);
@@ -231,7 +243,7 @@ public class ProviderRecoveryProperties {
     }
 
     void validate() {
-      if (maxOverlapChars < 16) {
+      if (maxOverlapChars < MIN_MAX_OVERLAP_CHARS) {
         throw new IllegalArgumentException(
             "sableos.provider.recovery.output-truncated.max-overlap-chars 必须 >= 16，实际为 "
                 + maxOverlapChars);
