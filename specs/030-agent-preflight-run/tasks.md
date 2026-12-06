@@ -66,7 +66,7 @@
   - **落点**：`sableos-web/src/main/frontend/src/pages/AgentsPage.vue`、`src/api/endpoints.ts`、`src/types/api.ts`；`npm ci && npm run build` 通过，`static/admin/**` 产物已重建。
 - [x] T022 双轨迁移 PostgreSQL 实库验证：安装 PostgreSQL 14，空库按序回放 `V1`–`V18`；V18 默认值、外键拒绝与父行删除阻止均符合预期；V18 可重复执行。SQLite 侧由 `JpaPreflightStoreTest` 与全量 Surefire 覆盖。
   - **证据**：验收报告 §5。
-- [x] T023 全量门禁：`mvn -B clean verify` **BUILD SUCCESS**；Surefire 1371 项 + Failsafe 4 项，零失败零跳过；Spotless / Checkstyle / PMD / SpotBugs 通过。
+- [x] T023 全量门禁：`mvn -B clean verify` **BUILD SUCCESS**；Surefire 1372 项 + Failsafe 4 项，零失败零跳过；Spotless / Checkstyle / PMD / SpotBugs 通过。
   - **证据**：验收报告 §6。
 
 ## 7. 文档与留证
@@ -93,6 +93,7 @@
 - [x] T034 [P2-7] SQLite 开启 `foreign_keys=on`，新增真实外键约束测试；全量门禁重跑。
   - **落点**：`application.yaml`、`JpaPreflightStoreTest.foreignKeysEnforced`。
 - [x] T035 非阻塞清理：`AgentsPage.vue` 卸载后停止轮询与回写；删除未使用 `StartPreflightRequest`；`PreflightReportAssembler` 严格按 `runId` 过滤；记录报告落库时机与 `PlannedChannelView.type` 为空限制。
+- [x] T036 [复审] 修复取消 / 超时中断工作线程时 `RunCoordinator.finish` 非 owner 分支对空 `run.outcome` 的解引用：`await` 返回是否等到 latch，结果缺失时回退已持久化视图；新增 `interruptedWaiterDoesNotThrowAndKeepsSingleTerminal`，旧实现可复现 NPE，新实现无异常且终态唯一。全量日志 `NullPointerException` 计数为 0。
 
 ## 9. 已知偏差与限制
 

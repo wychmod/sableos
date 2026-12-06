@@ -98,7 +98,7 @@
 - [x] **H2 跨功能回归** 默认门禁内前序契约回归全绿，重点留证包括 018 事件、021 工具边界、027 记忆来源、029 Hook、既有日报 `MockAgentE2ETest`。`mvn -B clean verify` 执行全部既有模块测试；显式 integration 复跑 `HookWiringIT` 4/4、`RunSecurityIT` 1/1 通过；`RunEventsIT.syncBoundaryKeepsFiveFieldEnvelope` 在基线 `fb15d57` 即因 019 上下文预算 400 失败，属前序既有问题，已记入验收报告 §3/§7，本次未修改前序契约语义。
 - [x] **H3 依赖核实** 如使用或变更第三方接口，在锁定版本下验证 API 与实际行为，记录依据。无变更时记录核对结论。未新增第三方依赖；PostgreSQL 14 实库从空库回放 V1–V18 并验证 V18 默认值、外键与索引（见验收报告 §5）。
 - [x] **H4 全局不变量** 按宪章和 `AGENTS.md` 第 5 节对照受影响的工具权限、沙箱、成败审计、上下文传播、会话标识和 Provider 装配。本规格重点核对正式通知与业务写入为零，临时会话和正式会话、长期记忆与调度隔离，审计如实区分执行与模拟；由 `AgentPreflightIT` 两接收器计数、数据库快照与报告/审计断言覆盖。
-- [x] **H5 实现质量** 每个可由机器判定的必验断言须有纳入门禁的自动化测试和实跑记录。权限、并发、状态流转、重试及数据完整性按此执行。仅真实部署操作或人机可用性等需人工的断言可采用明确复验步骤，并在验收报告记录原因。运行 `mvn -B clean verify`，核对既有 CI 必需检查和独立 OWASP Dependency-Check 均通过。默认排除的必验 integration 用例用 `-DexcludedGroups=` 与 `-Dgroups=integration` 指定对应测试类另跑，并核对报告实跑数。本分支已实跑 `mvn -B clean verify`：Surefire 1371 + Failsafe 4 全绿；独立 OWASP/CI 流水线由 PR 触发，沙箱内默认 `owasp.skip=true` 未执行。
+- [x] **H5 实现质量** 每个可由机器判定的必验断言须有纳入门禁的自动化测试和实跑记录。权限、并发、状态流转、重试及数据完整性按此执行。仅真实部署操作或人机可用性等需人工的断言可采用明确复验步骤，并在验收报告记录原因。运行 `mvn -B clean verify`，核对既有 CI 必需检查和独立 OWASP Dependency-Check 均通过。默认排除的必验 integration 用例用 `-DexcludedGroups=` 与 `-Dgroups=integration` 指定对应测试类另跑，并核对报告实跑数。本分支已实跑 `mvn -B clean verify`：Surefire 1372 + Failsafe 4 全绿；独立 OWASP/CI 流水线由 PR 触发，沙箱内默认 `owasp.skip=true` 未执行。
 - [x] **H6 验收与留证** 每个必验用例均有通过证据。将用例 ID、测试类/方法与实际执行报告、适用的人工复验证据、命令、环境、提交版本和结果录入同目录 `acceptance-report.md`。逐项核对交付物、H0–H5 及与同一提交关联的 CI 记录。证据见 [acceptance-report.md](acceptance-report.md) §5–§6；本分支提交与 PR 为最终追溯口径。
 
 ### 状态流转

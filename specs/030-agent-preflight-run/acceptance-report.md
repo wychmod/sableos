@@ -26,7 +26,7 @@
 | TC-030-03 失败、取消与报告可查 | `failedAndCancelledRunsKeepOnlyTheirOwnAudit` | 模型失败前 `http_get` 已真实成功，报告 `FAILED` 且审计含该 `toolCallId` 与失败 `llmCall`；同 `traceId` 的正式运行工具调用 `formal-call-1` 存在，但试跑报告与 `tool_invocations` 均不含它；在途取消得 `CANCELLED` / `USER_CANCELLED`，超时得 `TIMED_OUT` / `DEADLINE_EXCEEDED`，三者终态互不覆盖 | 通过 |
 | TC-030-04 入口授权与草稿边界 | `rejectsUnauthenticatedAndOutOfScopeOperators` | 匿名 401，无目标 Agent 管理权、仅被他 Agent 授权的 `USER`、scoped `ADMIN` 与 `AGENT_ADMIN` 均 403，带 `draft` 字段 400；被拒请求不新增 `preflight_runs` / `preflight:` 会话、测试投递为 0、Agent 定义未变；已受理运行在报告、状态、SSE `/events`、审计与取消入口对无权主体全部 403；无权主体经普通 `/sessions/{id}`、`/waiting`、`/tool-refs`、`/todos`、`/runs/stream` 访问试跑会话一律 404；合法主体最终完成且测试接收器恰好 1 次 | 通过 |
 
-failsafe 报告：`sableos-boot/target/failsafe-reports/TEST-com.sableos.boot.preflight.AgentPreflightIT.xml`，`tests="4" errors="0" skipped="0" failures="0"`，耗时 10.04 s。
+failsafe 报告：`sableos-boot/target/failsafe-reports/TEST-com.sableos.boot.preflight.AgentPreflightIT.xml`，`tests="4" errors="0" skipped="0" failures="0"`，耗时 11.71 s。
 
 ## 3. 门禁与回归（H2 / H4 / H5）
 
@@ -36,10 +36,10 @@ mvn -B -pl sableos-boot -am test -Dtest=HookWiringIT -DexcludedGroups= -Dgroups=
 mvn -B -pl sableos-boot -am test -Dtest=RunEventsIT,RunSecurityIT -DexcludedGroups= -Dgroups=integration -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-- 全量门禁：**BUILD SUCCESS**，Surefire 1371 项 + Failsafe 4 项，零失败零跳过；Spotless / Checkstyle / PMD / SpotBugs 通过，OWASP Dependency-Check 按仓库默认 `owasp.skip=true` 跳过（见 §7）。
+- 全量门禁：**BUILD SUCCESS**，Surefire 1372 项 + Failsafe 4 项，零失败零跳过；Spotless / Checkstyle / PMD / SpotBugs 通过，OWASP Dependency-Check 按仓库默认 `owasp.skip=true` 跳过（见 §7）。
 - 018 事件回归：`RunSecurityIT` 1/1 通过。`RunEventsIT` 9 项中 1 项失败：`syncBoundaryKeepsFiveFieldEnvelope` 期望 200、实得 400，原因为 019 上下文预算 `CONTEXT_BUDGET_EXCEEDED`（32K 字符消息在 8192 token 窗口下超预算），并非 32KB 入参校验；在基线 `fb15d57` 的临时 worktree 中同法复跑**同样失败**，且 030 未修改该测试、`ApiConstraints` 与上下文预算链路，判定为**前序既有失败**，由默认门禁排除 integration 标签而未暴露。该失败不阻塞 030，但已记入 §7 风险，建议由 018 / 019 后续修正。
 - 029 Hook 回归：`HookWiringIT` **Tests run: 4, Failures: 0, Errors: 0, Skipped: 0**（显式 integration 复跑）。
-- 既有日报闭环：`MockAgentE2ETest` 1/1，随全量 Surefire 通过；`ToolAuthorizationServiceTest` / `ToolExecutorTest` / 审计与运行终态用例均在 1371 项内通过。
+- 既有日报闭环：`MockAgentE2ETest` 1/1，随全量 Surefire 通过；`ToolAuthorizationServiceTest` / `ToolExecutorTest` / 审计与运行终态用例均在 1372 项内通过。
 
 ## 4. 全局不变量核对（H4）
 
@@ -70,11 +70,11 @@ mvn -B -pl sableos-boot -am test -Dtest=RunEventsIT,RunSecurityIT -DexcludedGrou
 
 环境：Temurin JDK **21.0.13**、Maven **3.9.9**（`/opt/maven`）、Node **22.23.2** / npm **10.9.8**，Linux x86_64。
 
-`mvn -B clean verify` 结果：**BUILD SUCCESS**，10 个 Reactor 项目全绿，总耗时 03:27。
+`mvn -B clean verify` 结果：**BUILD SUCCESS**，10 个 Reactor 项目全绿，总耗时 03:25。
 
 | 模块 | Surefire 实跑 |
 | --- | --- |
-| sableos-core | 478 |
+| sableos-core | 479 |
 | sableos-provider | 43 |
 | sableos-tool | 260 |
 | sableos-storage | 158 |
@@ -83,9 +83,9 @@ mvn -B -pl sableos-boot -am test -Dtest=RunEventsIT,RunSecurityIT -DexcludedGrou
 | sableos-web | 251 |
 | sableos-cli | 14 |
 | sableos-boot | 67 |
-| **合计** | **1371** |
+| **合计** | **1372** |
 
-Failsafe：`sableos-boot` **4** 项（`AgentPreflightIT`），合计 **1375**。日志与报告：`/tmp/full-verify-030-review3.log`（本次沙箱内临时证据）、`sableos-boot/target/failsafe-reports/`。
+Failsafe：`sableos-boot` **4** 项（`AgentPreflightIT`），合计 **1376**。日志与报告：`/tmp/full-verify-030-npe2.log`（本次沙箱内临时证据）、`sableos-boot/target/failsafe-reports/`。
 
 前端：`sableos-web/src/main/frontend` 下 `npm ci`、`npm run build`（`vue-tsc --noEmit && vite build`）通过，`static/admin/**` 产物随源码提交。
 
@@ -104,7 +104,7 @@ Failsafe：`sableos-boot` **4** 项（`AgentPreflightIT`），合计 **1375**。
 ## 8. 状态
 
 - `spec.md`：已完成（Implemented），TC-030-01~04 与 H0–H6 已勾选并附证据。
-- `tasks.md`：T001–T035 全部完成，§9 记录偏差；T028–T034 为独立 review 修复项，T035 为非阻塞清理。
+- `tasks.md`：T001–T036 全部完成，§9 记录偏差；T028–T034 为独立 review 修复项，T035 为非阻塞清理，T036 为复审 NPE 修复。
 - `ROADMAP-018-034.md`：第 14 项（030）已勾选，头部进度修正为 **14 / 17**。
 - `AGENTS.md` §10：B 索引补 030 落地行，未完成说明修正为「032–034」。
 
@@ -121,5 +121,7 @@ Failsafe：`sableos-boot` **4** 项（`AgentPreflightIT`），合计 **1375**。
 | P1-5 | 失败日志未脱敏 | `PreflightServiceImpl` 失败分支改用 `sanitizer.sanitizeForLog(failure.getMessage())` | 由既有 `SensitiveDataSanitizerTest` 与代码审查覆盖；无新增日志明文 |
 | P2-6 | `previewTruncated` 落库后恒为 false | 双轨 V18 增加 `preview_truncated`（SQLite `INTEGER NOT NULL DEFAULT 0`，PostgreSQL `BOOLEAN NOT NULL DEFAULT false`）；`PreflightRunEntity` / repository / `JpaPreflightStore` 全链路映射 | `JpaPreflightStoreTest.reportRoundTrip` 断言 false → true 往返；PostgreSQL 空库 V1–V18 回放后 `information_schema` 与事务内默认 false / 更新 true 实测（§5） |
 | P2-7 | SQLite 未开启 `foreign_keys`，约束未真实生效 | `application.yaml` 与 `JpaPreflightStoreTest` 的 JDBC URL 增加 `foreign_keys=on`，连接池连接继承该设置 | `JpaPreflightStoreTest.foreignKeysEnforced` 断言 `pragma foreign_keys=1`、孤儿扩展行插入被拒、仍有扩展行的父运行删除被拒（`DataAccessException`） |
+
+复审补充（2026-12-06，第三轮）：取消 / 超时 `token.cancel` 中断工作线程时，`finish` 的非 owner 等待分支可能在 owner 写入 `run.outcome` 前解引用导致 NPE。`await` 现返回是否真正等到 latch，非 owner 仅在 `completed && outcome != null` 时返回内存终态，否则回退 `store.findById` 的已持久化视图；终态仍由 owner 唯一 CAS 迁移。新增 `RunCoordinatorTest.interruptedWaiterDoesNotThrowAndKeepsSingleTerminal`：用阻塞中的 owner 写入复现「工作线程被中断后进入非 owner 分支」，旧实现必现 NPE，新实现无异常且只写一次终态。全量验证日志中 `NullPointerException` 计数为 0。
 
 补充（非阻塞项）：`AgentsPage.vue` 增加 `preflightDisposed` 与轮询清理，卸载后不再回写；删除未使用的 `StartPreflightRequest`；`PreflightReportAssembler` 严格按 `runId` 过滤工具与 Hook 审计；`RecordingSink.persist()` / `flush()` 记录报告落库时机；`PlannedChannelView.type` 恒为 null 已按限制记录（§7）。PostgreSQL 仍为迁移回放 + 实库断言，不是应用级上下文测试（§7）。
