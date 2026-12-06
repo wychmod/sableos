@@ -39,7 +39,7 @@ mvn -B -pl sableos-boot -am test -Dtest=RunEventsIT,RunSecurityIT -DexcludedGrou
 - 全量门禁：**BUILD SUCCESS**，Surefire 1371 项 + Failsafe 4 项，零失败零跳过；Spotless / Checkstyle / PMD / SpotBugs 通过，OWASP Dependency-Check 按仓库默认 `owasp.skip=true` 跳过（见 §7）。
 - 018 事件回归：`RunSecurityIT` 1/1 通过。`RunEventsIT` 9 项中 1 项失败：`syncBoundaryKeepsFiveFieldEnvelope` 期望 200、实得 400，原因为 019 上下文预算 `CONTEXT_BUDGET_EXCEEDED`（32K 字符消息在 8192 token 窗口下超预算），并非 32KB 入参校验；在基线 `fb15d57` 的临时 worktree 中同法复跑**同样失败**，且 030 未修改该测试、`ApiConstraints` 与上下文预算链路，判定为**前序既有失败**，由默认门禁排除 integration 标签而未暴露。该失败不阻塞 030，但已记入 §7 风险，建议由 018 / 019 后续修正。
 - 029 Hook 回归：`HookWiringIT` **Tests run: 4, Failures: 0, Errors: 0, Skipped: 0**（显式 integration 复跑）。
-- 既有日报闭环：`MockAgentE2ETest` 1/1，随全量 Surefire 通过；`ToolAuthorizationServiceTest` / `ToolExecutorTest` / 审计与运行终态用例均在 1364 项内通过。
+- 既有日报闭环：`MockAgentE2ETest` 1/1，随全量 Surefire 通过；`ToolAuthorizationServiceTest` / `ToolExecutorTest` / 审计与运行终态用例均在 1371 项内通过。
 
 ## 4. 全局不变量核对（H4）
 

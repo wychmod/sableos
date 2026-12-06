@@ -66,7 +66,7 @@
   - **落点**：`sableos-web/src/main/frontend/src/pages/AgentsPage.vue`、`src/api/endpoints.ts`、`src/types/api.ts`；`npm ci && npm run build` 通过，`static/admin/**` 产物已重建。
 - [x] T022 双轨迁移 PostgreSQL 实库验证：安装 PostgreSQL 14，空库按序回放 `V1`–`V18`；V18 默认值、外键拒绝与父行删除阻止均符合预期；V18 可重复执行。SQLite 侧由 `JpaPreflightStoreTest` 与全量 Surefire 覆盖。
   - **证据**：验收报告 §5。
-- [x] T023 全量门禁：`mvn -B clean verify` **BUILD SUCCESS**；Surefire 1364 项 + Failsafe 4 项，零失败零跳过；Spotless / Checkstyle / PMD / SpotBugs 通过。
+- [x] T023 全量门禁：`mvn -B clean verify` **BUILD SUCCESS**；Surefire 1371 项 + Failsafe 4 项，零失败零跳过；Spotless / Checkstyle / PMD / SpotBugs 通过。
   - **证据**：验收报告 §6。
 
 ## 7. 文档与留证
