@@ -1,6 +1,6 @@
 # SableOS 018–034 串行开发待办
 
-> 当前进度 **11 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
+> 当前进度 **14 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
 
 ## 1. 开发顺序
 
@@ -53,9 +53,9 @@
 - [x] **13 · 029 生命周期 Hook** — 前置 018、021、022 · **V17**
 
   验收前置阻断、审批后复检、后置失败和唯一终态。核对 Hook 的权限收窄、超时、脱敏与重复执行保护，并为 030 保留试跑外发限制。[实施计划](029-runtime-lifecycle-hooks/plan.md) · [验收指南](029-runtime-lifecycle-hooks/quickstart.md) · [验收报告](029-runtime-lifecycle-hooks/acceptance-report.md)
-- [ ] **14 · 030 Agent 上线前试跑** — 前置 018、021、027、029 · **V18**
+- [x] **14 · 030 Agent 上线前试跑** — 前置 018、021、027、029 · **V18**
 
-  用现有天气日报跑通隔离会话与报告，核对预览正文、来源和渠道。隔离测试接收器收到一条，正式渠道和生产写入为零。复验失败、取消与部分报告。[实施计划](030-agent-preflight-run/plan.md) · [验收指南](030-agent-preflight-run/quickstart.md)
+  用现有天气日报跑通隔离会话与报告，核对预览正文、来源和渠道。隔离测试接收器收到一条，正式渠道和生产写入为零。复验失败、取消与部分报告。[实施计划](030-agent-preflight-run/plan.md) · [验收指南](030-agent-preflight-run/quickstart.md) · [验收报告](030-agent-preflight-run/acceptance-report.md)
 
 ### 第四批 · 恢复、脚本运行与清理
 
