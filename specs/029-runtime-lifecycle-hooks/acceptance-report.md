@@ -67,6 +67,8 @@ mvn -B -pl sableos-boot -am -Dtest=HookWiringIT -DexcludedGroups= -Dgroups=integ
 | 建议 | `JpaHookExecutionAuditor.isDuplicate` 把任意含 `constraint failed` 的错误都当重复键，`NOT NULL` 失败会被静默吞掉 | 只认唯一键冲突且必须命中 `hook_id` / `event_id`；其余继续抛 |
 | 建议 | 信号量只在正常循环释放，`prepareObserving` / `awaitPending` 中途异常会泄漏配额并使后置 Hook 永久降级 | 已获取 / 已归还用原子计数跟踪，`finally` 归还差额 |
 | 建议 | `event_id VARCHAR(128)` 与 `pre_tool:<runId>:<toolCallId>` 拼接，超长模型 toolCallId 会撞列宽导致 PRE_TOOL 全员 fail-closed | `ToolExecutor` 与引擎统一 `fitEventId`：超长保留可读前缀 + 稳定散列后缀 |
+
+CI 首轮还暴露 023 的历史竞态（与本特性无关但被 029 的调度时序放大）：子运行先写终态、子线程后发布答复，`finish()` 读到空摘要，`DefaultDelegationServiceTest.tc023_01` 在慢机器上随机失败。已在 `DefaultDelegationServiceImpl.awaitChild` 终态分支补有限等待（`CHILD_REPLY_GRACE_MS=2000`），本地连续 8 次全绿，CI 复跑通过。
 | 建议 | `complete` 未带 `status='RUNNING'` 条件，理论上可覆盖已终态记录 | 当前无重复收尾路径（`tryClaim` 已挡重放），记为后续可选增强，不改本次语义 |
 
 ## 6. 构建实跑记录

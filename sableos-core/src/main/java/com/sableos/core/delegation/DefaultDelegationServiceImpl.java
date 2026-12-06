@@ -75,6 +75,10 @@ public final class DefaultDelegationServiceImpl
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final long POLL_INTERVAL_MS = 20L;
+
+  /** 子运行已终态后，等待子线程发布答复的有限窗口。 */
+  private static final long CHILD_REPLY_GRACE_MS = 2_000L;
+
   private static final int MAX_EXITED_ROUNDS = 150;
   private static final int TITLE_LIMIT = 255;
   private static final int ERROR_LIMIT = 512;
@@ -448,6 +452,9 @@ public final class DefaultDelegationServiceImpl
         if (parentWaiting) {
           onChildResumed(childRunId, waitingRequestId);
         }
+        // 子运行先写终态、子线程后发布答复：必须等子线程把 reply 落地，
+        // 否则 finish() 会读到空摘要（慢机器上必然复现），父会话拿不到回传结果。
+        awaitChildThreadExit(done);
         return childActiveMs;
       }
       if (done.getCount() == 0L && !childWaiting) {
@@ -723,6 +730,20 @@ public final class DefaultDelegationServiceImpl
       return WorkOrderStatus.CANCELLED;
     }
     return WorkOrderStatus.FAILED;
+  }
+
+  /** 终态可见后，给子线程一个有限的收尾窗口来发布答复；超时只记日志，不改变已确定的终态。 */
+  private void awaitChildThreadExit(CountDownLatch done) {
+    if (done.getCount() == 0L) {
+      return;
+    }
+    try {
+      if (!done.await(CHILD_REPLY_GRACE_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+        LOG.info("子线程在终态后仍未发布答复，按空摘要收敛：waitedMs={}", CHILD_REPLY_GRACE_MS);
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private String summarize(Session childSession, String reply) {
