@@ -124,6 +124,14 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.NOT_FOUND, ex.getMessage());
   }
 
+  /** 404 — 试跑目标不存在（030）：授权先于目标查找，错误文本固定为安全摘要。 */
+  @ExceptionHandler(com.sableos.core.preflight.PreflightTargetNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handlePreflightTargetNotFound(
+      com.sableos.core.preflight.PreflightTargetNotFoundException ex) {
+    LOG.warn("Preflight target not found: profile={}", sanitize(ex.profileName()));
+    return error(HttpStatus.NOT_FOUND, ex.getMessage());
+  }
+
   /**
    * 400 — Sandbox 白名单值校验失败。
    *

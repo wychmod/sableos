@@ -32,11 +32,14 @@ public class WebConfiguration implements WebMvcConfigurer {
         .allowCredentials(false);
   }
 
-  /** 031：诊断读取是一次性的配置观测，成功与错误响应都禁止缓存。 */
+  /** 031：诊断读取是一次性的配置观测；030：试跑受理与报告同样禁止缓存（成功与错误路径一致）。 */
   @Override
   public void addInterceptors(InterceptorRegistry registry) {
     registry
         .addInterceptor(new NoStoreCacheInterceptor())
-        .addPathPatterns("/api/v1/agents/*/diagnostics");
+        .addPathPatterns(
+            "/api/v1/agents/*/diagnostics",
+            "/api/v1/agents/*/preflights",
+            "/api/v1/agents/*/preflights/**");
   }
 }
