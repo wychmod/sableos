@@ -689,8 +689,7 @@ public final class RunCoordinator implements AutoCloseable {
       stripe.unlock();
     }
     if (!owner) {
-      await(run);
-      return new TerminalResult(run.outcome.record(), false);
+      return awaitTerminal(runId, run);
     }
     TerminalResult result;
     RunRecord runEndRecord = null;
@@ -730,11 +729,24 @@ public final class RunCoordinator implements AutoCloseable {
     return result;
   }
 
-  private static void await(ActiveRun run) {
+  /** 非 owner 等待已有终态；等待被中断或 owner 异常退出时回退到已持久化视图，绝不解引用空 outcome。 */
+  private TerminalResult awaitTerminal(String runId, ActiveRun run) {
+    boolean completed = await(run);
+    TerminalResult outcome = run.outcome;
+    if (completed && outcome != null) {
+      return new TerminalResult(outcome.record(), false);
+    }
+    // 终态仍由 owner 的唯一 CAS 迁移，取消 / 超时信号不会丢失。
+    return new TerminalResult(store.findById(runId).orElse(null), false);
+  }
+
+  private static boolean await(ActiveRun run) {
     try {
       run.done.await();
+      return true;
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
+      return false;
     }
   }
 
