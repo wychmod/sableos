@@ -1,7 +1,10 @@
 package com.sableos.core.security;
 
+import com.sableos.core.preflight.PreflightSessions;
+import com.sableos.core.run.RunMode;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.session.Session;
+import com.sableos.core.session.SessionNotFoundException;
 
 /**
  * 单实例对象授权。
@@ -23,7 +26,7 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
 
   /** 未受保护会话对所有人可见；受保护会话只给属主、管理员或被点名授权的 Agent。 */
   public static boolean visible(Principal principal, Session session) {
-    if (session == null) {
+    if (session == null || isPreflight(session)) {
       return false;
     }
     if (session.visibility() != SessionVisibility.PROTECTED) {
@@ -45,6 +48,10 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
   public void requireSessionAccess(Principal principal, Session session, SessionAction action) {
     if (session == null) {
       throw new IllegalArgumentException("session 不能为空");
+    }
+    // 030：试跑会话是报告入口的内部载体，不暴露给普通会话路由；统一按不存在处理。
+    if (isPreflight(session)) {
+      throw new SessionNotFoundException();
     }
     if (session.visibility() != SessionVisibility.PROTECTED) {
       return;
@@ -69,6 +76,16 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
       throw new IllegalArgumentException("run 不能为空");
     }
     Principal current = requireAuthenticated(principal);
+    if (run.mode() == RunMode.PREFLIGHT) {
+      // 030：试跑运行只对全局管理员和发起人本人开放；范围管理员（allowedAgents）不是属主时同样拒绝。
+      boolean globalAdmin = current.isAdmin() && current.allowedAgents().isEmpty();
+      boolean owner = run.ownerPrincipalId() != null && run.ownerPrincipalId().equals(current.id());
+      boolean localOwnerless = run.ownerPrincipalId() == null && unauthenticatedLocal;
+      if (!globalAdmin && !owner && !localOwnerless) {
+        throw new ForbiddenException("Access denied");
+      }
+      return;
+    }
     if (current.isAdmin()) {
       return;
     }
@@ -109,6 +126,11 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
       return;
     }
     throw new ForbiddenException("Access denied");
+  }
+
+  private static boolean isPreflight(Session session) {
+    return PreflightSessions.isPreflight(session.id())
+        || PreflightSessions.CHANNEL.equals(session.channel());
   }
 
   private static boolean allowed(Principal principal, String ownerId, String profileName) {

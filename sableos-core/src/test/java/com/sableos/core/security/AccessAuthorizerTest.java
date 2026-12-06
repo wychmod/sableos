@@ -7,7 +7,9 @@ import com.sableos.core.run.RunMode;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.run.RunStatus;
 import com.sableos.core.session.Session;
+import com.sableos.core.session.SessionNotFoundException;
 import java.time.Instant;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 class AccessAuthorizerTest {
@@ -68,6 +70,59 @@ class AccessAuthorizerTest {
         .isInstanceOf(ForbiddenException.class);
   }
 
+  @Test
+  @DisplayName("试跑临时会话对普通会话路由一律按不存在处理")
+  void preflightSessionIsRejectedOnNormalRoutes() {
+    Session session = new Session("preflight:operator:agent:1", "agent", "preflight", "operator");
+    session.bindOwnership("operator", SessionVisibility.PROTECTED);
+    Principal owner =
+        new Principal("operator", PrincipalType.USER, java.util.Set.of(), java.util.Set.of());
+    Principal globalAdmin =
+        new Principal("admin", PrincipalType.ADMIN, java.util.Set.of(), java.util.Set.of());
+
+    assertThat(authorizer.canViewSession(owner, session)).isFalse();
+    assertThat(authorizer.canViewSession(globalAdmin, session)).isFalse();
+    assertThatThrownBy(() -> authorizer.requireSessionAccess(owner, session, SessionAction.READ))
+        .isInstanceOf(SessionNotFoundException.class);
+    assertThatThrownBy(
+            () -> authorizer.requireSessionAccess(globalAdmin, session, SessionAction.RUN))
+        .isInstanceOf(SessionNotFoundException.class);
+  }
+
+  @Test
+  @DisplayName("试跑运行只对发起人与全局管理员开放，范围管理员非属主仍 403")
+  void preflightRunAccessIsOwnerOrGlobalAdminOnly() {
+    RunRecord run = preflightRun("user-a");
+    Principal owner =
+        new Principal("user-a", PrincipalType.USER, java.util.Set.of(), java.util.Set.of());
+    Principal globalAdmin =
+        new Principal("admin", PrincipalType.ADMIN, java.util.Set.of(), java.util.Set.of());
+    Principal scopedAdmin =
+        new Principal(
+            "admin-scoped", PrincipalType.ADMIN, java.util.Set.of(), java.util.Set.of("agent"));
+    Principal scopedAgentAdmin =
+        new Principal(
+            "agent-admin",
+            PrincipalType.USER,
+            java.util.Set.of("AGENT_ADMIN"),
+            java.util.Set.of("agent"));
+    Principal otherUser =
+        new Principal("user-b", PrincipalType.USER, java.util.Set.of(), java.util.Set.of());
+
+    authorizer.requireRunAccess(owner, run, RunAction.READ);
+    authorizer.requireRunAccess(globalAdmin, run, RunAction.READ);
+    authorizer.requireRunAccess(globalAdmin, run, RunAction.SUBSCRIBE);
+    authorizer.requireRunAccess(globalAdmin, run, RunAction.CANCEL);
+    for (RunAction action : RunAction.values()) {
+      assertThatThrownBy(() -> authorizer.requireRunAccess(scopedAdmin, run, action))
+          .isInstanceOf(ForbiddenException.class);
+      assertThatThrownBy(() -> authorizer.requireRunAccess(scopedAgentAdmin, run, action))
+          .isInstanceOf(ForbiddenException.class);
+      assertThatThrownBy(() -> authorizer.requireRunAccess(otherUser, run, action))
+          .isInstanceOf(ForbiddenException.class);
+    }
+  }
+
   private static Session owned(String owner) {
     Session session = new Session("web:" + owner + ":agent", "agent", "web", owner);
     session.bindOwnership(owner, SessionVisibility.PROTECTED);
@@ -75,14 +130,22 @@ class AccessAuthorizerTest {
   }
 
   private static RunRecord run(String owner) {
+    return run("run_1", owner, RunMode.NORMAL);
+  }
+
+  private static RunRecord preflightRun(String owner) {
+    return run("run_preflight_1", owner, RunMode.PREFLIGHT);
+  }
+
+  private static RunRecord run(String runId, String owner, RunMode mode) {
     Instant now = Instant.parse("2026-12-03T00:00:00Z");
     return new RunRecord(
-        "run_1",
+        runId,
         "web:" + owner + ":agent",
         null,
         "agent",
         "web_stream",
-        RunMode.NORMAL,
+        mode,
         owner,
         "trace",
         RunStatus.RUNNING,

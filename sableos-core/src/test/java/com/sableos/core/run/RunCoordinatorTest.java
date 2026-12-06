@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class RunCoordinatorTest {
@@ -80,6 +81,68 @@ class RunCoordinatorTest {
   }
 
   @Test
+  void interruptedWaiterDoesNotThrowAndKeepsSingleTerminal() throws Exception {
+    MemoryStore store = new MemoryStore();
+    store.blockTerminalWrite();
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            store,
+            new RunEventBus(8),
+            new MutableClock(Instant.parse("2026-12-03T00:00:00Z")),
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    String runId =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                "s", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null));
+    coordinator.publishAccepted(runId);
+    coordinator.markRunning(runId);
+
+    AtomicReference<Throwable> ownerFailure = new AtomicReference<>();
+    Thread owner =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  try {
+                    coordinator.cancel(runId);
+                  } catch (Throwable failure) {
+                    ownerFailure.set(failure);
+                  }
+                });
+    assertThat(store.terminalEntered.await(2, TimeUnit.SECONDS)).isTrue();
+
+    // 模拟 token.cancel 中断工作线程后，工作线程以非 owner 身份进入 finish。
+    AtomicReference<Throwable> workerFailure = new AtomicReference<>();
+    AtomicReference<RunRecord> workerResult = new AtomicReference<>();
+    Thread worker =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  Thread.currentThread().interrupt();
+                  try {
+                    workerResult.set(
+                        coordinator.fail(runId, new IllegalStateException("worker interrupted")));
+                  } catch (Throwable failure) {
+                    workerFailure.set(failure);
+                  }
+                });
+    worker.join(2_000);
+    assertThat(workerFailure.get()).isNull();
+    assertThat(workerResult.get()).isNotNull();
+
+    store.releaseTerminalWrite();
+    owner.join(2_000);
+
+    assertThat(ownerFailure.get()).isNull();
+    assertThat(owner.isAlive()).isFalse();
+    assertThat(worker.isAlive()).isFalse();
+    assertThat(store.record.status()).isEqualTo(RunStatus.CANCELLED);
+    assertThat(store.terminalWrites.get()).isEqualTo(1);
+    coordinator.close();
+  }
+
+  @Test
   void queueTimeCountsTowardDeadline() {
     MemoryStore store = new MemoryStore();
     MutableClock clock = new MutableClock(Instant.parse("2026-12-03T00:00:00Z"));
@@ -108,9 +171,57 @@ class RunCoordinatorTest {
     coordinator.close();
   }
 
+  @Test
+  void missingRunRowDoesNotBreakLaterDeadlineSweeps() {
+    MemoryStore store = new MemoryStore();
+    MutableClock clock = new MutableClock(Instant.parse("2026-12-03T00:00:00Z"));
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            store,
+            new RunEventBus(8),
+            clock,
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    RunCoordinator.PreparedRun stale =
+        coordinator.prepare(
+            new RunCoordinator.Request(
+                "s-stale", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null),
+            "run_stale");
+    // 模拟受理事务回滚后残留的活跃句柄：运行行已不存在。
+    store.record = null;
+    coordinator.activate(stale);
+
+    clock.advance(Duration.ofSeconds(61));
+    coordinator.sweepExpiredRuns();
+
+    String later =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                "s-later", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null));
+    clock.advance(Duration.ofSeconds(61));
+    coordinator.sweepExpiredRuns();
+
+    assertThat(coordinator.find(later).orElseThrow().status()).isEqualTo(RunStatus.TIMED_OUT);
+    coordinator.close();
+  }
+
   private static final class MemoryStore implements RunStore {
     private RunRecord record;
     private final AtomicInteger terminalWrites = new AtomicInteger();
+    private CountDownLatch terminalEntered;
+    private CountDownLatch terminalRelease;
+
+    void blockTerminalWrite() {
+      terminalEntered = new CountDownLatch(1);
+      terminalRelease = new CountDownLatch(1);
+    }
+
+    void releaseTerminalWrite() {
+      if (terminalRelease != null) {
+        terminalRelease.countDown();
+      }
+    }
 
     @Override
     public void insert(RunRecord next) {
@@ -150,6 +261,14 @@ class RunCoordinatorTest {
         boolean partialOutputIncomplete,
         long lastSeq,
         Instant finishedAt) {
+      if (terminalEntered != null) {
+        terminalEntered.countDown();
+        try {
+          terminalRelease.await();
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+        }
+      }
       if (record == null || record.status().isTerminal()) {
         return false;
       }

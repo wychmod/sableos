@@ -313,6 +313,37 @@ class SessionApiControllerTest {
     verify(sessionManager).listRecent(ApiConstraints.MAX_SESSION_LIST, null);
   }
 
+  @Test
+  @DisplayName("试跑临时会话_普通会话路由统一404")
+  void preflightSessionIsHiddenFromNormalSessionRoutes() throws Exception {
+    String preflightId = "preflight:operator:default:1";
+    Session preflight =
+        Session.rehydrate(
+            preflightId,
+            "default",
+            "preflight",
+            "operator",
+            "active",
+            Instant.now(),
+            Instant.now(),
+            null,
+            "operator",
+            SessionVisibility.PROTECTED,
+            0L);
+    when(sessionManager.get(preflightId)).thenReturn(Optional.of(preflight));
+
+    mvc.perform(get("/api/v1/sessions/" + preflightId))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404))
+        .andExpect(jsonPath("$.message").value("会话不存在"));
+    mvc.perform(delete("/api/v1/sessions/" + preflightId))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404))
+        .andExpect(jsonPath("$.message").value("会话不存在"));
+
+    verify(sessionManager, never()).archive(preflightId);
+  }
+
   /** 存储侧按 limit 截断、可见性过滤走 {@code SessionManager} 的默认实现。 */
   private void stubListRecent(List<Session> all) {
     when(sessionManager.listRecent(anyInt(), isNull()))

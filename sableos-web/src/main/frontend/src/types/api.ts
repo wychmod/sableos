@@ -347,3 +347,81 @@ export interface AgentDiagnosticsReport {
   skills: DiagnosticsSkillView[]
   mcpServers: DiagnosticsMcpView[]
 }
+
+/** 030：试跑受理结果（202）。 */
+export interface PreflightAcceptedView {
+  runId: string
+  sessionId: string
+  mode: 'PREFLIGHT'
+  status: string
+  configVersion: string | null
+  deadlineAt: string | null
+}
+
+/** 030：试跑报告中的数据来源。 */
+export interface PreflightSourceView {
+  toolCallId: string
+  source: string
+  status: string
+}
+
+/** 030：试跑报告中的计划通知渠道。 */
+export interface PreflightPlannedChannelView {
+  toolCallId: string | null
+  channel: string
+  type: string | null
+}
+
+/** 030：一次试跑测试投递的当前结论。 */
+export interface PreflightTestDeliveryView {
+  status: string
+  toolCallId: string | null
+  targetAlias: string | null
+  reason: string | null
+}
+
+/** 030：工具步骤（按审计事实渲染）。 */
+export interface PreflightToolStepView {
+  toolCallId: string
+  toolName: string
+  executionMode: string
+  success: boolean
+  summary: string | null
+}
+
+/** 030：Hook 步骤（按审计事实渲染）。 */
+export interface PreflightHookStepView {
+  hookId: string
+  hookName: string
+  hookPoint: string
+  toolCallId: string | null
+  status: string
+  executionMode: string
+  reason: string | null
+}
+
+/** 030：GET /api/v1/agents/{name}/preflights/{runId} 的 data 载荷。 */
+export interface PreflightReportView {
+  runId: string
+  sessionId: string
+  traceId: string
+  profileName: string
+  mode: 'PREFLIGHT'
+  config: {
+    source: string
+    version: string
+    observedAt: string
+  }
+  status: string
+  terminalReason: string | null
+  partialOutputIncomplete: boolean
+  previewText: string
+  previewTruncated: boolean
+  sources: PreflightSourceView[]
+  plannedChannels: PreflightPlannedChannelView[]
+  testDelivery: PreflightTestDeliveryView
+  toolSteps: PreflightToolStepView[]
+  hookSteps: PreflightHookStepView[]
+  stepsTruncated: boolean
+  updatedAt: string
+}

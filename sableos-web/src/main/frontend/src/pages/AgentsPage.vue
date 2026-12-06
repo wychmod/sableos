@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -7,12 +7,18 @@ import ErrorState from '../components/ErrorState.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import { normalizeError, type ApiError } from '../api/client'
-import { createAgent, deleteAgent } from '../api/endpoints'
+import {
+  cancelRun,
+  createAgent,
+  deleteAgent,
+  getPreflightReport,
+  startPreflight,
+} from '../api/endpoints'
 import { loadProfiles, profiles, profilesError, profilesLoading } from '../composables/useProfiles'
 import { refreshTick } from '../composables/useRefreshSignal'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import { localeTag, t } from '../i18n'
-import type { AgentView } from '../types/api'
+import type { AgentView, PreflightReportView } from '../types/api'
 
 const router = useRouter()
 
@@ -114,6 +120,113 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------- 试跑
+
+const PREFLIGHT_TERMINAL = new Set(['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'])
+const PREFLIGHT_POLL_MS = 1_000
+
+const preflightTarget = shallowRef<AgentView | null>(null)
+const preflightMessage = ref('')
+const preflightStarting = ref(false)
+const preflightCancelling = ref(false)
+const preflightError = shallowRef<ApiError | null>(null)
+const preflightRunId = ref('')
+const preflightReport = shallowRef<PreflightReportView | null>(null)
+let preflightTimer: number | undefined
+let preflightDisposed = false
+
+const canStartPreflight = computed(
+  () => !preflightStarting.value && preflightMessage.value.trim().length > 0,
+)
+const preflightRunning = computed(() => {
+  if (!preflightRunId.value) return false
+  const status = preflightReport.value?.status
+  return status === undefined || !PREFLIGHT_TERMINAL.has(status)
+})
+
+function openPreflight(agent: AgentView): void {
+  stopPreflightPolling()
+  preflightTarget.value = agent
+  preflightMessage.value = ''
+  preflightStarting.value = false
+  preflightCancelling.value = false
+  preflightError.value = null
+  preflightRunId.value = ''
+  preflightReport.value = null
+}
+
+function closePreflight(): void {
+  if (preflightStarting.value || preflightCancelling.value) return
+  stopPreflightPolling()
+  preflightTarget.value = null
+}
+
+function stopPreflightPolling(): void {
+  if (preflightTimer !== undefined) {
+    window.clearTimeout(preflightTimer)
+    preflightTimer = undefined
+  }
+}
+
+function schedulePreflightPoll(delay: number): void {
+  if (preflightDisposed) return
+  preflightTimer = window.setTimeout(() => void pollPreflight(), delay)
+}
+
+async function pollPreflight(): Promise<void> {
+  const agent = preflightTarget.value
+  const runId = preflightRunId.value
+  if (preflightDisposed || !agent || !runId) return
+  try {
+    const report = await getPreflightReport(agent.name, runId)
+    if (preflightDisposed || runId !== preflightRunId.value) return
+    preflightReport.value = report
+    preflightError.value = null
+    if (!PREFLIGHT_TERMINAL.has(report.status)) {
+      schedulePreflightPoll(PREFLIGHT_POLL_MS)
+    }
+  } catch (error) {
+    if (preflightDisposed || runId !== preflightRunId.value) return
+    preflightError.value = normalizeError(error)
+    schedulePreflightPoll(PREFLIGHT_POLL_MS * 2)
+  }
+}
+
+async function startPreflightRun(): Promise<void> {
+  const agent = preflightTarget.value
+  if (!agent || !canStartPreflight.value) return
+  preflightStarting.value = true
+  preflightError.value = null
+  preflightReport.value = null
+  try {
+    const accepted = await startPreflight(agent.name, preflightMessage.value.trim())
+    if (preflightDisposed) return
+    preflightRunId.value = accepted.runId
+    schedulePreflightPoll(300)
+  } catch (error) {
+    if (preflightDisposed) return
+    preflightError.value = normalizeError(error)
+    reportError(preflightError.value, { toast: false })
+  } finally {
+    preflightStarting.value = false
+  }
+}
+
+async function cancelPreflightRun(): Promise<void> {
+  const runId = preflightRunId.value
+  if (!runId || preflightCancelling.value) return
+  preflightCancelling.value = true
+  try {
+    await cancelRun(runId)
+    stopPreflightPolling()
+    await pollPreflight()
+  } catch (error) {
+    reportError(normalizeError(error), { toast: true })
+  } finally {
+    preflightCancelling.value = false
+  }
+}
+
 // ---------------------------------------------------------------- 通用
 
 async function refresh(): Promise<void> {
@@ -146,6 +259,11 @@ watch(refreshTick, () => {
 
 onMounted(() => {
   void loadProfiles()
+})
+
+onUnmounted(() => {
+  preflightDisposed = true
+  stopPreflightPolling()
 })
 </script>
 
@@ -281,13 +399,19 @@ onMounted(() => {
               <AppIcon name="close" size="12" />
               {{ t('删除') }}
             </button>
-            <RouterLink
-              class="btn btn--accent-ghost btn--sm"
-              :to="`/agents/${encodeURIComponent(agent.name)}`"
-            >
-              <AppIcon name="play" size="12" />
-              {{ t('打开') }}
-            </RouterLink>
+            <div class="profile-card__actions">
+              <button type="button" class="btn btn--secondary btn--sm" @click="openPreflight(agent)">
+                <AppIcon name="pulse" size="12" />
+                {{ t('试跑') }}
+              </button>
+              <RouterLink
+                class="btn btn--accent-ghost btn--sm"
+                :to="`/agents/${encodeURIComponent(agent.name)}`"
+              >
+                <AppIcon name="play" size="12" />
+                {{ t('打开') }}
+              </RouterLink>
+            </div>
           </footer>
         </article>
       </div>
@@ -381,6 +505,154 @@ onMounted(() => {
         <button type="button" class="btn btn--danger" :disabled="deletePending" @click="confirmDelete">
           {{ deletePending ? t('删除中…') : t('确认删除') }}
         </button>
+      </div>
+    </dialog>
+
+    <dialog
+      v-if="preflightTarget"
+      class="dialog preflight-dialog"
+      aria-labelledby="preflight-dialog-title"
+      open
+      @cancel.prevent="closePreflight"
+    >
+      <div class="dialog__head">
+        <div>
+          <div class="eyebrow">Preflight</div>
+          <h2 id="preflight-dialog-title" class="dialog__title">
+            {{ t('试跑') }} <span class="mono">{{ preflightTarget.name }}</span>
+          </h2>
+        </div>
+        <button type="button" class="icon-button" :aria-label="t('关闭')" :disabled="preflightStarting || preflightCancelling" @click="closePreflight">
+          <AppIcon name="close" size="16" />
+        </button>
+      </div>
+
+      <div class="dialog__body preflight-body">
+        <p class="invoke-note">
+          <AppIcon name="info" size="14" />
+          {{ t('试跑使用隔离临时会话：只读白名单工具与已映射的测试接收器，不写正式会话、记忆、定时任务或生产通知。') }}
+        </p>
+
+        <div v-if="!preflightRunId" class="form-field">
+          <label class="form-label" for="preflight-message">{{ t('试跑指令') }}</label>
+          <textarea
+            id="preflight-message"
+            v-model="preflightMessage"
+            class="textarea"
+            :placeholder="t('例如：请生成今天的天气日报')"
+            :disabled="preflightStarting"
+          />
+          <p class="field-hint">{{ t('上限 32768 字符；只接受试跑入口，不执行草稿或指定接收器。') }}</p>
+        </div>
+
+        <div v-if="preflightError" class="inline-alert inline-alert--danger">
+          <AppIcon name="alert" size="15" />
+          <span>{{ preflightError.message }}</span>
+        </div>
+
+        <template v-if="preflightRunId">
+          <div class="preflight-status">
+            <span class="preflight-status__badge mono">{{ preflightReport?.status || 'ACCEPTED' }}</span>
+            <span class="preflight-meta mono">run {{ preflightRunId }}</span>
+            <span v-if="preflightReport" class="preflight-meta mono">cfg {{ preflightReport.config.version }}</span>
+          </div>
+
+          <template v-if="preflightReport">
+            <div class="preflight-section">
+              <span class="profile-section__label">{{ t('报告正文') }}</span>
+              <p class="preflight-preview">{{ preflightReport.previewText || t('暂无正文') }}</p>
+              <p v-if="preflightReport.previewTruncated" class="profile-empty-line">{{ t('正文已截断') }}</p>
+            </div>
+
+            <dl class="preflight-grid">
+              <div class="preflight-grid__item">
+                <dt>{{ t('测试投递') }}</dt>
+                <dd class="mono">
+                  {{ preflightReport.testDelivery.status }}
+                  <template v-if="preflightReport.testDelivery.targetAlias"> · {{ preflightReport.testDelivery.targetAlias }}</template>
+                </dd>
+              </div>
+              <div class="preflight-grid__item">
+                <dt>{{ t('计划渠道') }}</dt>
+                <dd class="mono">
+                  {{ preflightReport.plannedChannels.map((item) => item.channel).join(', ') || '—' }}
+                </dd>
+              </div>
+              <div class="preflight-grid__item">
+                <dt>{{ t('数据来源') }}</dt>
+                <dd class="mono">
+                  {{ preflightReport.sources.map((item) => `${item.source}:${item.status}`).join(', ') || '—' }}
+                </dd>
+              </div>
+              <div class="preflight-grid__item">
+                <dt>{{ t('配置版本') }}</dt>
+                <dd class="mono">{{ preflightReport.config.source }} · {{ preflightReport.config.version }}</dd>
+              </div>
+            </dl>
+
+            <p v-if="preflightReport.testDelivery.reason" class="preflight-meta">
+              {{ t('投递结论') }}: <span class="mono">{{ preflightReport.testDelivery.reason }}</span>
+            </p>
+            <p v-if="preflightReport.terminalReason" class="preflight-meta">
+              {{ t('终态原因') }}: <span class="mono">{{ preflightReport.terminalReason }}</span>
+            </p>
+
+            <div v-if="preflightReport.toolSteps.length > 0" class="preflight-section">
+              <span class="profile-section__label">
+                Tools
+                <span class="mono">{{ preflightReport.toolSteps.length }}</span>
+              </span>
+              <ul class="preflight-steps">
+                <li v-for="step in preflightReport.toolSteps" :key="step.toolCallId" class="preflight-step mono">
+                  <span>{{ step.toolName }}</span>
+                  <span>{{ step.executionMode }}</span>
+                  <span>{{ step.success ? 'OK' : 'FAILED' }}</span>
+                </li>
+              </ul>
+            </div>
+
+            <div v-if="preflightReport.hookSteps.length > 0" class="preflight-section">
+              <span class="profile-section__label">
+                Hooks
+                <span class="mono">{{ preflightReport.hookSteps.length }}</span>
+              </span>
+              <ul class="preflight-steps">
+                <li
+                  v-for="step in preflightReport.hookSteps"
+                  :key="step.hookId + (step.toolCallId || '')"
+                  class="preflight-step mono"
+                >
+                  <span>{{ step.hookName }}</span>
+                  <span>{{ step.executionMode }}</span>
+                  <span>{{ step.status }}</span>
+                </li>
+              </ul>
+            </div>
+
+            <p class="profile-empty-line mono">traceId: {{ preflightReport.traceId }}</p>
+          </template>
+        </template>
+      </div>
+
+      <div class="dialog__footer">
+        <template v-if="!preflightRunId">
+          <button type="button" class="btn btn--secondary" :disabled="preflightStarting" @click="closePreflight">{{ t('取消') }}</button>
+          <button type="button" class="btn btn--primary" :disabled="!canStartPreflight" @click="startPreflightRun">
+            {{ preflightStarting ? t('发起中…') : t('发起试跑') }}
+          </button>
+        </template>
+        <template v-else>
+          <button
+            v-if="preflightRunning"
+            type="button"
+            class="btn btn--danger-ghost"
+            :disabled="preflightCancelling"
+            @click="cancelPreflightRun"
+          >
+            {{ preflightCancelling ? t('取消中…') : t('取消运行') }}
+          </button>
+          <button type="button" class="btn btn--secondary" @click="closePreflight">{{ t('关闭') }}</button>
+        </template>
       </div>
     </dialog>
   </div>
@@ -615,6 +887,115 @@ onMounted(() => {
   margin-top: auto;
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--border);
+}
+
+.profile-card__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.preflight-dialog {
+  width: min(760px, calc(100vw - 32px));
+}
+
+.preflight-body {
+  display: flex;
+  max-height: 62vh;
+  flex-direction: column;
+  gap: var(--space-4);
+  overflow-y: auto;
+}
+
+.preflight-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.preflight-status__badge {
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: #080808;
+  color: #86efac;
+  font-size: var(--fs-11);
+  letter-spacing: 0.04em;
+}
+
+.preflight-meta {
+  color: var(--text-faint);
+  font-size: var(--fs-11);
+  overflow-wrap: anywhere;
+}
+
+.preflight-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preflight-preview {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #080808;
+  color: var(--text);
+  font-size: var(--fs-13);
+  line-height: var(--lh-20);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preflight-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.preflight-grid__item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: #080808;
+}
+
+.preflight-grid__item dt {
+  color: var(--text-faint);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.preflight-grid__item dd {
+  color: var(--text);
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+}
+
+.preflight-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preflight-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-3);
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: var(--fs-11);
 }
 
 .profile-foot-note {

@@ -41,8 +41,14 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
       select s from SessionEntity s
       where (:status = '' or s.status = :status)
         and (s.visibility = 'unprotected' or :admin = true or s.ownerPrincipalId = :owner)
+        and s.channel <> :excludedChannel
       """)
-  List<SessionEntity> findVisible(String status, String owner, boolean admin, Pageable pageable);
+  List<SessionEntity> findVisible(
+      String status,
+      String owner,
+      boolean admin,
+      @Param("excludedChannel") String excludedChannel,
+      Pageable pageable);
 
   /**
    * 026：多维筛选 + 018 可见性 + Keyset 分页。
@@ -55,6 +61,7 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
       select s from SessionEntity s
       where (s.visibility = 'unprotected' or :admin = true
              or s.ownerPrincipalId = :owner or s.profileName in :allowedAgents)
+        and s.channel <> :excludedChannel
         and (:profileName is null or s.profileName = :profileName)
         and (:status is null or s.status = :status)
         and (:activeAfter is null or s.lastActiveAt >= :activeAfter)
@@ -73,6 +80,7 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
       @Param("owner") String owner,
       @Param("admin") boolean admin,
       @Param("allowedAgents") Set<String> allowedAgents,
+      @Param("excludedChannel") String excludedChannel,
       @Param("profileName") String profileName,
       @Param("status") String status,
       @Param("activeAfter") Instant activeAfter,

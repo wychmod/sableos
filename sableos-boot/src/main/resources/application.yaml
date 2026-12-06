@@ -8,7 +8,7 @@ spring:
   datasource:
     # 工作区根下的 SQLite（路径随 workspace.root 联动）；工作区目录由 `sableos init` 创建
     # IMMEDIATE makes a read-then-write transaction wait before taking its snapshot.
-    url: jdbc:sqlite:${workspace.root:.sableos}/sableos.db?transaction_mode=IMMEDIATE
+    url: jdbc:sqlite:${workspace.root:.sableos}/sableos.db?transaction_mode=IMMEDIATE&foreign_keys=on
     driver-class-name: org.sqlite.JDBC
     hikari:
       data-source-properties:
@@ -298,6 +298,24 @@ sableos:
   sandbox:
     admin:
       enabled: true
+
+  # --- 上线前试跑（030）---
+  # 默认全部关闭：不配置时试跑只做模拟与跳过，零真实读取、零外发。
+  # read-allowlist 允许真实执行的只读工具；http_get 另需命中 http-get-allowed-urls（仍过沙箱）。
+  # test-delivery-enabled 开启后，仅向 test-targets 里显式登记的隔离测试接收器发送；
+  # 目标地址与生产渠道同源或未映射时一律失败 / 模拟，绝不回退到生产地址。
+  preflight:
+    read-allowlist: []
+    http-get-allowed-urls: []
+    test-delivery-enabled: false
+    # 按 Agent 分组登记隔离测试目标（url 是部署侧真实地址，不进入报告与日志）：
+    # test-targets:
+    #   weather-daily:
+    #     - channel: lesson31-weather
+    #       alias: weather-test
+    #       url: ${SABLEOS_PREFLIGHT_TEST_WEBHOOK:}
+    test-targets: {}
+    revision: preflight-v1
 
   # --- Provider 清单（核心能力一；契约见 specs/001-lesson16-provider/contracts/provider-config.md）---
   # 空清单 = 无 provider 可路由（未登记名调用抛点名异常），零 key 可正常启动；凭证一律环境变量占位。
