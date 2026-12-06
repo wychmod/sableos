@@ -40,6 +40,19 @@ class ContinuationDeltaDeduplicatorTest {
   }
 
   @Test
+  @DisplayName("短于最小重叠阈值的前缀仍按完整前缀精确去重")
+  void stripsExactShortPrefix() {
+    Recorder recorder = new Recorder();
+    ContinuationDeltaDeduplicator deduplicator =
+        new ContinuationDeltaDeduplicator("ab", 128, 4, recorder);
+
+    deduplicator.onTextDelta("abXY", true);
+
+    assertThat(recorder.texts).containsExactly("XY");
+    assertThat(deduplicator.finishAndGetNetNewText()).isEqualTo("XY");
+  }
+
+  @Test
   @DisplayName("无重叠时缓冲到阈值后连续直通")
   void noOverlapFlushesBufferedText() {
     Recorder recorder = new Recorder();

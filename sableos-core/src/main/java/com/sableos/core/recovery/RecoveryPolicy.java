@@ -59,7 +59,9 @@ public record RecoveryPolicy(
   public record OutputTruncatedPolicy(boolean enabled, int maxOverlapChars, int minOverlapChars) {
 
     public OutputTruncatedPolicy {
-      if (maxOverlapChars < MIN_OVERLAP_CHARS || minOverlapChars < 1) {
+      if (maxOverlapChars < MIN_OVERLAP_CHARS
+          || minOverlapChars < 1
+          || minOverlapChars > maxOverlapChars) {
         throw new IllegalArgumentException("outputTruncated 重叠窗口参数非法");
       }
     }

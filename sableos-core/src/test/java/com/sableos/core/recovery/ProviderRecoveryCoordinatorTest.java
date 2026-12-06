@@ -166,6 +166,36 @@ class ProviderRecoveryCoordinatorTest {
   }
 
   @Test
+  @DisplayName("TC-032-02：max=2 时限流恢复后可再续写截断响应")
+  void secondRecoveryCanContinueTruncatedAfterRateLimit() {
+    ProviderResponse truncated = new ProviderResponse("abcd", List.of(), null, FinishReason.LENGTH);
+    ProviderResponse success = new ProviderResponse("efgh", List.of(), null, FinishReason.STOP);
+    when(classifier.classifyResponse(
+            any(),
+            any(),
+            org.mockito.ArgumentMatchers.same(truncated),
+            org.mockito.ArgumentMatchers.eq(false)))
+        .thenReturn(pureTextTruncated());
+    ScriptedProvider provider =
+        new ScriptedProvider(failure(rateLimit(Duration.ofSeconds(1), true)), truncated, success);
+    AdvancingSleeper sleeper = new AdvancingSleeper(clock);
+    try (RunContext.Scope ignored = runContext(Duration.ofSeconds(5), new CancellationToken())) {
+      StepExecutionResult result =
+          coordinator(provider, policy(true, 2, MissingHintStrategy.BOUNDED_WAIT), sleeper)
+              .executeModelStep(1, session, profile, null);
+
+      assertThat(result.recovered()).isTrue();
+      assertThat(result.attemptsUsed()).isEqualTo(3);
+      assertThat(result.response().content()).isEqualTo("abcdefgh");
+      assertThat(sleeper.waits).containsExactly(Duration.ofSeconds(1));
+      assertThat(provider.calls).isEqualTo(3);
+      assertThat(provider.attempts)
+          .containsExactly("1:NONE", "2:RETRY_AFTER_BACKOFF", "3:CONTINUE_TRUNCATED");
+      assertThat(stages()).containsExactly("WAITING", "CONTINUING", "RECOVERED");
+    }
+  }
+
+  @Test
   @DisplayName("TC-032-02：鉴权错误归 UNRECOVERABLE，直接终止且不等待")
   void authFailureAbortsImmediately() {
     ScriptedProvider provider = new ScriptedProvider(failure(authFailure()));

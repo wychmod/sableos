@@ -253,6 +253,10 @@ public class ProviderRecoveryProperties {
             "sableos.provider.recovery.output-truncated.min-overlap-chars 必须 >= 1，实际为 "
                 + minOverlapChars);
       }
+      if (minOverlapChars > maxOverlapChars) {
+        throw new IllegalArgumentException(
+            "sableos.provider.recovery.output-truncated.min-overlap-chars 不能大于 max-overlap-chars");
+      }
     }
   }
 }

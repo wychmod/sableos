@@ -60,7 +60,7 @@ public final class ContinuationDeltaDeduplicator implements StreamDeltaConsumer 
   private void decideAndFlush(boolean streaming) {
     decided = true;
     int overlap = overlapLength(buffer.toString());
-    if (overlap >= minOverlapChars) {
+    if (overlap > 0) {
       buffer.delete(0, overlap);
     }
     if (buffer.length() > 0) {
@@ -72,7 +72,8 @@ public final class ContinuationDeltaDeduplicator implements StreamDeltaConsumer 
 
   private int overlapLength(String incoming) {
     int limit = Math.min(Math.min(prefix.length(), maxOverlapChars), incoming.length());
-    for (int length = limit; length >= minOverlapChars; length--) {
+    int effectiveMin = Math.min(minOverlapChars, prefix.length());
+    for (int length = limit; length >= effectiveMin; length--) {
       if (prefix.regionMatches(prefix.length() - length, incoming, 0, length)) {
         return length;
       }

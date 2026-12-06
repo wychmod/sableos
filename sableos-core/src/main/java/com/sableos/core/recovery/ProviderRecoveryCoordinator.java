@@ -113,9 +113,6 @@ public final class ProviderRecoveryCoordinator {
       Instant deadlineAt,
       StepState state) {
     ClassifiedProviderFailure classified = resolve(failure, profile);
-    if (state.attempts > 1) {
-      abortAfterRecovery(turn, state.attempts, classified, state.action, deadlineAt);
-    }
     RecoveryPlan plan =
         planFailure(
             turn,
@@ -156,17 +153,6 @@ public final class ProviderRecoveryCoordinator {
           truncation,
           deadlineAt,
           truncation.safeMessage());
-    }
-    if (state.recoveredFrom != null) {
-      abort(
-          turn,
-          state.attempts,
-          truncation.category(),
-          RecoveryAction.ABORT,
-          RecoveryReasonCode.RECOVERY_EXHAUSTED,
-          truncation,
-          deadlineAt,
-          "恢复次数已用尽，输出仍被截断");
     }
     if (!policy.enabled() || !policy.outputTruncated().enabled()) {
       // 与 032 前行为一致：不启用恢复时不续写，原样返回已截断的纯文本响应。

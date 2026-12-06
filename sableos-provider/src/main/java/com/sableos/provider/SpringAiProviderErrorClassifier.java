@@ -201,23 +201,26 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
       String body,
       String fallbackMessage) {
     ErrorDetails error = parseError(body);
-    String code = error.code();
+    String code = error.effectiveCode();
+    String errorType = error.type();
     String message = firstNonBlank(error.message(), fallbackMessage, "HTTP " + status);
+    String normalizedCode = code == null ? "" : asciiLower(code);
+    String normalizedType = errorType == null ? "" : asciiLower(errorType);
+    if (BILLING_CODES.contains(normalizedCode) || BILLING_CODES.contains(normalizedType)) {
+      String reportedCode = BILLING_CODES.contains(normalizedCode) ? code : errorType;
+      return failure(
+          FailureCategory.UNRECOVERABLE,
+          status,
+          reportedCode,
+          RecoveryReasonCode.QUOTA_OR_BILLING_EXHAUSTED,
+          safe(status, message),
+          false);
+    }
     if (ProvidersProperties.TYPE_DASHSCOPE.equals(type)) {
       ClassifiedProviderFailure dash = fromDashScope(code, message, status, headers, body);
       if (dash != null) {
         return dash;
       }
-    }
-    String normalizedCode = code == null ? "" : asciiLower(code);
-    if (BILLING_CODES.contains(normalizedCode)) {
-      return failure(
-          FailureCategory.UNRECOVERABLE,
-          status,
-          code,
-          RecoveryReasonCode.QUOTA_OR_BILLING_EXHAUSTED,
-          safe(status, message),
-          false);
     }
     if (status == HTTP_TOO_MANY_REQUESTS) {
       ParsedWait wait = parseWait(headers);
@@ -555,10 +558,9 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
           }
         }
       }
-      String resolvedCode = code == null || code.isBlank() ? type : code;
-      return new ErrorDetails(resolvedCode, message, window);
+      return new ErrorDetails(code, type, message, window);
     } catch (IOException invalid) {
-      return new ErrorDetails(null, null, null);
+      return new ErrorDetails(null, null, null, null);
     }
   }
 
@@ -656,8 +658,13 @@ public final class SpringAiProviderErrorClassifier implements ProviderErrorClass
     return firstNonBlank(first, second, null);
   }
 
-  private record ErrorDetails(String code, String message, Integer contextWindowTokens) {
-    private static final ErrorDetails EMPTY = new ErrorDetails(null, null, null);
+  private record ErrorDetails(
+      String code, String type, String message, Integer contextWindowTokens) {
+    private static final ErrorDetails EMPTY = new ErrorDetails(null, null, null, null);
+
+    private String effectiveCode() {
+      return code == null ? type : code;
+    }
   }
 
   private record ParsedWait(Duration value, boolean present) {}

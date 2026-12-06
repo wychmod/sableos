@@ -113,6 +113,40 @@ class SpringAiProviderErrorClassifierTest {
   }
 
   @Test
+  @DisplayName("429 可重试 code 与计费 type 并存时优先归额耗尽")
+  void quotaTypeOverridesRetryableCodeOn429() {
+    ClassifiedProviderFailure failure =
+        classifier.classifyHttp(
+            "stub",
+            "openai",
+            429,
+            Map.of("Retry-After", List.of("1")),
+            "{\"error\":{\"code\":\"rate_limit_exceeded\","
+                + "\"type\":\"insufficient_quota\",\"message\":\"billing\"}}");
+
+    assertThat(failure.category()).isEqualTo(FailureCategory.UNRECOVERABLE);
+    assertThat(failure.reasonCode()).isEqualTo(RecoveryReasonCode.QUOTA_OR_BILLING_EXHAUSTED);
+    assertThat(failure.providerErrorCode()).isEqualTo("insufficient_quota");
+    assertThat(failure.retryAfterPresent()).isFalse();
+  }
+
+  @Test
+  @DisplayName("429 仅 type 为 insufficient_quota 时仍归额耗尽")
+  void quotaTypeOnlyOn429() {
+    ClassifiedProviderFailure failure =
+        classifier.classifyHttp(
+            "stub",
+            "openai",
+            429,
+            Map.of(),
+            "{\"error\":{\"type\":\"insufficient_quota\",\"message\":\"billing\"}}");
+
+    assertThat(failure.category()).isEqualTo(FailureCategory.UNRECOVERABLE);
+    assertThat(failure.reasonCode()).isEqualTo(RecoveryReasonCode.QUOTA_OR_BILLING_EXHAUSTED);
+    assertThat(failure.providerErrorCode()).isEqualTo("insufficient_quota");
+  }
+
+  @Test
   @DisplayName("401 / 403 归鉴权权限错误")
   void authErrorsAreUnrecoverable() {
     assertThat(classifier.classifyHttp("stub", "openai", 401, Map.of(), "").reasonCode())
