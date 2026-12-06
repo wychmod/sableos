@@ -89,6 +89,9 @@ public final class ToolExecutor {
   private final com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore;
   private final LifecycleHookEngine lifecycleHookEngine;
 
+  /** 030：试跑工具闸口；null 时旧构造行为完全不变。 */
+  private final com.sableos.core.preflight.PreflightToolGate preflightGate;
+
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
   }
@@ -226,6 +229,41 @@ public final class ToolExecutor {
       ToolInvocationIdLookup invocationIdLookup,
       com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
       LifecycleHookEngine lifecycleHookEngine) {
+    this(
+        toolCatalog,
+        auditor,
+        sanitizer,
+        authorizationService,
+        interactionPolicy,
+        targetVersionResolver,
+        sandboxChecker,
+        interactionStore,
+        clock,
+        invocationIdLookup,
+        taskWorkspaceStore,
+        lifecycleHookEngine,
+        null);
+  }
+
+  /**
+   * 030 生产装配：在 029 六步管道之上增加试跑闸口（位于 PRE_TOOL 之后、真实执行之前）。
+   *
+   * @param preflightGate 试跑裁决；null 时保持既有语义完全不变
+   */
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService,
+      InteractionPolicy interactionPolicy,
+      TargetVersionResolver targetVersionResolver,
+      InteractionSandboxChecker sandboxChecker,
+      InteractionStore interactionStore,
+      Clock clock,
+      ToolInvocationIdLookup invocationIdLookup,
+      com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
+      LifecycleHookEngine lifecycleHookEngine,
+      com.sableos.core.preflight.PreflightToolGate preflightGate) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
@@ -240,6 +278,7 @@ public final class ToolExecutor {
     this.invocationIdLookup = invocationIdLookup;
     this.taskWorkspaceStore = taskWorkspaceStore;
     this.lifecycleHookEngine = lifecycleHookEngine;
+    this.preflightGate = preflightGate;
   }
 
   /**
@@ -324,6 +363,20 @@ public final class ToolExecutor {
         ToolResult denied = ToolResult.failure(cancellation, false);
         return finishWithoutExecution(
             sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
+      }
+    }
+
+    // 030：试跑闸口位于 021 授权 / 022 审批 / PRE_TOOL 之后、真实执行之前。
+    // 只有 REAL 才走到 tool.execute；模拟与跳过只回填结果并按对应执行方式落审计，零真实副作用。
+    if (preflightGate != null) {
+      Optional<com.sableos.core.preflight.PreflightToolGate.Result> gated =
+          preflightGate.evaluate(sessionId, toolCallId, call.name(), call.argumentsJson(), tool);
+      if (gated.isPresent()) {
+        com.sableos.core.preflight.PreflightToolGate.Result outcome = gated.get();
+        if (!outcome.executeTool()) {
+          return finishWithoutExecution(
+              sessionId, call, toolCallId, outcome.result(), start, outcome.auditMode());
+        }
       }
     }
 

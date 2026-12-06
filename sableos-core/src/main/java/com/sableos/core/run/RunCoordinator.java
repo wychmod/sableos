@@ -31,6 +31,13 @@ import org.slf4j.LoggerFactory;
 public final class RunCoordinator implements AutoCloseable {
 
   public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(60);
+
+  /** 030：试跑入口名，服务端固定，客户端不可覆盖。 */
+  public static final String PREFLIGHT_ENTRY_POINT = "web_preflight";
+
+  /** 030：试跑最长执行预算；与现有 018 默认预算取较小值。 */
+  public static final Duration PREFLIGHT_MAX_TIMEOUT = Duration.ofSeconds(60);
+
   private static final int STRIPES = 64;
   private static final int ERROR_LIMIT = 512;
   private static final Logger LOG = LoggerFactory.getLogger(RunCoordinator.class);
@@ -105,6 +112,11 @@ public final class RunCoordinator implements AutoCloseable {
 
   public Clock clock() {
     return clock;
+  }
+
+  /** 本进程的默认运行预算；030 试跑据此取与 60 秒中的较小值。 */
+  public Duration defaultTimeout() {
+    return defaultTimeout;
   }
 
   /**

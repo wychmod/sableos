@@ -360,9 +360,13 @@ public final class AgentService {
     if (memoryExtractionListener == null) {
       return;
     }
+    RunContext context = RunContext.current();
+    RunMode mode = context == null ? RunMode.NORMAL : context.mode();
+    if (mode == RunMode.PREFLIGHT) {
+      // 030：试跑只在隔离临时会话内执行，自动记忆候选绝不进入正式长期记忆。
+      return;
+    }
     try {
-      RunContext context = RunContext.current();
-      RunMode mode = context == null ? RunMode.NORMAL : context.mode();
       memoryExtractionListener.onRunTerminated(
           new MemoryExtractor.ExtractionRequest(
               runId, mode, RunStatus.COMPLETED, session, profile));

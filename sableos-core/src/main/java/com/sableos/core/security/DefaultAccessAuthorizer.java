@@ -1,5 +1,6 @@
 package com.sableos.core.security;
 
+import com.sableos.core.run.RunMode;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.session.Session;
 
@@ -69,6 +70,11 @@ public final class DefaultAccessAuthorizer implements AccessAuthorizer {
       throw new IllegalArgumentException("run 不能为空");
     }
     Principal current = requireAuthenticated(principal);
+    if (run.mode() == RunMode.PREFLIGHT && !unauthenticatedLocal) {
+      // 030：试跑运行的订阅 / 读取 / 取消都必须同时具备该 Agent 的管理范围与运行归属，
+      // 只拿到 Agent 可见性（allowedAgents）不足以查看他人的试跑。
+      requireAgentAdmin(current, run.profileName());
+    }
     if (current.isAdmin()) {
       return;
     }
