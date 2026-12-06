@@ -11,6 +11,8 @@ import type {
   InteractionRespondView,
   MemoryView,
   ProfileView,
+  PreflightAcceptedView,
+  PreflightReportView,
   ReplyView,
   RunInteractionView,
   ScheduleExecution,
@@ -143,6 +145,23 @@ export function invokeAgent(name: string, message: string): Promise<ReplyView> {
     body: { message },
     timeoutMs: 90_000,
   })
+}
+
+/** 030：发起一次试跑，返回 202 受理结果。 */
+export function startPreflight(name: string, message: string): Promise<PreflightAcceptedView> {
+  return request<PreflightAcceptedView>(`/agents/${encodeURIComponent(name)}/preflights`, {
+    method: 'POST',
+    body: { message },
+    timeoutMs: 15_000,
+  })
+}
+
+/** 030：按 runId 轮询试跑报告（含终态）。 */
+export function getPreflightReport(name: string, runId: string): Promise<PreflightReportView> {
+  return request<PreflightReportView>(
+    `/agents/${encodeURIComponent(name)}/preflights/${encodeURIComponent(runId)}`,
+    { timeoutMs: 15_000 },
+  )
 }
 
 export function listProfiles(): Promise<ProfileView[]> {
