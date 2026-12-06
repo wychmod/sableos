@@ -149,4 +149,12 @@ public class StorageTestApplication {
       org.springframework.transaction.PlatformTransactionManager transactionManager) {
     return new com.sableos.storage.hook.JpaHookExecutionAuditor(repository, transactionManager);
   }
+
+  /** 030：试跑报告扩展行（与生产一致，由装配根显式创建而非组件扫描）。 */
+  @Bean
+  public com.sableos.storage.preflight.JpaPreflightStore preflightStoreBean(
+      com.sableos.storage.preflight.PreflightRunRepository repository,
+      org.springframework.transaction.PlatformTransactionManager transactionManager) {
+    return new com.sableos.storage.preflight.JpaPreflightStore(repository, transactionManager);
+  }
 }

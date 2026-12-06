@@ -46,6 +46,9 @@ public class JpaSessionManager
 
   private static final String STATUS_ARCHIVED = "archived";
 
+  /** 030：试跑临时会话渠道（与 {@code PreflightSessions.CHANNEL} 同值）。 */
+  private static final String PREFLIGHT_CHANNEL = "preflight";
+
   /** 主键/唯一约束冲突的文案片段（统一转小写比较）。驱动不带 SQLState 时只能靠消息分辨， 不能把 NOT NULL / CHECK 之类的失败当成「行已存在」。 */
   private static final String PRIMARY_KEY_CONFLICT = "primary key";
 
@@ -356,7 +359,10 @@ public class JpaSessionManager
     String owner = principal == null || principal.id() == null ? "" : principal.id();
     String wanted = status == null ? "" : status;
     Pageable page = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "lastActiveAt"));
-    return repository.findVisible(wanted, owner, admin, page).stream().map(this::restore).toList();
+    // 030：试跑临时会话只经试跑报告入口按归属查询，普通列表一律排除。
+    return repository.findVisible(wanted, owner, admin, PREFLIGHT_CHANNEL, page).stream()
+        .map(this::restore)
+        .toList();
   }
 
   /**
@@ -399,6 +405,7 @@ public class JpaSessionManager
             owner,
             current.isAdmin(),
             allowedAgents,
+            PREFLIGHT_CHANNEL,
             effective.profileName(),
             effective.status(),
             effective.activeAfter(),
