@@ -2,6 +2,7 @@ package com.sableos.boot.agent;
 
 import com.sableos.core.agent.AgentLifecycleService;
 import com.sableos.core.agent.AgentLoader;
+import com.sableos.core.agent.AgentService;
 import com.sableos.core.agent.AgentStore;
 import com.sableos.core.agent.WorkspaceWatcher;
 import com.sableos.core.context.ContextLoader;
@@ -11,9 +12,15 @@ import com.sableos.core.mcp.McpServerRegistry;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.provider.ModelCapabilityRegistry;
 import com.sableos.core.provider.ProviderService;
+import com.sableos.core.run.DefaultSingleRunService;
+import com.sableos.core.run.RunAuditReader;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunEventBus;
+import com.sableos.core.run.SingleRunService;
 import com.sableos.core.scheduler.AgentScheduler;
 import com.sableos.core.security.AccessAuthorizer;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.session.SessionManager;
 import com.sableos.core.tool.SableTool;
 import com.sableos.core.tool.ToolAuthorizationService;
 import com.sableos.core.tool.ToolCatalog;
@@ -60,6 +67,28 @@ public class AgentConfiguration {
   @Bean
   public ProfileRegistry profileRegistry(AgentLoader agentLoader) {
     return agentLoader.loadAll();
+  }
+
+  /** 033：非交互单次执行编排；复用既有 018 协调器、017 会话与 020/032 审计。 */
+  @Bean
+  public SingleRunService singleRunService(
+      ProfileRegistry profileRegistry,
+      SessionManager sessionManager,
+      AgentService agentService,
+      RunCoordinator runCoordinator,
+      RunEventBus runEventBus,
+      RunAuditReader runAuditReader,
+      SensitiveDataSanitizer sensitiveDataSanitizer,
+      Clock clock) {
+    return new DefaultSingleRunService(
+        profileRegistry,
+        sessionManager,
+        agentService,
+        runCoordinator,
+        runEventBus,
+        runAuditReader,
+        sensitiveDataSanitizer,
+        clock);
   }
 
   /** Agent 目录的文件读写（第 30 节）：工作区根跟随 {@code workspace.root}，与 agents / skills / SQLite 同一解析结果。 */
