@@ -7,6 +7,8 @@ import com.sableos.core.agent.AgentService;
 import com.sableos.core.filechange.FileChangeStore;
 import com.sableos.core.filechange.TaskWorkspaceStore;
 import com.sableos.core.filechange.UncoveredChangeDetector;
+import com.sableos.core.hook.HookExecutionAuditor;
+import com.sableos.core.hook.HookRuleStore;
 import com.sableos.core.mcp.McpServerConfigStore;
 import com.sableos.core.notify.NotifyChannelStore;
 import com.sableos.core.profile.ProfileRegistry;
@@ -27,6 +29,10 @@ import com.sableos.core.terminal.WorkspacePathCompleter;
 import com.sableos.core.tool.ToolAuthorizationService;
 import com.sableos.core.tool.ToolInvocationAuditor;
 import com.sableos.storage.ToolInvocationRepository;
+import com.sableos.storage.hook.HookExecutionRepository;
+import com.sableos.storage.hook.HookRuleRepository;
+import com.sableos.storage.hook.JpaHookExecutionAuditor;
+import com.sableos.storage.hook.JpaHookRuleStore;
 import com.sableos.storage.mcp.JpaMcpServerConfigStore;
 import com.sableos.storage.mcp.McpServerConfigRepository;
 import com.sableos.storage.notify.JpaNotifyChannelStore;
@@ -236,5 +242,18 @@ public class SableOsRuntime {
   @Bean
   public McpServerConfigStore mcpServerConfigStore(McpServerConfigRepository repository) {
     return new JpaMcpServerConfigStore(repository);
+  }
+
+  /** Hook 规则表（029）：契约在 core、JPA 实现在 storage，装配根显式接线。 */
+  @Bean
+  public HookRuleStore hookRuleStore(HookRuleRepository repository) {
+    return new JpaHookRuleStore(repository);
+  }
+
+  /** Hook 执行审计表（029）：两段式短事务 + UNIQUE (hook_id, event_id) 原子去重。 */
+  @Bean
+  public HookExecutionAuditor hookExecutionAuditor(
+      HookExecutionRepository repository, PlatformTransactionManager transactionManager) {
+    return new JpaHookExecutionAuditor(repository, transactionManager);
   }
 }

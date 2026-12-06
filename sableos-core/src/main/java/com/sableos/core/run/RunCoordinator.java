@@ -3,6 +3,7 @@ package com.sableos.core.run;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.hook.LifecycleHookEngine;
 import com.sableos.core.interaction.InteractionPolicy;
 import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.provider.ProviderFailureException;
@@ -41,6 +42,7 @@ public final class RunCoordinator implements AutoCloseable {
   private final Clock clock;
   private final Duration defaultTimeout;
   private final SensitiveDataSanitizer sanitizer;
+  private final LifecycleHookEngine lifecycleHookEngine;
   private final ConcurrentMap<String, ActiveRun> active = new ConcurrentHashMap<>();
   private final ReentrantLock[] stripes = new ReentrantLock[STRIPES];
   private final Thread watchdog;
@@ -54,12 +56,29 @@ public final class RunCoordinator implements AutoCloseable {
       Duration defaultTimeout,
       SensitiveDataSanitizer sanitizer,
       boolean startWatchdog) {
+    this(store, bus, clock, defaultTimeout, sanitizer, startWatchdog, null);
+  }
+
+  /**
+   * 029 装配：在 018 单终态协调器上增加 RUN_END Hook 分发。
+   *
+   * @param lifecycleHookEngine 生命周期 Hook 引擎；null 时保持 018 既有语义完全不变
+   */
+  public RunCoordinator(
+      RunStore store,
+      RunEventBus bus,
+      Clock clock,
+      Duration defaultTimeout,
+      SensitiveDataSanitizer sanitizer,
+      boolean startWatchdog,
+      LifecycleHookEngine lifecycleHookEngine) {
     this.store = Objects.requireNonNull(store, "store 不能为空");
     this.bus = Objects.requireNonNull(bus, "bus 不能为空");
     this.clock = clock == null ? Clock.systemUTC() : clock;
     this.defaultTimeout = defaultTimeout == null ? DEFAULT_TIMEOUT : defaultTimeout;
     this.sanitizer =
         sanitizer == null ? new SensitiveDataSanitizer(java.util.List.of()) : sanitizer;
+    this.lifecycleHookEngine = lifecycleHookEngine;
     for (int i = 0; i < STRIPES; i++) {
       stripes[i] = new ReentrantLock();
     }
@@ -622,23 +641,33 @@ public final class RunCoordinator implements AutoCloseable {
       return new TerminalResult(run.outcome.record(), false);
     }
     TerminalResult result;
+    RunRecord runEndRecord = null;
+    RunEvent runEndEvent = null;
     try {
       boolean won =
           store.transitionToTerminal(
               runId, status, reason, sanitize(error), partial, seq, clock.instant());
       RunRecord record = store.findById(runId).orElseThrow(() -> missing(runId));
       if (won) {
-        bus.publish(event(run, seq, RunEventType.RUN_TERMINAL, terminalPayload(record)));
+        RunEvent terminal = event(run, seq, RunEventType.RUN_TERMINAL, terminalPayload(record));
+        bus.publish(terminal);
         LOG.info(
             "运行终态：runId={} status={} reason={}", safe(runId), safe(status.name()), safe(reason));
+        // 029：仅在赢得唯一终态 CAS 并发布唯一 RUN_TERMINAL 后触发一次；Hook 失败不改变终态。
+        runEndRecord = record;
+        runEndEvent = terminal;
       }
       result = new TerminalResult(record, won);
       run.outcome = result;
-      return result;
     } finally {
       run.done.countDown();
       active.remove(runId, run);
     }
+    // RUN_END 分发放在释放终态等待者之后：后置 Hook 有自身超时窗口，绝不能让 watchdog 或并发终态竞争方被拖住。
+    if (runEndRecord != null) {
+      dispatchRunEnd(runEndRecord, runEndEvent);
+    }
+    return result;
   }
 
   private static void await(ActiveRun run) {
@@ -646,6 +675,23 @@ public final class RunCoordinator implements AutoCloseable {
       run.done.await();
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
+    }
+  }
+
+  /** 029：RUN_END Hook 只在唯一终态已发布后触发一次；任何异常只记日志，绝不改写运行终态。 */
+  private void dispatchRunEnd(RunRecord record, RunEvent terminalEvent) {
+    if (lifecycleHookEngine == null) {
+      return;
+    }
+    try {
+      lifecycleHookEngine.dispatchRunEnd(
+          new LifecycleHookEngine.RunEndHookRequest(
+              terminalEvent.eventId(), record, terminalEvent));
+    } catch (Throwable failure) {
+      LOG.warn(
+          "RUN_END Hook 分发失败（不改变终态）：runId={} error={}",
+          safe(record.runId()),
+          safe(failure.getMessage()));
     }
   }
 
