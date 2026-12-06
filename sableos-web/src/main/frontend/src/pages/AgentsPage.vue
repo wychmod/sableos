@@ -133,6 +133,7 @@ const preflightError = shallowRef<ApiError | null>(null)
 const preflightRunId = ref('')
 const preflightReport = shallowRef<PreflightReportView | null>(null)
 let preflightTimer: number | undefined
+let preflightDisposed = false
 
 const canStartPreflight = computed(
   () => !preflightStarting.value && preflightMessage.value.trim().length > 0,
@@ -167,22 +168,27 @@ function stopPreflightPolling(): void {
   }
 }
 
+function schedulePreflightPoll(delay: number): void {
+  if (preflightDisposed) return
+  preflightTimer = window.setTimeout(() => void pollPreflight(), delay)
+}
+
 async function pollPreflight(): Promise<void> {
   const agent = preflightTarget.value
   const runId = preflightRunId.value
-  if (!agent || !runId) return
+  if (preflightDisposed || !agent || !runId) return
   try {
     const report = await getPreflightReport(agent.name, runId)
-    if (runId !== preflightRunId.value) return
+    if (preflightDisposed || runId !== preflightRunId.value) return
     preflightReport.value = report
     preflightError.value = null
     if (!PREFLIGHT_TERMINAL.has(report.status)) {
-      preflightTimer = window.setTimeout(() => void pollPreflight(), PREFLIGHT_POLL_MS)
+      schedulePreflightPoll(PREFLIGHT_POLL_MS)
     }
   } catch (error) {
-    if (runId !== preflightRunId.value) return
+    if (preflightDisposed || runId !== preflightRunId.value) return
     preflightError.value = normalizeError(error)
-    preflightTimer = window.setTimeout(() => void pollPreflight(), PREFLIGHT_POLL_MS * 2)
+    schedulePreflightPoll(PREFLIGHT_POLL_MS * 2)
   }
 }
 
@@ -194,9 +200,11 @@ async function startPreflightRun(): Promise<void> {
   preflightReport.value = null
   try {
     const accepted = await startPreflight(agent.name, preflightMessage.value.trim())
+    if (preflightDisposed) return
     preflightRunId.value = accepted.runId
-    preflightTimer = window.setTimeout(() => void pollPreflight(), 300)
+    schedulePreflightPoll(300)
   } catch (error) {
+    if (preflightDisposed) return
     preflightError.value = normalizeError(error)
     reportError(preflightError.value, { toast: false })
   } finally {
@@ -254,6 +262,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  preflightDisposed = true
   stopPreflightPolling()
 })
 </script>
