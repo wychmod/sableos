@@ -15,7 +15,7 @@
 - [x] T002 [US1] core 新增试跑模型与契约：`PreflightConfig` / `PreflightConfigSnapshot` / `PreflightConfigSource` / `PreflightConfigView`、`PreflightRun`、`PreflightDetails` / `PreflightPreview` / `PreflightExecution`、`PreflightStore`、`PreflightAcceptancePort`、`PreflightService`。
   - **落点**：`sableos-core/src/main/java/com/sableos/core/preflight/`。
 - [x] T003 [US1] 实现 `DefaultPreflightPolicy`：`http_get` 按显式 URL 白名单准入，`notify` 仅在存在隔离测试映射时批准，写入/未知/对话类工具一律跳过并给出稳定原因码。
-  - **落点**：`sableos-core/src/main/java/com/sableos/core/preflight/DefaultPreflightPolicy.java`；用例 `PreflightPolicyTest`（11 项）。
+  - **落点**：`sableos-core/src/main/java/com/sableos/core/preflight/DefaultPreflightPolicy.java`；用例 `PreflightPolicyTest`（12 项）。
 - [x] T004 [US1] 实现 `PreflightServiceImpl`：认证 → Agent 管理权 → 注册配置快照（`cfg_` 版本）→ 新建受保护 `preflight:` 会话 → 018 `RunMode.PREFLIGHT` 运行 → 虚拟线程执行 `AgentService.process`；超时取协调器默认值与 60 秒的较小值。
   - **落点**：`sableos-core/src/main/java/com/sableos/core/preflight/PreflightServiceImpl.java`、`PreflightSessions.java`、`DefaultPreflightAcceptancePort.java`。
 - [x] T005 [US1] 实现 `PreflightToolGate`：逐个工具调用落策略裁决；读取真实执行；`notify` 走一次性 `claimTestDelivery` + `ControlledTestDelivery`；重复申请、目标未映射、运行取消/超时均有稳定拒绝原因。
@@ -25,11 +25,11 @@
 - [x] T007 [US1] 实现 `PreflightReportAssembler`：按 `runId` 汇合 018 运行行、V18 扩展行、工具审计与 Hook 审计；输出预览正文、配置视图、来源、计划渠道、测试投递、工具/Hook 步骤与截断标记。
   - **落点**：`sableos-core/src/main/java/com/sableos/core/preflight/PreflightReportAssembler.java`、`PreflightReport.java`、`ToolStepView.java`、`HookStepView.java`。
 - [x] T008 [US1] storage 落 V18 双轨迁移与 JPA 存储：`preflight_runs` 与 `runs` 一对一、非级联外键、状态扫描索引；一次性投递资格与在途收敛用条件更新。
-  - **落点**：`sableos-storage/src/main/java/com/sableos/storage/preflight/`、`sableos-storage/src/main/resources/db/migration/{sqlite,postgresql}/V18__preflight_runs.sql`；用例 `JpaPreflightStoreTest`（6 项）。
+  - **落点**：`sableos-storage/src/main/java/com/sableos/storage/preflight/`、`sableos-storage/src/main/resources/db/migration/{sqlite,postgresql}/V18__preflight_runs.sql`；用例 `JpaPreflightStoreTest`（7 项）。
 - [x] T009 [US1] 会话隔离：`SessionManager` 支持试跑会话创建与按 `channel=preflight` 过滤，试跑不写正式会话列表、长期记忆、调度或正式运行统计。
   - **落点**：`sableos-storage/src/main/java/com/sableos/storage/JpaSessionManager.java`、`SessionRepository.java`。
 - [x] T010 [US1] Web 入口与报告：`POST /api/v1/agents/{name}/preflights`（202 + `Location`）与 `GET .../preflights/{runId}`；请求体白名单只收 `message`，草稿/自定义接收器/会话等字段 400；五字段信封与 401/403/404 映射。
-  - **落点**：`sableos-web/src/main/java/com/sableos/web/api/PreflightApiController.java`、`dto/PreflightAcceptedView.java`、`dto/StartPreflightRequest.java`；用例 `PreflightApiControllerTest`（6 项）。
+  - **落点**：`sableos-web/src/main/java/com/sableos/web/api/PreflightApiController.java`、`dto/PreflightAcceptedView.java`（未使用的 `StartPreflightRequest` 已删除）；用例 `PreflightApiControllerTest`（6 项）。
 - [x] T011 [US1] boot 装配与配置：`PreflightBootProperties`（`sableos.preflight.*`）、`PreflightConfiguration`（服务、门禁、投递、报告组装）、`application.yaml` 默认值；不新增第二个 `TaskDecorator`。
   - **落点**：`sableos-boot/src/main/java/com/sableos/boot/preflight/`、`sableos-boot/src/main/resources/application.yaml`。
 
@@ -76,9 +76,29 @@
 - [x] T026 更新 [ROADMAP-018-034.md](../ROADMAP-018-034.md)：勾选第 14 项（030），修正头部进度漂移（实际 14 / 17）。
 - [x] T027 更新 [AGENTS.md](../../AGENTS.md) §10 B 索引：补 030 落地行，并把「030、032–034 目前只有 spec…」修正为「032–034」。
 
-## 8. 已知偏差与限制
+## 8. 独立 review 修复（2026-12-06，第二轮）
+
+- [x] T028 [P0-1] 受理原子化：`JpaPreflightAcceptancePort` 在同一 `TransactionTemplate` 中创建会话、`RunCoordinator.prepare` 接受行与 V18 扩展行；提交成功后才 `activate`；`DefaultPreflightAcceptancePort` 在 V18 写入失败时收敛运行并软归档会话；watchdog 循环与单运行巡检分别捕获异常，`finish` 行缺失返回「未迁移」。
+  - **落点**：`sableos-storage/src/main/java/com/sableos/storage/preflight/JpaPreflightAcceptancePort.java`、`DefaultPreflightAcceptancePort.java`、`RunCoordinator.java`；用例 `JpaPreflightAcceptancePortTest`（1）、`RunCoordinatorTest.missingRunRowDoesNotBreakLaterDeadlineSweeps`。
+- [x] T029 [P1-2] 报告与测试投递共用同一份脱敏且 ≤32 KiB 的正文：门禁只计算一次 `boundedPreview`，`RecordingSink` 原样落库，`notify` 投递复用同一文本。
+  - **落点**：`PreflightToolGate.java`、`PreflightServiceImpl.java`；用例 `PreflightPolicyTest.notifyDeliveryMatchesReportPreview`。
+- [x] T030 [P1-3] PREFLIGHT 运行权限收窄为全局管理员或发起人本人；scoped ADMIN / AGENT_ADMIN 非属主 403。
+  - **落点**：`DefaultAccessAuthorizer.java`；用例 `AccessAuthorizerTest.preflightRunAccessIsOwnerOrGlobalAdminOnly`（6 项）、`AgentPreflightIT` TC-030-04。
+- [x] T031 [P1-4] 试跑会话经普通 Session / Run / ToolRef / Todo 路由一律 404；`SessionNotFoundException` 统一映射「会话不存在」，报告内部仍走 `sessionManager.get`。
+  - **落点**：`DefaultAccessAuthorizer.java`、`SessionNotFoundException.java`、`GlobalExceptionHandler.java`；用例 `SessionApiControllerTest`（15 项）、`AccessAuthorizerTest.preflightSessionIsRejectedOnNormalRoutes`、`AgentPreflightIT` TC-030-04。
+- [x] T032 [P1-5] 试跑失败日志使用 `sanitizer.sanitizeForLog`，不再直接拼接异常消息。
+  - **落点**：`PreflightServiceImpl.java`。
+- [x] T033 [P2-6] `preview_truncated` 双轨列、实体与存储映射、往返测试；PostgreSQL 空库回放后实测默认 false / 更新 true。
+  - **落点**：`V18__preflight_runs.sql`（双轨）、`PreflightRunEntity.java`、`PreflightRunRepository.java`、`JpaPreflightStore.java`；用例 `JpaPreflightStoreTest.reportRoundTrip`。
+- [x] T034 [P2-7] SQLite 开启 `foreign_keys=on`，新增真实外键约束测试；全量门禁重跑。
+  - **落点**：`application.yaml`、`JpaPreflightStoreTest.foreignKeysEnforced`。
+- [x] T035 非阻塞清理：`AgentsPage.vue` 卸载后停止轮询与回写；删除未使用 `StartPreflightRequest`；`PreflightReportAssembler` 严格按 `runId` 过滤；记录报告落库时机与 `PlannedChannelView.type` 为空限制。
+
+## 9. 已知偏差与限制
 
 - **草稿试跑未启用**：plan.md 明确首版只交付已登记配置；TC-030-04 的草稿断言按「带草稿字段返回 400」验证，未构造未登记 v2 的正常试跑。
 - **前端无浏览器级自动化**：`AgentsPage.vue` 已通过 `vue-tsc --noEmit` 与 `vite build`，交互路径按现有页面模式实现；沙箱没有浏览器执行器，未做真实点击验收，建议 reviewer 在本地 `npm run dev` 复核。
-- **PostgreSQL 未跑应用级集成测试**：现有 `JpaPreflightStoreTest` 使用 SQLite 专用断言（`pragma`），没有 vendor 参数化 harness；本次 PostgreSQL 验证为迁移回放 + DDL/约束/默认值手工断言，未把完整 Spring 上下文跑在 PostgreSQL 上。
+- **PostgreSQL 未跑应用级集成测试**：现有 `JpaPreflightStoreTest` 使用 SQLite 专用断言，没有 vendor 参数化 harness；本次 PostgreSQL 验证为迁移回放 + DDL/列默认值/外键手工断言，未把完整 Spring 上下文跑在 PostgreSQL 上。
+- **报告落库时机**：预览与计划渠道在产生时立即写入扩展行，执行退出时再写完整快照；终态报告已包含预览与渠道摘要。写入失败只记安全日志，不改变运行终态。
+- **计划渠道 `type` 恒为 null**：试跑链路未解析渠道类型，UI 只展示渠道名，不影响隔离与投递判定。
 - **OWASP Dependency-Check / CI**：沙箱内默认 `owasp.skip=true`，未执行 NVD 扫描；以 PR 触发的 CI 为准。
