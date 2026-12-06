@@ -158,6 +158,76 @@ class PostAndRunEndHookIsolationTest {
     }
   }
 
+  @Test
+  @DisplayName("短超时 Hook 即便已跑完，只要晚于自身期限仍记 TIMEOUT，不被慢兄弟的等待窗口掩盖")
+  void shortTimeoutStillTimesOutWhenSlowSiblingHoldsTheWindow() {
+    HookTestFixtures.InMemoryHookRuleStore store = new HookTestFixtures.InMemoryHookRuleStore();
+    // 慢兄弟排在前：timeout 2000ms、实际跑 600ms；短超时排在后面：timeout 150ms、实际跑 300ms。
+    store.add(
+        HookTestFixtures.rule(
+            "hold-window",
+            "hold-window",
+            HookPoint.POST_TOOL,
+            10,
+            HookActionType.AUDIT_LOG,
+            Map.of(),
+            2000),
+        HookTestFixtures.rule(
+            "short-timeout",
+            "short-timeout",
+            HookPoint.POST_TOOL,
+            20,
+            HookActionType.AUDIT_LOG,
+            Map.of(),
+            150));
+    HookTestFixtures.InMemoryHookExecutionAuditor auditor =
+        new HookTestFixtures.InMemoryHookExecutionAuditor();
+    ScriptedHandler handler = new ScriptedHandler();
+    // hold-window 睡 600ms 后成功；short-timeout 睡 300ms 后成功——两者都「最终成功」，但后者已超自身期限。
+    handler.busy("hold-window", 600L);
+    handler.busy("short-timeout", 300L);
+    DefaultLifecycleHookEngine engine =
+        new DefaultLifecycleHookEngine(
+            store,
+            auditor,
+            null,
+            HookEngineProperties.defaults(),
+            HookTestFixtures.sanitizer(),
+            List.of(handler),
+            Clock.systemUTC());
+    try {
+      ToolExecutor executor =
+          new ToolExecutor(
+              new HookTestFixtures.Catalog(
+                  new HookTestFixtures.CountingTool(TOOL, ToolResult.success("ok"))),
+              new HookTestFixtures.RecordingToolInvocationAuditor(),
+              HookTestFixtures.sanitizer(),
+              null,
+              null,
+              null,
+              null,
+              null,
+              Clock.systemUTC(),
+              null,
+              null,
+              engine);
+      Profile profile = HookTestFixtures.profile("daily-report", TOOL);
+      ProfileContext.set(profile);
+      try (RunContext.Scope ignored =
+          RunContext.open(HookTestFixtures.runContext(RUN_ID, SESSION_ID, RunMode.NORMAL, null))) {
+        executor.execute(SESSION_ID, new ToolCallRequest("call-1", TOOL, "{}"));
+      } finally {
+        ProfileContext.clear();
+      }
+
+      List<HookExecutionRecord> hooks = auditor.findByRunId(RUN_ID);
+      assertThat(statusOf(hooks, "hold-window")).isEqualTo(HookExecutionStatus.SUCCEEDED);
+      assertThat(statusOf(hooks, "short-timeout")).isEqualTo(HookExecutionStatus.TIMEOUT);
+    } finally {
+      engine.close();
+    }
+  }
+
   private static HookExecutionStatus statusOf(List<HookExecutionRecord> records, String hookName) {
     return records.stream()
         .filter(record -> hookName.equals(record.hookName()))
@@ -284,6 +354,20 @@ class PostAndRunEndHookIsolationTest {
 
     private void healthy(String ruleId) {
       scripts.put(ruleId, context -> healthyOutcome("健康处理完成"));
+    }
+
+    /** 睡指定毫秒后返回成功；用于验证「最终成功但已超自身期限」仍必须记 TIMEOUT。 */
+    private void busy(String ruleId, long sleepMs) {
+      scripts.put(
+          ruleId,
+          context -> {
+            try {
+              Thread.sleep(sleepMs);
+            } catch (InterruptedException interrupted) {
+              Thread.currentThread().interrupt();
+            }
+            return healthyOutcome("慢处理最终完成");
+          });
     }
 
     @Override

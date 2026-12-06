@@ -68,6 +68,9 @@ public final class ToolExecutor {
   private static final String FIELD_ANSWER_TEXT = "answerText";
   private static final String FIELD_NOTE = "note";
 
+  /** 029：`hook_executions.event_id` 列宽上限。 */
+  private static final int MAX_HOOK_EVENT_ID_CHARS = 128;
+
   /** 线程安全只读实例，全类共用一个（research 附录 A）。 */
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -367,7 +370,7 @@ public final class ToolExecutor {
       String sessionId, ToolCallRequest call, String toolCallId, SableTool tool) {
     RunContext context = RunContext.current();
     String runId = context == null ? null : context.runId();
-    String eventId = "pre_tool:" + (runId != null ? runId : sessionId) + ":" + toolCallId;
+    String eventId = hookEventId("pre_tool", runId != null ? runId : sessionId, toolCallId);
     SideEffectClass sideEffect =
         tool == null || tool.executionAttributes() == null
             ? SideEffectClass.UNKNOWN
@@ -862,5 +865,20 @@ public final class ToolExecutor {
     String runId = RunContext.currentRunId();
     String prefix = runId == null ? "local" : runId;
     return "call-" + prefix + "-" + call.name();
+  }
+
+  /**
+   * 029：生成 Hook 事件标识，并压到 {@code hook_executions.event_id} 的 128 字符列宽内。
+   *
+   * <p>toolCallId 来自模型，长度不受控；直接拼接会撞列宽导致 PRE_TOOL 全员 fail-closed。超长时保留可读前缀 + 稳定散列后缀。
+   */
+  private static String hookEventId(String point, String scope, String toolCallId) {
+    String raw = point + ":" + (scope == null ? "unknown" : scope) + ":" + toolCallId;
+    if (raw.length() <= MAX_HOOK_EVENT_ID_CHARS) {
+      return raw;
+    }
+    String suffix = Integer.toHexString(raw.hashCode());
+    int prefixLength = MAX_HOOK_EVENT_ID_CHARS - suffix.length() - 1;
+    return raw.substring(0, prefixLength) + "#" + suffix;
   }
 }

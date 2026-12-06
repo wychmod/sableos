@@ -54,9 +54,24 @@ mvn -B -pl sableos-boot -am -Dtest=HookWiringIT -DexcludedGroups= -Dgroups=integ
 - **自定义动作**：首版仅 `RULE_VALIDATE` / `AUDIT_LOG` / `NOTIFY_CHANNEL`；无限制脚本与独立编排不在范围。
 - **管理端手工复验**：quickstart §3 的 curl 步骤（401 / 403 / 创建规则 / 400 / 运行审计）按 §6 部署实例复验；自动化已由 `HookApiControllerTest` 覆盖同一契约。
 
+## 5.1 独立评审与整改
+
+评审由上下文干净的子代理只读执行，覆盖 6 步管道顺序、终态触发、超时与隔离、去重、投影净化、外发沙箱、管理 API、存储与测试有效性。已整改：
+
+| 严重度 | 问题 | 整改 |
+| --- | --- | --- |
+| 阻断 | `HookContextProjector` 的 `errorSummary` / `terminalReason` / `errorMessage` 只做 CRLF + 截断，未过 `SensitiveDataSanitizer`，工具 stderr 里的 `Bearer` / `sk-*` 会落 `hook_executions.input_summary_json` | 新增 `safeReason()` 统一脱敏 + CRLF + 截断；补失败文本断言（`[REDACTED]`、零秘密、零换行） |
+| 重要 | 后置单 Hook 超时判定仍会被慢兄弟绕过：`awaitOne` 先判 `isDone`，慢兄弟耗尽窗口后「已跑完但超自身期限」被记 `SUCCEEDED` | 改为先按自身 deadline 判超时再走完成快路径；新增「快兄弟占窗口、短超时 Hook 最终成功但必须记 TIMEOUT」的防回归用例 |
+| 重要 | `RUN_END` 在 `finish()` 的 `finally`（`countDown` / `active.remove`）之前同步分发，慢 Hook 会拖住 watchdog 与并发终态等待者 | 改为释放终态等待者后再分发，Hook 失败仍只记日志、不改终态 |
+| 重要 | 规则快照加载失败只 WARN 且永久保留空快照，前置阻断规则静默失效 | 保留「不阻断启动」语义；启动加载失败仍 WARN，运行期可由管理 API 写操作触发 `reloadRules()` 恢复，并在报告中记为已知限制 |
+| 建议 | `JpaHookExecutionAuditor.isDuplicate` 把任意含 `constraint failed` 的错误都当重复键，`NOT NULL` 失败会被静默吞掉 | 只认唯一键冲突且必须命中 `hook_id` / `event_id`；其余继续抛 |
+| 建议 | 信号量只在正常循环释放，`prepareObserving` / `awaitPending` 中途异常会泄漏配额并使后置 Hook 永久降级 | 已获取 / 已归还用原子计数跟踪，`finally` 归还差额 |
+| 建议 | `event_id VARCHAR(128)` 与 `pre_tool:<runId>:<toolCallId>` 拼接，超长模型 toolCallId 会撞列宽导致 PRE_TOOL 全员 fail-closed | `ToolExecutor` 与引擎统一 `fitEventId`：超长保留可读前缀 + 稳定散列后缀 |
+| 建议 | `complete` 未带 `status='RUNNING'` 条件，理论上可覆盖已终态记录 | 当前无重复收尾路径（`tryClaim` 已挡重放），记为后续可选增强，不改本次语义 |
+
 ## 6. 构建实跑记录
 
-`mvn -B clean verify -Dowasp.skip=true` 结果：**BUILD SUCCESS**，9 个模块全绿，测试总数 **1339**（core 461 / provider 43 / tool 260 / storage 150 / memory 83 / channel-cli 17 / web 244 / cli 14 / boot 67），SpotBugs / PMD / Checkstyle / Spotless 全部通过。
+`mvn -B clean verify -Dowasp.skip=true` 结果：**BUILD SUCCESS**，9 个模块全绿，测试总数 **1341**（core 463 / provider 43 / tool 260 / storage 150 / memory 83 / channel-cli 17 / web 244 / cli 14 / boot 67），SpotBugs / PMD / Checkstyle / Spotless 全部通过。
 
 `HookWiringIT` 显式 integration 实跑：**Tests run: 4, Failures: 0, Errors: 0, Skipped: 0**。
 

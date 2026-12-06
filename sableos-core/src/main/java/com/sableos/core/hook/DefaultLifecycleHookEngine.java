@@ -30,6 +30,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -51,6 +52,10 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
   private static final int MAX_REASON_CHARS = 500;
   private static final int MAX_INPUT_SUMMARY_CHARS = 4096;
   private static final long POST_WAIT_GRACE_MS = 250L;
+
+  /** 与 {@code hook_executions.event_id} 列宽保持一致。 */
+  private static final int MAX_EVENT_ID_CHARS = 128;
+
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final Logger LOG = LoggerFactory.getLogger(DefaultLifecycleHookEngine.class);
 
@@ -149,11 +154,9 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
       String toolCallId = blankToNull(request.toolCallId());
       String eventId = blankToNull(request.eventId());
       if (eventId == null) {
-        eventId =
-            "post_tool:"
-                + (runId != null ? runId : sessionId)
-                + ":"
-                + (toolCallId != null ? toolCallId : "unknown");
+        eventId = hookEventId("post_tool", runId != null ? runId : sessionId, toolCallId);
+      } else {
+        eventId = fitEventId(eventId);
       }
       RunMode runMode = currentRunMode();
       Instant timestamp = clock.instant();
@@ -198,6 +201,7 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
       if (eventId == null) {
         eventId = "run_end:" + terminalRun.runId();
       }
+      eventId = fitEventId(eventId);
       String finalEventId = eventId;
       List<HookRule> matched = matching(HookPoint.RUN_END, profileName, null);
       return dispatchObserving(
@@ -223,11 +227,9 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
     String toolCallId = blankToNull(request.toolCallId());
     String eventId = blankToNull(request.eventId());
     if (eventId == null) {
-      eventId =
-          "pre_tool:"
-              + (runId != null ? runId : sessionId)
-              + ":"
-              + (toolCallId != null ? toolCallId : "unknown");
+      eventId = hookEventId("pre_tool", runId != null ? runId : sessionId, toolCallId);
+    } else {
+      eventId = fitEventId(eventId);
     }
     RunMode runMode = currentRunMode();
     Instant timestamp = clock.instant();
@@ -299,8 +301,17 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
       ordered.add(null);
     }
     List<PendingHook> pending = new ArrayList<>(matched.size());
-    prepareObserving(matched, contextFactory, ordered, pending);
-    awaitPending(pending, ordered);
+    // 已获取与已归还都以原子计数记录：中途异常时 finally 归还差额，避免信号量泄漏后后置 Hook 永久降级。
+    AtomicInteger acquired = new AtomicInteger();
+    AtomicInteger released = new AtomicInteger();
+    try {
+      prepareObserving(matched, contextFactory, ordered, pending, acquired, released);
+      awaitPending(pending, ordered, released);
+    } catch (RuntimeException failure) {
+      LOG.warn("POST_TOOL Hook 分发中途异常（不影响工具结果）：{}", safe(failure.getMessage()));
+    } finally {
+      releasePermits(acquired.get() - released.get());
+    }
     List<HookExecutionResult> results = new ArrayList<>(ordered.size());
     for (HookExecutionResult result : ordered) {
       if (result != null) {
@@ -314,7 +325,9 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
       List<HookRule> matched,
       Function<HookRule, HookContext> contextFactory,
       List<HookExecutionResult> ordered,
-      List<PendingHook> pending) {
+      List<PendingHook> pending,
+      AtomicInteger acquired,
+      AtomicInteger released) {
     int order = 0;
     for (HookRule rule : matched) {
       order++;
@@ -330,10 +343,13 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
             failBeforeRun(rule, context, claim.executionId(), order, "Hook 并发配额耗尽，跳过执行"));
         continue;
       }
+      acquired.incrementAndGet();
       int timeoutMs = properties.capPostHookTimeout(rule.timeoutMs());
       Future<HandlerOutcome> future = submit(rule, context);
       if (future == null) {
         postPermits.release();
+        released.incrementAndGet();
+        acquired.decrementAndGet();
         ordered.set(
             order - 1, failBeforeRun(rule, context, claim.executionId(), order, "Hook 执行器已关闭"));
         continue;
@@ -341,6 +357,12 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
       pending.add(
           new PendingHook(
               rule, context, claim.executionId(), order, timeoutMs, future, System.nanoTime()));
+    }
+  }
+
+  private void releasePermits(int count) {
+    for (int i = 0; i < count; i++) {
+      postPermits.release();
     }
   }
 
@@ -362,7 +384,8 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
         false);
   }
 
-  private void awaitPending(List<PendingHook> pending, List<HookExecutionResult> ordered) {
+  private void awaitPending(
+      List<PendingHook> pending, List<HookExecutionResult> ordered, AtomicInteger released) {
     long maxTimeoutMs = 0L;
     for (PendingHook hook : pending) {
       maxTimeoutMs = Math.max(maxTimeoutMs, hook.timeoutMs());
@@ -374,18 +397,27 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
       long durationMs = elapsedMillis(hook.startedNanos());
       ordered.set(hook.order() - 1, recordObserving(hook, result, durationMs));
       postPermits.release();
+      released.incrementAndGet();
     }
   }
 
   private ExecutionResult awaitOne(PendingHook hook, long deadlineNanos) {
+    // 单 Hook 硬超时必须按自己的截止时间判定：若只用整批最长期限，慢兄弟会把短超时规则拖成 SUCCEEDED。
+    // 先判截止时间再判 isDone，否则「慢兄弟已耗尽窗口、本 Hook 刚结束但已超自身期限」仍会被当成成功。
+    long hookDeadlineNanos = hook.startedNanos() + TimeUnit.MILLISECONDS.toNanos(hook.timeoutMs());
+    long nowNanos = System.nanoTime();
+    if (nowNanos >= hookDeadlineNanos) {
+      if (!hook.future().isDone()) {
+        hook.future().cancel(true);
+      }
+      return ExecutionResult.forced(HookExecutionStatus.TIMEOUT, timeoutReason(hook.timeoutMs()));
+    }
     if (hook.future().isDone()) {
       // 兄弟已收敛：直接取结果，不受前面慢 Hook 消耗的等待窗口影响。
       return awaitCompleted(hook.future());
     }
-    // 单 Hook 硬超时必须按自己的截止时间判定：若只用整批最长期限，慢兄弟会把短超时规则拖成 SUCCEEDED。
-    long hookDeadlineNanos = hook.startedNanos() + TimeUnit.MILLISECONDS.toNanos(hook.timeoutMs());
     long effectiveDeadlineNanos = Math.min(deadlineNanos, hookDeadlineNanos);
-    long remainingNanos = effectiveDeadlineNanos - System.nanoTime();
+    long remainingNanos = effectiveDeadlineNanos - nowNanos;
     if (remainingNanos <= 0L) {
       hook.future().cancel(true);
       return ExecutionResult.forced(HookExecutionStatus.TIMEOUT, timeoutReason(hook.timeoutMs()));
@@ -803,6 +835,26 @@ public final class DefaultLifecycleHookEngine implements LifecycleHookEngine, Au
 
   private static String blankToNull(String value) {
     return (value == null || value.isBlank()) ? null : value;
+  }
+
+  /** 落库事件标识必须压进 {@code hook_executions.event_id} 的 128 字符列宽；超长保留可读前缀 + 稳定散列后缀。 */
+  private static String hookEventId(String point, String scope, String toolCallId) {
+    String raw =
+        point
+            + ":"
+            + (scope == null ? "unknown" : scope)
+            + ":"
+            + (toolCallId == null ? "unknown" : toolCallId);
+    return fitEventId(raw);
+  }
+
+  private static String fitEventId(String eventId) {
+    if (eventId == null || eventId.length() <= MAX_EVENT_ID_CHARS) {
+      return eventId;
+    }
+    String suffix = Integer.toHexString(eventId.hashCode());
+    int prefixLength = MAX_EVENT_ID_CHARS - suffix.length() - 1;
+    return eventId.substring(0, prefixLength) + "#" + suffix;
   }
 
   private static String safe(String value) {

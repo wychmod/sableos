@@ -136,6 +136,29 @@ class HookSanitizationAndDedupTest {
   }
 
   @Test
+  @DisplayName("工具失败的错误文本先脱敏再落审计摘要：假凭据、换行与内部路径不外泄")
+  void failureErrorSummaryIsSanitizedBeforeAudit() {
+    RecordingDispatcher dispatcher = new RecordingDispatcher();
+    EngineFixture fixture = new EngineFixture(dispatcher, HookEngineProperties.defaults());
+    try {
+      ToolResult result =
+          ToolResult.failure(
+              "connect failed: Authorization: Bearer " + SECRET + "\r\nat /srv/secret/path", true);
+      List<HookExecutionResult> results = fixture.dispatch("evt-fail", result);
+
+      assertThat(results).hasSize(1);
+      List<HookExecutionRecord> records = fixture.auditor.findByRunId(RUN_ID);
+      assertThat(records).hasSize(1);
+      String summary = records.get(0).inputSummaryJson();
+      assertThat(summary).doesNotContain(SECRET);
+      assertThat(summary).doesNotContain("\r").doesNotContain("\n");
+      assertThat(summary).contains("[REDACTED]");
+    } finally {
+      fixture.close();
+    }
+  }
+
+  @Test
   @DisplayName("同一 eventId 串行重放只执行一次，第二次返回 deduplicated")
   void sameEventIdSerialReplayIsDeduplicated() {
     RecordingDispatcher dispatcher = new RecordingDispatcher();

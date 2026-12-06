@@ -122,7 +122,7 @@ public final class HookContextProjector {
         sanitizer.summarizeToolResult(toolName, actualResult);
     String errorSummary = null;
     if (actualResult != null && !actualResult.success()) {
-      errorSummary = reason(actualResult.errorMessage());
+      errorSummary = safeReason(actualResult.errorMessage());
     }
     return new HookContext(
         eventId,
@@ -183,10 +183,10 @@ public final class HookContextProjector {
         null,
         null,
         terminalRun.status(),
-        reason(terminalRun.terminalReason()),
+        safeReason(terminalRun.terminalReason()),
         terminalRun.partialOutputIncomplete(),
         finishedAt,
-        reason(terminalRun.errorMessage()));
+        safeReason(terminalRun.errorMessage()));
   }
 
   private Projection projectArguments(List<String> allowedFields, String rawArgumentsJson) {
@@ -275,11 +275,13 @@ public final class HookContextProjector {
     return false;
   }
 
-  private static String reason(String value) {
+  /** 失败原因 / 终态原因可能带工具 stderr、连接串或凭据，必须先脱敏再截断。 */
+  private String safeReason(String value) {
     if (value == null) {
       return null;
     }
-    return truncate(normalizeCrlf(value), MAX_REASON_CHARS);
+    String sanitized = sanitizer.sanitize(value).text();
+    return truncate(normalizeCrlf(sanitized), MAX_REASON_CHARS);
   }
 
   /** CRLF 净化（保持 replaceAll 字面形态，满足 findsecbugs 的写法要求）。 */

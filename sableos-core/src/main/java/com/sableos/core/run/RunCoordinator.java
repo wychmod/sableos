@@ -641,6 +641,8 @@ public final class RunCoordinator implements AutoCloseable {
       return new TerminalResult(run.outcome.record(), false);
     }
     TerminalResult result;
+    RunRecord runEndRecord = null;
+    RunEvent runEndEvent = null;
     try {
       boolean won =
           store.transitionToTerminal(
@@ -652,15 +654,20 @@ public final class RunCoordinator implements AutoCloseable {
         LOG.info(
             "运行终态：runId={} status={} reason={}", safe(runId), safe(status.name()), safe(reason));
         // 029：仅在赢得唯一终态 CAS 并发布唯一 RUN_TERMINAL 后触发一次；Hook 失败不改变终态。
-        dispatchRunEnd(record, terminal);
+        runEndRecord = record;
+        runEndEvent = terminal;
       }
       result = new TerminalResult(record, won);
       run.outcome = result;
-      return result;
     } finally {
       run.done.countDown();
       active.remove(runId, run);
     }
+    // RUN_END 分发放在释放终态等待者之后：后置 Hook 有自身超时窗口，绝不能让 watchdog 或并发终态竞争方被拖住。
+    if (runEndRecord != null) {
+      dispatchRunEnd(runEndRecord, runEndEvent);
+    }
+    return result;
   }
 
   private static void await(ActiveRun run) {

@@ -171,10 +171,13 @@ public class JpaHookExecutionAuditor implements HookExecutionAuditor {
       String message = cursor.getMessage();
       if (message != null) {
         String lower = message.toLowerCase(Locale.ROOT);
-        if (lower.contains("unique constraint")
-            || lower.contains("duplicate key")
-            || lower.contains("duplicate entry")
-            || lower.contains("constraint failed")) {
+        // 只认唯一键冲突：NOT NULL / CHECK 等约束失败必须继续抛，不能误当成「已处理」而静默丢弃。
+        boolean uniqueConflict =
+            lower.contains("unique constraint")
+                || lower.contains("duplicate key")
+                || lower.contains("duplicate entry");
+        boolean dedupColumns = lower.contains("hook_id") || lower.contains("event_id");
+        if (uniqueConflict && dedupColumns) {
           return true;
         }
       }
