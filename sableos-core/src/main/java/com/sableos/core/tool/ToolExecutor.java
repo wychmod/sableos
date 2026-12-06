@@ -347,7 +347,7 @@ public final class ToolExecutor {
     }
 
     if (runPreHooks && unattended(RunContext.current())) {
-      failUnattendedIfNeeded(sessionId, call);
+      failUnattendedIfNeeded(sessionId, call, toolCallId, start);
     }
 
     if (lifecycleHookEngine != null && runPreHooks) {
@@ -494,7 +494,8 @@ public final class ToolExecutor {
    *
    * <p>ask_user 与命中审批策略的工具调用都先按失败/拒绝落审计，再抛出终态信号，让 ReAct 循环立即终止。
    */
-  private void failUnattendedIfNeeded(String sessionId, ToolCallRequest call) {
+  private void failUnattendedIfNeeded(
+      String sessionId, ToolCallRequest call, String toolCallId, long start) {
     boolean askUser = ASK_USER_TOOL.equals(call.name());
     InteractionPolicy effective = policy(RunContext.current());
     boolean approval = effective != null && effective.requiresApproval(call.name());
@@ -502,7 +503,9 @@ public final class ToolExecutor {
       return;
     }
     String message = "当前渠道不支持向用户提问或人工审批（无人值守模式）";
-    auditedFailure(sessionId, call, message, false);
+    ToolResult result = ToolResult.failure(message, false);
+    // TOOL_STARTED 已由 executePipeline 发出；这里只补一条 DENIED 审计与唯一 TOOL_FINISHED。
+    finishWithoutExecution(sessionId, call, toolCallId, result, start, ToolExecutionMode.DENIED);
     throw new UnattendedInteractionException(
         askUser ? "QUESTION" : "APPROVAL", call.name(), message);
   }

@@ -48,4 +48,34 @@ public record SingleRunOutput(
         false,
         finishedAt);
   }
+
+  /**
+   * 受理后执行失败视图：与 {@link SingleRunExitCode#FAILED} 对齐，尽量保留已获知的运行标识。
+   *
+   * <p>与 {@link #rejected} 的区别是退出码恒为 {@code 1} 且允许非空 {@code runId} / {@code sessionId} / {@code
+   * traceId}；仅用于已越过前置校验的运行期失败。
+   */
+  public static SingleRunOutput failed(
+      String agent,
+      String runId,
+      String sessionId,
+      String traceId,
+      SingleRunError error,
+      long durationMs,
+      boolean partialOutputIncomplete,
+      Instant finishedAt) {
+    return new SingleRunOutput(
+        "FAILED",
+        SingleRunExitCode.FAILED.code(),
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        null,
+        error,
+        null,
+        Math.max(0L, durationMs),
+        partialOutputIncomplete,
+        finishedAt);
+  }
 }

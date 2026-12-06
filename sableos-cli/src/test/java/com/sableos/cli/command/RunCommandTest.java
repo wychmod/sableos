@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sableos.core.interaction.SessionBusyException;
 import com.sableos.core.run.SingleRunError;
 import com.sableos.core.run.SingleRunOutput;
 import com.sableos.core.run.SingleRunOutputFormat;
@@ -206,6 +207,62 @@ class RunCommandTest {
     assertExit(2, 2);
     assertExit(124, 124);
     assertExit(130, 130);
+  }
+
+  @Test
+  void runtimeFailureWritesFailedJsonAndReturnsExitOne() throws Exception {
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(stdout, true, StandardCharsets.UTF_8));
+    System.setErr(new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+    RunCommand command =
+        new RunCommand(
+            DEFAULT,
+            MAX,
+            Duration.ofSeconds(1),
+            (request, token, events) -> {
+              throw new IllegalStateException("boom");
+            },
+            code -> {});
+    command.agent = "agent";
+    command.message = "hello";
+    command.output = "json";
+
+    int code = command.call();
+
+    assertThat(code).isEqualTo(1);
+    JsonNode json = MAPPER.readTree(stdout.toString(StandardCharsets.UTF_8));
+    assertThat(json.get("status").asText()).isEqualTo("FAILED");
+    assertThat(json.get("exitCode").asInt()).isEqualTo(1);
+    assertThat(json.get("error").get("code").asText()).isEqualTo(SingleRunError.EXECUTION_FAILED);
+  }
+
+  @Test
+  void sessionBusyIsRejectedWithExitTwo() throws Exception {
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(stdout, true, StandardCharsets.UTF_8));
+    System.setErr(new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+    RunCommand command =
+        new RunCommand(
+            DEFAULT,
+            MAX,
+            Duration.ofSeconds(1),
+            (request, token, events) -> {
+              throw new SessionBusyException("session", "run", "request");
+            },
+            code -> {});
+    command.agent = "agent";
+    command.message = "hello";
+    command.output = "json";
+    command.sessionId = "session";
+
+    int code = command.call();
+
+    assertThat(code).isEqualTo(2);
+    JsonNode json = MAPPER.readTree(stdout.toString(StandardCharsets.UTF_8));
+    assertThat(json.get("status").asText()).isEqualTo("REJECTED");
+    assertThat(json.get("exitCode").asInt()).isEqualTo(2);
+    assertThat(json.get("runId").isNull()).isTrue();
+    assertThat(json.get("error").get("code").asText()).isEqualTo(SingleRunError.SESSION_BUSY);
   }
 
   private void assertExit(int statusCode, int expected) {

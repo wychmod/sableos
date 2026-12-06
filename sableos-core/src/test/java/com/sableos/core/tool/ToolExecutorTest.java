@@ -1,13 +1,27 @@
 package com.sableos.core.tool;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.sableos.core.interaction.InteractionPolicy;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.provider.ToolCallRequest;
+import com.sableos.core.run.CancellationToken;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunEventSink;
+import com.sableos.core.run.RunEventType;
+import com.sableos.core.run.RunMode;
+import com.sableos.core.run.SingleRunService;
+import com.sableos.core.run.UnattendedInteractionException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -188,6 +202,78 @@ class ToolExecutorTest {
 
     assertThat(result.success()).isTrue();
     assertThat(tool.lastInput().get("city").asText()).isEqualTo("bj");
+  }
+
+  @Test
+  @DisplayName("无人值守 ask_user 只发一对 TOOL_STARTED/TOOL_FINISHED 并保留 DENIED 审计")
+  void unattendedAskUserEmitsSingleStartFinishPair() {
+    StubTool tool = new StubTool("ask_user", ToolResult.success("unused"), null);
+    when(toolCatalog.find("ask_user")).thenReturn(tool);
+    List<RunEventType> emitted = new ArrayList<>();
+
+    try (RunContext.Scope ignored = RunContext.open(unattendedContext(emitted))) {
+      assertThatThrownBy(
+              () ->
+                  executor()
+                      .execute(
+                          SESSION_ID,
+                          new ToolCallRequest("c-1", "ask_user", "{\"prompt\":\"continue?\"}")))
+          .isInstanceOf(UnattendedInteractionException.class);
+    }
+
+    assertThat(emitted).containsExactly(RunEventType.TOOL_STARTED, RunEventType.TOOL_FINISHED);
+    ToolInvocationAuditEntry entry = captureEntry();
+    assertThat(entry.toolCallId()).isEqualTo("c-1");
+    assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.DENIED);
+  }
+
+  @Test
+  @DisplayName("无人值守审批工具只发一对 TOOL_STARTED/TOOL_FINISHED 并保留 DENIED 审计")
+  void unattendedApprovalToolEmitsSingleStartFinishPair() {
+    StubTool tool = new StubTool("http_post", ToolResult.success("unused"), null);
+    when(toolCatalog.find("http_post")).thenReturn(tool);
+    ToolExecutor executor =
+        new ToolExecutor(
+            toolCatalog,
+            auditor,
+            null,
+            null,
+            new InteractionPolicy(Set.of("http_post"), Set.of("ADMIN"), true),
+            null,
+            null,
+            null,
+            Clock.systemUTC());
+    List<RunEventType> emitted = new ArrayList<>();
+
+    try (RunContext.Scope ignored = RunContext.open(unattendedContext(emitted))) {
+      assertThatThrownBy(
+              () ->
+                  executor.execute(
+                      SESSION_ID, new ToolCallRequest("c-2", "http_post", "{\"url\":\"x\"}")))
+          .isInstanceOf(UnattendedInteractionException.class);
+    }
+
+    assertThat(emitted).containsExactly(RunEventType.TOOL_STARTED, RunEventType.TOOL_FINISHED);
+    ToolInvocationAuditEntry entry = captureEntry();
+    assertThat(entry.toolCallId()).isEqualTo("c-2");
+    assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.DENIED);
+  }
+
+  private static RunContext unattendedContext(List<RunEventType> emitted) {
+    RunEventSink sink =
+        (type, payload) -> {
+          emitted.add(type);
+          return null;
+        };
+    return new RunContext(
+        "run-1",
+        null,
+        SESSION_ID,
+        SingleRunService.ENTRY_POINT,
+        RunMode.NORMAL,
+        Instant.now().plusSeconds(60),
+        new CancellationToken(),
+        sink);
   }
 
   /** 捕获本用例写入的审计条目（021 起执行器统一走十参 record）。 */

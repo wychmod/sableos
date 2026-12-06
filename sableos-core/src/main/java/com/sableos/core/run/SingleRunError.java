@@ -14,6 +14,7 @@ public record SingleRunError(String code, String message) {
   public static final String AGENT_NOT_FOUND = "AGENT_NOT_FOUND";
   public static final String SESSION_NOT_FOUND = "SESSION_NOT_FOUND";
   public static final String SESSION_AGENT_MISMATCH = "SESSION_AGENT_MISMATCH";
+  public static final String SESSION_BUSY = "SESSION_BUSY";
   public static final String UNATTENDED_INTERACTION_UNSUPPORTED =
       "UNATTENDED_INTERACTION_UNSUPPORTED";
   public static final String PROVIDER_FAILURE = "PROVIDER_FAILURE";

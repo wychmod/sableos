@@ -3,6 +3,7 @@ package com.sableos.cli.command;
 import com.sableos.cli.SableOsRuntime;
 import com.sableos.cli.run.SingleRunOutputWriter;
 import com.sableos.cli.run.SingleRunShutdownHook;
+import com.sableos.core.interaction.SessionBusyException;
 import com.sableos.core.run.CancellationToken;
 import com.sableos.core.run.RunEvent;
 import com.sableos.core.run.SingleRunError;
@@ -133,16 +134,20 @@ public class RunCommand implements Callable<Integer> {
       SingleRunOutput result = runtime.execute(request, cancellationToken, events);
       writer.writeFinal(stage.format(), result);
       exitCode = result.exitCode();
+    } catch (SessionBusyException busy) {
+      SingleRunError error =
+          new SingleRunError(
+              SingleRunError.SESSION_BUSY,
+              safe(busy.getMessage() == null ? "会话正在等待交互响应，暂不可发送新消息" : busy.getMessage()));
+      writer.writeFinal(
+          stage.format(), SingleRunOutput.rejected(stage.agent(), error, Instant.now()));
+      System.err.println(
+          "sableos run: " + SingleRunError.SESSION_BUSY + " - " + safe(error.message()));
+      exitCode = SingleRunExitCode.INPUT_ERROR.code();
     } catch (RuntimeException failure) {
-      if (stage.format() == SingleRunOutputFormat.JSON) {
-        writer.writeFinal(
-            stage.format(),
-            SingleRunOutput.rejected(
-                stage.agent(),
-                new SingleRunError(SingleRunError.EXECUTION_FAILED, safe("执行失败")),
-                Instant.now()));
-      }
-      System.err.println("sableos run: " + SingleRunError.EXECUTION_FAILED);
+      String detail = safe(failure.getMessage() == null ? "执行失败" : failure.getMessage());
+      writer.writeFinal(stage.format(), executionFailure(stage, request));
+      System.err.println("sableos run: " + SingleRunError.EXECUTION_FAILED + " - " + detail);
       exitCode = SingleRunExitCode.FAILED.code();
     } finally {
       System.setOut(previousOut);
@@ -183,6 +188,20 @@ public class RunCommand implements Callable<Integer> {
     System.err.println("sableos run: " + safe(error.code()) + " - " + safe(error.message()));
     machineOut.flush();
     return SingleRunExitCode.INPUT_ERROR.code();
+  }
+
+  private static SingleRunOutput executionFailure(StageA stage, SingleRunRequest request) {
+    String sessionId =
+        request.sessionId() == null || request.sessionId().isBlank() ? null : request.sessionId();
+    return SingleRunOutput.failed(
+        stage.agent(),
+        null,
+        sessionId,
+        null,
+        new SingleRunError(SingleRunError.EXECUTION_FAILED, safe("执行失败")),
+        0L,
+        false,
+        Instant.now());
   }
 
   /**

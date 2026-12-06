@@ -1,6 +1,7 @@
 package com.sableos.core.run;
 
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.interaction.SessionBusyException;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.prompt.BudgetExceededException;
@@ -119,18 +120,24 @@ public final class DefaultSingleRunService implements SingleRunService {
     CancellationToken cancellation =
         externalCancellation == null ? new CancellationToken() : externalCancellation;
     try (TraceContext.Scope trace = TraceContext.openRoot(TraceContext.CHANNEL_CLI_RUN)) {
-      String runId =
-          runCoordinator.accept(
-              new RunCoordinator.Request(
-                  session.id(),
-                  request.agentName(),
-                  ENTRY_POINT,
-                  RunMode.NORMAL,
-                  OPERATOR_PREFIX + request.operatorId(),
-                  trace.traceId(),
-                  request.timeout(),
-                  null));
-      return drive(runId, session, request, cancellation, eventListener);
+      String runId;
+      try {
+        runId =
+            runCoordinator.accept(
+                new RunCoordinator.Request(
+                    session.id(),
+                    request.agentName(),
+                    ENTRY_POINT,
+                    RunMode.NORMAL,
+                    OPERATOR_PREFIX + request.operatorId(),
+                    trace.traceId(),
+                    request.timeout(),
+                    null));
+      } catch (SessionBusyException busy) {
+        // 受理前被 WAITING_INPUT 运行占用：属于阶段 B 拒绝（exit 2），不能折叠为执行失败。
+        return rejected(request.agentName(), SingleRunError.SESSION_BUSY, busy.getMessage());
+      }
+      return drive(runId, session, request, cancellation, eventListener, trace.traceId());
     }
   }
 
@@ -139,11 +146,13 @@ public final class DefaultSingleRunService implements SingleRunService {
       Session session,
       SingleRunRequest request,
       CancellationToken cancellation,
-      Consumer<RunEvent> eventListener) {
+      Consumer<RunEvent> eventListener,
+      String traceId) {
     TerminalCapture capture = new TerminalCapture(eventListener);
-    AutoCloseable subscription = runEventBus.subscribe(runId, capture);
+    AutoCloseable subscription = null;
     AtomicBoolean terminalForwarded = new AtomicBoolean();
     try {
+      subscription = runEventBus.subscribe(runId, capture);
       AutoCloseable cancelLink = cancellation.onCancel(() -> runCoordinator.cancel(runId));
       String reply = "";
       try {
@@ -165,24 +174,91 @@ public final class DefaultSingleRunService implements SingleRunService {
 
       RunRecord record = settleTerminal(runId);
       if (record == null) {
-        return SingleRunOutput.rejected(
-            request.agentName(),
-            formatted(SingleRunError.EXECUTION_FAILED, "运行记录不可见"),
-            clock.instant());
+        // 受理已发生但终态记录不可见：保留已知标识的 FAILED(1)，并补发唯一 RUN_TERMINAL。
+        SingleRunOutput output =
+            failed(
+                request.agentName(),
+                runId,
+                session.id(),
+                traceId,
+                formatted(SingleRunError.EXECUTION_FAILED, "运行记录不可见"));
+        forwardTerminal(
+            capture, output, eventListener, terminalForwarded, runId, session.id(), traceId);
+        return output;
       }
       SingleRunOutput output = outputOf(record, reply);
       forwardTerminal(capture, record, output, eventListener, terminalForwarded);
       return output;
     } catch (RuntimeException failure) {
-      RunRecord record = runCoordinator.find(runId).orElse(null);
+      RunRecord record = findQuietly(runId);
       if (record != null && record.status().isTerminal()) {
         SingleRunOutput output = outputOf(record, "");
         forwardTerminal(capture, record, output, eventListener, terminalForwarded);
         return output;
       }
-      throw failure;
+      return failAfterAccept(
+          runId, session, request, failure, capture, eventListener, terminalForwarded, traceId);
     } finally {
       closeQuietly(subscription);
+    }
+  }
+
+  /** 受理后的未恢复异常：尽量先收敛运行终态，再返回 FAILED(1)；绝不向上抛给 CLI 兜底。 */
+  private SingleRunOutput failAfterAccept(
+      String runId,
+      Session session,
+      SingleRunRequest request,
+      RuntimeException failure,
+      TerminalCapture capture,
+      Consumer<RunEvent> eventListener,
+      AtomicBoolean terminalForwarded,
+      String traceId) {
+    RunRecord record = findQuietly(runId);
+    if (record == null || !record.status().isTerminal()) {
+      try {
+        runCoordinator.fail(runId, failure);
+      } catch (RuntimeException ignored) {
+        // 行缺失等收敛失败不能覆盖已确定的 FAILED/1 退出语义。
+      }
+    }
+    RunRecord settled = null;
+    try {
+      settled = settleTerminal(runId);
+    } catch (RuntimeException ignored) {
+      // 终态不可见时退回 FAILED 视图并保留已知标识。
+    }
+    if (settled != null && settled.status().isTerminal()) {
+      SingleRunOutput output = outputOf(settled, "");
+      forwardTerminal(capture, settled, output, eventListener, terminalForwarded);
+      return output;
+    }
+    SingleRunOutput output =
+        failed(
+            request.agentName(),
+            runId,
+            session.id(),
+            traceId,
+            formatted(SingleRunError.EXECUTION_FAILED, failureMessage(failure)));
+    forwardTerminal(
+        capture, output, eventListener, terminalForwarded, runId, session.id(), traceId);
+    return output;
+  }
+
+  private SingleRunOutput failed(
+      String agent, String runId, String sessionId, String traceId, SingleRunError error) {
+    return SingleRunOutput.failed(
+        agent, runId, sessionId, traceId, error, 0L, false, clock.instant());
+  }
+
+  private static String failureMessage(RuntimeException failure) {
+    return failure == null || failure.getMessage() == null ? "执行失败" : failure.getMessage();
+  }
+
+  private RunRecord findQuietly(String runId) {
+    try {
+      return runCoordinator.find(runId).orElse(null);
+    } catch (RuntimeException ignored) {
+      return null;
     }
   }
 
@@ -238,6 +314,45 @@ public final class DefaultSingleRunService implements SingleRunService {
       terminal = runCoordinator.terminalSnapshot(record);
     }
     eventListener.accept(enrich(terminal, output));
+  }
+
+  /** 运行记录不可见时的 JSONL 终态出口：有捕获的终态则复用，否则按已知标识合成唯一 RUN_TERMINAL。 */
+  private void forwardTerminal(
+      TerminalCapture capture,
+      SingleRunOutput output,
+      Consumer<RunEvent> eventListener,
+      AtomicBoolean forwarded,
+      String runId,
+      String sessionId,
+      String traceId) {
+    if (eventListener == null || !forwarded.compareAndSet(false, true)) {
+      return;
+    }
+    RunEvent terminal = capture.terminal();
+    if (terminal == null) {
+      terminal = syntheticTerminal(runId, sessionId, traceId, output);
+    }
+    eventListener.accept(enrich(terminal, output));
+  }
+
+  private RunEvent syntheticTerminal(
+      String runId, String sessionId, String traceId, SingleRunOutput output) {
+    Instant finished = output.finishedAt() == null ? clock.instant() : output.finishedAt();
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("status", output.status());
+    payload.put("terminalReason", output.error() == null ? null : output.error().code());
+    payload.put("errorMessage", output.error() == null ? null : output.error().message());
+    payload.put("partialOutputIncomplete", output.partialOutputIncomplete());
+    payload.put("finishedAt", finished.toString());
+    return new RunEvent(
+        RunIds.newEventId(),
+        runId,
+        sessionId,
+        traceId,
+        1L,
+        RunEventType.RUN_TERMINAL,
+        finished,
+        payload);
   }
 
   private SingleRunOutput toOutput(RunRecord record, String reply, SingleRunUsage usage) {

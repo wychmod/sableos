@@ -147,6 +147,7 @@ stateDiagram-v2
 | `AGENT_NOT_FOUND` | `2` | `--agent` 未在 `ProfileRegistry` 注册 |
 | `SESSION_NOT_FOUND` | `2` | `--session` 指定的会话不存在 |
 | `SESSION_AGENT_MISMATCH` | `2` | `--session` 所属 Agent 与 `--agent` 不一致 |
+| `SESSION_BUSY` | `2` | `--session` 当前被 `WAITING_INPUT` 运行占用，暂不可受理新运行 |
 | `UNATTENDED_INTERACTION_UNSUPPORTED` | `1` | Agent 调用 `ask_user` 或命中需要人工审批的工具动作 |
 | `PROVIDER_FAILURE` | `1` | Provider 调用失败（032 恢复耗尽或不可恢复故障，如鉴权失败/配置错误） |
 | `MODEL_CAPABILITY_VIOLATION` | `1` | 模型不支持必需能力（如原生工具调用，来自 020） |

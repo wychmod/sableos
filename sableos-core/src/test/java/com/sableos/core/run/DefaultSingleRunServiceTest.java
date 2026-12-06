@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.interaction.SessionBusyException;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.provider.Usage;
@@ -212,6 +213,41 @@ class DefaultSingleRunServiceTest {
     assertThat(output.status()).isEqualTo("REJECTED");
     assertThat(output.error().code()).isEqualTo(SingleRunError.SESSION_AGENT_MISMATCH);
     verify(coordinator, never()).accept(any());
+  }
+
+  @Test
+  void busySessionIsRejectedBeforeAnyRunStarts() {
+    when(coordinator.accept(any()))
+        .thenThrow(new SessionBusyException(SESSION_ID, "run_waiting", "req_waiting"));
+
+    SingleRunOutput output = service.execute(request("hello", null), new CancellationToken(), null);
+
+    assertThat(output.status()).isEqualTo("REJECTED");
+    assertThat(output.exitCode()).isEqualTo(2);
+    assertThat(output.runId()).isNull();
+    assertThat(output.error().code()).isEqualTo(SingleRunError.SESSION_BUSY);
+    verify(agentService, never()).process(any(), any());
+  }
+
+  @Test
+  void invisibleRunRecordAfterAcceptFailsWithRetainedIdsAndTerminal() {
+    when(agentService.process(session, "hello")).thenReturn("");
+    when(coordinator.find(RUN_ID)).thenReturn(java.util.Optional.empty());
+    List<RunEvent> events = new ArrayList<>();
+
+    SingleRunOutput output =
+        service.execute(request("hello", null), new CancellationToken(), events::add);
+
+    assertThat(output.status()).isEqualTo("FAILED");
+    assertThat(output.exitCode()).isEqualTo(1);
+    assertThat(output.error().code()).isEqualTo(SingleRunError.EXECUTION_FAILED);
+    assertThat(output.runId()).isEqualTo(RUN_ID);
+    assertThat(output.sessionId()).isEqualTo(SESSION_ID);
+    assertThat(output.traceId()).isNotBlank();
+    assertThat(events).hasSize(1);
+    assertThat(events.get(0).type()).isEqualTo(RunEventType.RUN_TERMINAL);
+    assertThat(events.get(0).payload()).containsEntry("status", "FAILED");
+    assertThat(events.get(0).payload()).containsEntry("exitCode", 1);
   }
 
   @Test
