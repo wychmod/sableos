@@ -137,6 +137,29 @@ sableos:
       - APPROVER
       - ADMIN
 
+  # --- 生命周期 Hook（029）---
+  # 三个节点（PRE_TOOL / POST_TOOL / RUN_END）的超时、并发与试跑外发策略。
+  # 规则本身由 /api/v1/hooks 管理并持久化在 hook_rules，此处只提供引擎级默认上限。
+  hooks:
+    enabled: true
+    # PRE_TOOL 规则缺省超时与单条硬上限（毫秒）
+    default-pre-tool-timeout-ms: 2000
+    max-pre-tool-timeout-ms: 10000
+    # POST_TOOL / RUN_END 规则缺省超时与单条硬上限（毫秒）
+    default-post-hook-timeout-ms: 3000
+    max-post-hook-timeout-ms: 15000
+    # 后置 Hook 虚拟线程执行器的有界并发配额
+    max-concurrent-post-hooks: 8
+    # 后置 Hook 获取并发配额的最长等待（超时记 FAILED，不阻塞业务）
+    dispatch-acquire-timeout-ms: 500
+    # 每个 HookPoint 允许同时启用的规则数量上限
+    max-rules-per-point: 32
+    # HookContext 摘要预览与 RULE_VALIDATE 正则输入上限（防 ReDoS）
+    max-input-preview-chars: 240
+    max-regex-input-chars: 2048
+    # PREFLIGHT 试跑模式下外发型 NOTIFY_CHANNEL 的行为：SIMULATE | SKIP（绝不真实外发）
+    preflight-outbound-mode: SIMULATE
+
   observability:
     trace:
       # 是否回写链路响应头（MDC 与信封 traceId 字段不受此开关影响）

@@ -134,4 +134,19 @@ public class StorageTestApplication {
       com.sableos.storage.mcp.McpServerConfigRepository repository) {
     return new com.sableos.storage.mcp.JpaMcpServerConfigStore(repository);
   }
+
+  /** 029：Hook 规则持久化（与生产一致，由配置类显式装配而非组件扫描）。 */
+  @Bean
+  public com.sableos.storage.hook.JpaHookRuleStore hookRuleStoreBean(
+      com.sableos.storage.hook.HookRuleRepository repository) {
+    return new com.sableos.storage.hook.JpaHookRuleStore(repository);
+  }
+
+  /** 029：Hook 执行审计与原子去重（短事务 + 库级唯一约束）。 */
+  @Bean
+  public com.sableos.storage.hook.JpaHookExecutionAuditor hookExecutionAuditorBean(
+      com.sableos.storage.hook.HookExecutionRepository repository,
+      org.springframework.transaction.PlatformTransactionManager transactionManager) {
+    return new com.sableos.storage.hook.JpaHookExecutionAuditor(repository, transactionManager);
+  }
 }

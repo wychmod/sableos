@@ -1,5 +1,6 @@
 package com.sableos.boot.run;
 
+import com.sableos.core.hook.LifecycleHookEngine;
 import com.sableos.core.run.RunAuditReader;
 import com.sableos.core.run.RunCoordinator;
 import com.sableos.core.run.RunEventBus;
@@ -86,9 +87,16 @@ public class RunConfiguration {
       RunEventBus runEventBus,
       Clock runClock,
       RunProperties properties,
-      SensitiveDataSanitizer sanitizer) {
+      SensitiveDataSanitizer sanitizer,
+      LifecycleHookEngine lifecycleHookEngine) {
     return new RunCoordinator(
-        runStore, runEventBus, runClock, properties.defaultTimeout(), sanitizer, true);
+        runStore,
+        runEventBus,
+        runClock,
+        properties.defaultTimeout(),
+        sanitizer,
+        true,
+        lifecycleHookEngine);
   }
 
   @Bean

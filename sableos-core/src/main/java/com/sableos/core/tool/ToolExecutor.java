@@ -6,6 +6,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.agent.ToolExecutionContext;
 import com.sableos.core.filechange.ApprovalBinding;
 import com.sableos.core.filechange.ApprovalBindingContext;
+import com.sableos.core.hook.HookExecutionStatus;
+import com.sableos.core.hook.LifecycleHookEngine;
+import com.sableos.core.hook.PreToolHookOutcome;
 import com.sableos.core.interaction.ExecutionOutcome;
 import com.sableos.core.interaction.ExecutionPhase;
 import com.sableos.core.interaction.InteractionPolicy;
@@ -21,9 +24,12 @@ import com.sableos.core.interaction.TargetVersionResolver;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.provider.ToolCallRequest;
+import com.sableos.core.run.CancellationToken;
 import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunEvent;
 import com.sableos.core.run.RunEventType;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.trace.TraceContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -78,6 +84,7 @@ public final class ToolExecutor {
   private final Clock clock;
   private final ToolInvocationIdLookup invocationIdLookup;
   private final com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore;
+  private final LifecycleHookEngine lifecycleHookEngine;
 
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
@@ -183,6 +190,39 @@ public final class ToolExecutor {
       Clock clock,
       ToolInvocationIdLookup invocationIdLookup,
       com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore) {
+    this(
+        toolCatalog,
+        auditor,
+        sanitizer,
+        authorizationService,
+        interactionPolicy,
+        targetVersionResolver,
+        sandboxChecker,
+        interactionStore,
+        clock,
+        invocationIdLookup,
+        taskWorkspaceStore,
+        null);
+  }
+
+  /**
+   * 029 生产装配：在 025 之上串联 6 步钩子管道（021 授权 → 022 审批 → PRE_TOOL → 执行前复检 → 执行 → POST_TOOL）。
+   *
+   * @param lifecycleHookEngine 生命周期 Hook 引擎；null 时保持 028 及以前的执行语义完全不变
+   */
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService,
+      InteractionPolicy interactionPolicy,
+      TargetVersionResolver targetVersionResolver,
+      InteractionSandboxChecker sandboxChecker,
+      InteractionStore interactionStore,
+      Clock clock,
+      ToolInvocationIdLookup invocationIdLookup,
+      com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
+      LifecycleHookEngine lifecycleHookEngine) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
@@ -196,6 +236,7 @@ public final class ToolExecutor {
     this.clock = clock == null ? Clock.systemUTC() : clock;
     this.invocationIdLookup = invocationIdLookup;
     this.taskWorkspaceStore = taskWorkspaceStore;
+    this.lifecycleHookEngine = lifecycleHookEngine;
   }
 
   /**
@@ -218,6 +259,17 @@ public final class ToolExecutor {
    * @return 成功/失败两态结果（失败带原因）；任何路径都不抛异常
    */
   public ToolResult execute(String sessionId, ToolCallRequest call, ToolGrant grantOverride) {
+    return executePipeline(sessionId, call, grantOverride, true);
+  }
+
+  /**
+   * 6 步管道的唯一实现。
+   *
+   * <p>{@code runPreHooks=false} 仅用于 022 已批准路径：PRE_TOOL 与执行前复检已由 {@code executeApproved}
+   * 提前完成，避免重复执行。
+   */
+  private ToolResult executePipeline(
+      String sessionId, ToolCallRequest call, ToolGrant grantOverride, boolean runPreHooks) {
     long start = System.currentTimeMillis();
     String toolCallId = call.id() == null || call.id().isBlank() ? fallbackId(call) : call.id();
     SensitiveDataSanitizer.ToolArgumentSummary arguments =
@@ -229,24 +281,13 @@ public final class ToolExecutor {
     if (!decision.allowed()) {
       // 授权拒绝：工具 execute() 零调用，审计 execution_mode=DENIED（FR-001 / FR-002）。
       ToolResult result = ToolResult.failure(decision.message(), false);
-      audit(
-          sessionId,
-          call,
-          toolCallId,
-          result,
-          call.argumentsJson(),
-          start,
-          ToolExecutionMode.DENIED);
-      emitFinished(toolCallId, call.name(), result, start);
-      logOutcome(call.name(), result, start);
-      return result;
+      return finishWithoutExecution(
+          sessionId, call, toolCallId, result, start, ToolExecutionMode.DENIED);
     }
     if (tool == null) {
       ToolResult result = ToolResult.failure(UNKNOWN_TOOL_PREFIX + call.name(), false);
-      audit(
-          sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
-      emitFinished(toolCallId, call.name(), result, start);
-      return result;
+      return finishWithoutExecution(
+          sessionId, call, toolCallId, result, start, ToolExecutionMode.REAL);
     }
 
     // 对外动作白名单校验在工具入口完成（20 节接线、24 节 WhitelistSandbox 实现）：
@@ -257,27 +298,145 @@ public final class ToolExecutor {
       input = parseArguments(call.argumentsJson());
     } catch (JsonProcessingException e) {
       ToolResult result = ToolResult.failure(PARSE_FAILURE_PREFIX + e.getOriginalMessage(), true);
-      audit(
-          sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
-      emitFinished(toolCallId, call.name(), result, start);
-      return result;
+      return finishWithoutExecution(
+          sessionId, call, toolCallId, result, start, ToolExecutionMode.REAL);
+    }
+
+    if (lifecycleHookEngine != null && runPreHooks) {
+      PreToolHookOutcome outcome = evaluatePreTool(sessionId, call, toolCallId, tool);
+      if (!outcome.allowed()) {
+        ToolResult denied =
+            ToolResult.failure("[DENIED:HOOK_PRE_TOOL] " + outcome.denialReason(), false);
+        return finishWithoutExecution(
+            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
+      }
+      ToolAuthorizationDecision recheck = authorize(call.name(), grantOverride);
+      if (!recheck.allowed()) {
+        ToolResult denied = ToolResult.failure(recheck.message(), false);
+        return finishWithoutExecution(
+            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
+      }
+      String cancellation = cancellationMessage();
+      if (cancellation != null) {
+        ToolResult denied = ToolResult.failure(cancellation, false);
+        return finishWithoutExecution(
+            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
+      }
     }
 
     try {
       ToolResult result = withAgentContext(() -> tool.execute(input));
-      audit(
-          sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
-      emitFinished(toolCallId, call.name(), result, start);
-      logOutcome(call.name(), result, start);
-      return result;
+      return finishExecuted(sessionId, call, toolCallId, tool, result, start);
     } catch (RuntimeException e) {
       ToolResult result = ToolResult.failure(EXECUTION_FAILURE_PREFIX + e.getMessage(), true);
-      audit(
-          sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
-      emitFinished(toolCallId, call.name(), result, start);
-      logOutcome(call.name(), result, start);
-      return result;
+      return finishExecuted(sessionId, call, toolCallId, tool, result, start);
     }
+  }
+
+  /** 未进入实际执行的路径：只写审计与结束事件，绝不触发 POST_TOOL。 */
+  private ToolResult finishWithoutExecution(
+      String sessionId,
+      ToolCallRequest call,
+      String toolCallId,
+      ToolResult result,
+      long start,
+      ToolExecutionMode mode) {
+    audit(sessionId, call, toolCallId, result, call.argumentsJson(), start, mode);
+    emitFinished(toolCallId, call.name(), result, start);
+    logOutcome(call.name(), result, start);
+    return result;
+  }
+
+  /** 实际执行路径：审计、发布 TOOL_FINISHED，再以同一 eventId 分发 POST_TOOL（结果恒为原值）。 */
+  private ToolResult finishExecuted(
+      String sessionId,
+      ToolCallRequest call,
+      String toolCallId,
+      SableTool tool,
+      ToolResult result,
+      long start) {
+    audit(sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
+    long durationMs = System.currentTimeMillis() - start;
+    RunEvent finished = emitFinished(toolCallId, call.name(), result, start);
+    dispatchPostTool(sessionId, call, toolCallId, tool, result, durationMs, finished);
+    logOutcome(call.name(), result, start);
+    return result;
+  }
+
+  private PreToolHookOutcome evaluatePreTool(
+      String sessionId, ToolCallRequest call, String toolCallId, SableTool tool) {
+    RunContext context = RunContext.current();
+    String runId = context == null ? null : context.runId();
+    String eventId = "pre_tool:" + (runId != null ? runId : sessionId) + ":" + toolCallId;
+    SideEffectClass sideEffect =
+        tool == null || tool.executionAttributes() == null
+            ? SideEffectClass.UNKNOWN
+            : tool.executionAttributes().sideEffectClass();
+    try {
+      return lifecycleHookEngine.evaluatePreTool(
+          new LifecycleHookEngine.PreToolHookRequest(
+              eventId,
+              runId,
+              sessionId,
+              TraceContext.traceId(),
+              ProfileContext.current(),
+              toolCallId,
+              call.name(),
+              sideEffect,
+              call.argumentsJson()));
+    } catch (RuntimeException failure) {
+      return PreToolHookOutcome.deny(
+          null, HookExecutionStatus.FAILED, "Hook 评估异常，已按 fail-closed 阻断", List.of());
+    }
+  }
+
+  private void dispatchPostTool(
+      String sessionId,
+      ToolCallRequest call,
+      String toolCallId,
+      SableTool tool,
+      ToolResult result,
+      long durationMs,
+      RunEvent finishedEvent) {
+    if (lifecycleHookEngine == null) {
+      return;
+    }
+    try {
+      RunContext context = RunContext.current();
+      String runId = context == null ? null : context.runId();
+      String eventId = finishedEvent == null ? null : finishedEvent.eventId();
+      SideEffectClass sideEffect =
+          tool == null || tool.executionAttributes() == null
+              ? SideEffectClass.UNKNOWN
+              : tool.executionAttributes().sideEffectClass();
+      lifecycleHookEngine.dispatchPostTool(
+          new LifecycleHookEngine.PostToolHookRequest(
+              eventId,
+              runId,
+              sessionId,
+              TraceContext.traceId(),
+              ProfileContext.current(),
+              toolCallId,
+              call.name(),
+              sideEffect,
+              ToolExecutionMode.REAL,
+              result,
+              durationMs));
+    } catch (Throwable failure) {
+      LOG.warn("POST_TOOL Hook 分发失败（不影响工具结果）：{}", safe(failure.getMessage()));
+    }
+  }
+
+  private static String cancellationMessage() {
+    RunContext context = RunContext.current();
+    if (context == null
+        || context.cancellationToken() == null
+        || !context.cancellationToken().isCancelled()) {
+      return null;
+    }
+    return context.cancellationToken().cause() == CancellationToken.Cause.TIMED_OUT
+        ? "[DENIED:TIMED_OUT] 运行超过受理时限"
+        : "[DENIED:CANCELLED] 运行已取消";
   }
 
   /**
@@ -350,6 +509,17 @@ public final class ToolExecutor {
   /** 022：批准后执行前复核取消、目标版本、021 授权与沙箱；通过后先落 DISPATCHING/UNKNOWN 再执行。 */
   private ToolResult executeApproved(
       String sessionId, ToolCallRequest call, RunInteraction interaction) {
+    if (lifecycleHookEngine != null) {
+      // 步骤 (3)：PRE_TOOL 必须在 021/022 执行前复检之前；放行不扩大审批范围。
+      PreToolHookOutcome outcome =
+          evaluatePreTool(sessionId, call, toolCallId(call), toolCatalog.find(call.name()));
+      if (!outcome.allowed()) {
+        closeInteraction(
+            interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "HOOK_DENIED");
+        return auditedFailure(
+            sessionId, call, "[DENIED:HOOK_PRE_TOOL] " + outcome.denialReason(), false);
+      }
+    }
     RunContext context = RunContext.current();
     if (context != null && context.cancellationToken() != null) {
       context.cancellationToken().throwIfCancelled();
@@ -393,7 +563,7 @@ public final class ToolExecutor {
             ApprovalBinding.fromTargetVersionToken(
                     interaction.requestId(), interaction.targetVersion())
                 .orElse(null))) {
-      result = execute(sessionId, call);
+      result = executePipeline(sessionId, call, null, false);
     }
     if (interactionStore != null) {
       if (result.success()) {
@@ -669,10 +839,10 @@ public final class ToolExecutor {
     context.eventSink().emit(RunEventType.TOOL_STARTED, payload);
   }
 
-  private void emitFinished(String toolCallId, String toolName, ToolResult result, long start) {
+  private RunEvent emitFinished(String toolCallId, String toolName, ToolResult result, long start) {
     RunContext context = RunContext.current();
     if (context == null || context.eventSink() == null) {
-      return;
+      return null;
     }
     SensitiveDataSanitizer.ToolResultSummary summary =
         sanitizer.summarizeToolResult(toolName, result);
@@ -685,7 +855,7 @@ public final class ToolExecutor {
     payload.put("summary", summary.summary());
     payload.put("truncated", summary.truncated());
     payload.put("redacted", summary.redacted());
-    context.eventSink().emit(RunEventType.TOOL_FINISHED, payload);
+    return context.eventSink().emit(RunEventType.TOOL_FINISHED, payload);
   }
 
   private static String fallbackId(ToolCallRequest call) {
