@@ -42,8 +42,16 @@ public class JpaRunAuditReader implements RunAuditReader {
     Usage usage = null;
     if (call.getPromptTokens() != null
         || call.getCompletionTokens() != null
-        || call.getTotalTokens() != null) {
-      usage = new Usage(call.getPromptTokens(), call.getCompletionTokens(), call.getTotalTokens());
+        || call.getTotalTokens() != null
+        || call.getCacheReadTokens() != null
+        || call.getCacheWriteTokens() != null) {
+      usage =
+          new Usage(
+              call.getPromptTokens(),
+              call.getCompletionTokens(),
+              call.getTotalTokens(),
+              call.getCacheReadTokens(),
+              call.getCacheWriteTokens());
     }
     return new LlmCallAuditRecord(
         call.getId(),

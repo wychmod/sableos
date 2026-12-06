@@ -57,7 +57,7 @@ sableos run --agent <name>
 | --- | --- | --- | --- | --- | --- |
 | `0` | `COMPLETED` | `COMPLETED` | 运行正常完成，会话与审计落库 | `text`: 最终答复正文；`json`: 单对象（`status="COMPLETED"`）；`jsonl`: 完整事件序列 + 唯一 `RUN_TERMINAL(COMPLETED)` | 仅运行期诊断日志（可忽略） |
 | `1` | `FAILED` | `FAILED` | Provider 故障（032 恢复耗尽/不可恢复）、能力违例、工具异常、无人值守 `ask_user` / 审批被拒 | `text`: 空；`json`: 单对象（`status="FAILED"`, `error!=null`）；`jsonl`: 已发事件 + 唯一 `RUN_TERMINAL(FAILED)` | 诊断日志 + 脱敏错误摘要 |
-| `2` | `INPUT_ERROR` | *(无 / `REJECTED`)* | 参数/输入/Agent/Session 前置校验失败 | `text`: 空；`json`: 单对象（`status="REJECTED"`, `runId=null`, `sessionId=null`）；`jsonl`: 空（0 行） | 清晰可读的参数/输入错误原因 |
+| `2` | `INPUT_ERROR` | *(无 / `REJECTED`)* | 参数/输入/Agent/Session 前置校验失败，或目标 `--session` 被 `WAITING_INPUT` 运行占用（`SESSION_BUSY`，未插入 `runs` 行） | `text`: 空；`json`: 单对象（`status="REJECTED"`, `runId=null`, `sessionId=null`）；`jsonl`: 空（0 行） | 清晰可读的参数/输入错误原因 |
 | `124` | `TIMED_OUT` | `TIMED_OUT` | 超过 `--timeout` 或默认总预算 | `text`: 空；`json`: 单对象（`status="TIMED_OUT"`, `error.code="RUN_TIMED_OUT"`）；`jsonl`: 已发事件 + 唯一 `RUN_TERMINAL(TIMED_OUT)` | 诊断日志 + 超时摘要（含 `runId`） |
 | `130` | `CANCELLED` | `CANCELLED` | 收到 `SIGINT` / `SIGTERM` 信号中断 | `text`: 空；`json`: 单对象（`status="CANCELLED"`, `error.code="RUN_CANCELLED"`）；`jsonl`: 已发事件 + 唯一 `RUN_TERMINAL(CANCELLED)` | 诊断日志 + 取消摘要（含 `runId`） |
 

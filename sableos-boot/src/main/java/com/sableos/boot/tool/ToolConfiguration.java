@@ -113,8 +113,9 @@ public class ToolConfiguration {
       ApplicationContext applicationContext,
       org.springframework.beans.factory.ObjectProvider<
               com.sableos.core.terminal.TerminalInputArbiter>
-          arbiterProvider) {
-    if (applicationContext instanceof WebApplicationContext) {
+          arbiterProvider,
+      @Value("${sableos.interaction.unattended:false}") boolean unattended) {
+    if (applicationContext instanceof WebApplicationContext || unattended) {
       return new UnsupportedUserInteraction();
     }
     com.sableos.core.terminal.TerminalInputArbiter shared = arbiterProvider.getIfAvailable();
@@ -123,9 +124,14 @@ public class ToolConfiguration {
         : new ConsoleUserInteraction(shared, System.out);
   }
 
-  /** 可见给单测：Servlet web → 不支持交互；否则 → 控制台。 */
+  /** 可见给单测：单参重载保持既有装配语义（unattended=false）。 */
   static UserInteraction resolveUserInteraction(boolean servletWeb) {
-    if (servletWeb) {
+    return resolveUserInteraction(servletWeb, false);
+  }
+
+  /** 可见给单测：Servlet web 或无人值守 → 不支持交互；否则 → 控制台。 */
+  static UserInteraction resolveUserInteraction(boolean servletWeb, boolean unattended) {
+    if (servletWeb || unattended) {
       return new UnsupportedUserInteraction();
     }
     return new ConsoleUserInteraction();

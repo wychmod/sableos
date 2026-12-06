@@ -843,9 +843,19 @@ public final class RunCoordinator implements AutoCloseable {
     return text;
   }
 
+  static final String REASON_INTERNAL_ERROR = "INTERNAL_ERROR";
+
   private static String reasonOf(Throwable error) {
     Throwable current = error;
     while (current != null) {
+      if (current instanceof UnattendedInteractionException) {
+        // 033：无人值守 ask_user / 审批是终态信号，绝不能被折叠成 INTERNAL_ERROR。
+        return UnattendedInteractionException.REASON_CODE;
+      }
+      if (current instanceof com.sableos.core.provider.ModelCapabilityViolationException) {
+        // 020：能力门禁拒绝是可诊断的稳定终态原因。
+        return com.sableos.core.run.SingleRunError.MODEL_CAPABILITY_VIOLATION;
+      }
       if (current instanceof com.sableos.core.prompt.BudgetExceededException) {
         // 019：必需输入超限属于可读失败，零次模型调用；终态原因固定为 CONTEXT_BUDGET_EXCEEDED。
         return com.sableos.core.prompt.BudgetExceededException.ERROR_CODE;
@@ -859,7 +869,7 @@ public final class RunCoordinator implements AutoCloseable {
       }
       current = current.getCause();
     }
-    return "INTERNAL_ERROR";
+    return REASON_INTERNAL_ERROR;
   }
 
   private static String messageOf(Throwable error) {

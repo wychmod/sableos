@@ -125,6 +125,8 @@ sableos:
     default-wait-timeout: 15m
     max-wait-timeout: 24h
     reprompt-on-target-drift: true
+    # 033：非交互单次运行强制无人值守；RunCommand 启动时显式置 true。
+    unattended: false
     approval-required-tools:
       - notify
       - shell
@@ -200,6 +202,13 @@ sableos:
   run:
     default-timeout: 60s
     subscriber-queue-capacity: 256
+
+  # --- 非交互单次执行（033）---
+  cli:
+    run:
+      default-timeout: 60s
+      max-timeout: 3600s
+      shutdown-grace: 3s
 
   # --- 文件编辑保护、预览与回退（025）---
   # 交互模式下覆写存量文件必须先 read_file；版本不符即 409 且零写入。

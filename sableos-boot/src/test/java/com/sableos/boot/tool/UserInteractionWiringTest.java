@@ -22,4 +22,11 @@ class UserInteractionWiringTest {
     assertInstanceOf(
         UnsupportedUserInteraction.class, ToolConfiguration.resolveUserInteraction(true));
   }
+
+  @Test
+  @DisplayName("无人值守属性（sableos run）→ UnsupportedUserInteraction")
+  void unattendedUsesUnsupported() {
+    assertInstanceOf(
+        UnsupportedUserInteraction.class, ToolConfiguration.resolveUserInteraction(false, true));
+  }
 }
