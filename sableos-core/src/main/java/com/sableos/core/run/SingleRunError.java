@@ -1,0 +1,24 @@
+package com.sableos.core.run;
+
+/**
+ * 脱敏后的公开错误。
+ *
+ * @param code 稳定机器错误码
+ * @param message 人类可读摘要（不含密钥、凭据或堆栈）
+ */
+public record SingleRunError(String code, String message) {
+
+  public static final String INVALID_ARGUMENT = "INVALID_ARGUMENT";
+  public static final String EMPTY_INPUT = "EMPTY_INPUT";
+  public static final String INPUT_TOO_LARGE = "INPUT_TOO_LARGE";
+  public static final String AGENT_NOT_FOUND = "AGENT_NOT_FOUND";
+  public static final String SESSION_NOT_FOUND = "SESSION_NOT_FOUND";
+  public static final String SESSION_AGENT_MISMATCH = "SESSION_AGENT_MISMATCH";
+  public static final String UNATTENDED_INTERACTION_UNSUPPORTED =
+      "UNATTENDED_INTERACTION_UNSUPPORTED";
+  public static final String PROVIDER_FAILURE = "PROVIDER_FAILURE";
+  public static final String MODEL_CAPABILITY_VIOLATION = "MODEL_CAPABILITY_VIOLATION";
+  public static final String EXECUTION_FAILED = "EXECUTION_FAILED";
+  public static final String RUN_TIMED_OUT = "RUN_TIMED_OUT";
+  public static final String RUN_CANCELLED = "RUN_CANCELLED";
+}

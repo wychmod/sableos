@@ -28,6 +28,8 @@ import com.sableos.core.run.CancellationToken;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunEvent;
 import com.sableos.core.run.RunEventType;
+import com.sableos.core.run.SingleRunService;
+import com.sableos.core.run.UnattendedInteractionException;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.trace.TraceContext;
 import java.time.Clock;
@@ -344,6 +346,10 @@ public final class ToolExecutor {
           sessionId, call, toolCallId, result, start, ToolExecutionMode.REAL);
     }
 
+    if (runPreHooks && unattended(RunContext.current())) {
+      failUnattendedIfNeeded(sessionId, call);
+    }
+
     if (lifecycleHookEngine != null && runPreHooks) {
       PreToolHookOutcome outcome = evaluatePreTool(sessionId, call, toolCallId, tool);
       if (!outcome.allowed()) {
@@ -483,6 +489,34 @@ public final class ToolExecutor {
     }
   }
 
+  /**
+   * 033：无人值守入口绝不向终端提问或进入 WAITING_INPUT。
+   *
+   * <p>ask_user 与命中审批策略的工具调用都先按失败/拒绝落审计，再抛出终态信号，让 ReAct 循环立即终止。
+   */
+  private void failUnattendedIfNeeded(String sessionId, ToolCallRequest call) {
+    boolean askUser = ASK_USER_TOOL.equals(call.name());
+    InteractionPolicy effective = policy(RunContext.current());
+    boolean approval = effective != null && effective.requiresApproval(call.name());
+    if (!askUser && !approval) {
+      return;
+    }
+    String message = "当前渠道不支持向用户提问或人工审批（无人值守模式）";
+    auditedFailure(sessionId, call, message, false);
+    throw new UnattendedInteractionException(
+        askUser ? "QUESTION" : "APPROVAL", call.name(), message);
+  }
+
+  private static boolean unattended(RunContext context) {
+    if (context == null) {
+      return false;
+    }
+    if (SingleRunService.ENTRY_POINT.equals(context.entryPoint())) {
+      return true;
+    }
+    return Boolean.parseBoolean(System.getProperty("sableos.interaction.unattended", "false"));
+  }
+
   private static String cancellationMessage() {
     RunContext context = RunContext.current();
     if (context == null
@@ -505,7 +539,7 @@ public final class ToolExecutor {
    */
   public ToolResult executeInteractive(String sessionId, ToolCallRequest call) {
     RunContext context = RunContext.current();
-    if (context == null || !context.interactiveEnabled()) {
+    if (context == null || !context.interactiveEnabled() || unattended(context)) {
       return execute(sessionId, call);
     }
     ToolAuthorizationDecision decision = authorize(call.name(), null);

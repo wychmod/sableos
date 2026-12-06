@@ -45,6 +45,9 @@ public final class TraceContext {
   /** 渠道取值：定时触发（与 data-model 中 sessions.user_id 的 {@code scheduler} 口径一致）。 */
   public static final String CHANNEL_SCHEDULER = "scheduler";
 
+  /** 渠道取值：非交互单次 CLI 执行（独立于交互式 {@link #CHANNEL_CLI} 的粘性会话）。 */
+  public static final String CHANNEL_CLI_RUN = "cli-run";
+
   private static final String[] MDC_KEYS = {
     MDC_TRACE_ID, MDC_SPAN_ID, MDC_SESSION_ID, MDC_PROFILE_NAME, MDC_CHANNEL
   };
