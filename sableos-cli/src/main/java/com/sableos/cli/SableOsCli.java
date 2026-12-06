@@ -5,6 +5,7 @@ import com.sableos.cli.command.GatewayCommand;
 import com.sableos.cli.command.InitCommand;
 import com.sableos.cli.command.ProfileCommand;
 import com.sableos.cli.command.ProviderListCommand;
+import com.sableos.cli.command.RunCommand;
 import com.sableos.cli.command.ServeCommand;
 import com.sableos.cli.command.SessionListCommand;
 import com.sableos.cli.command.StatusCommand;
@@ -39,7 +40,8 @@ import picocli.CommandLine.Spec;
       ProfileCommand.class,
       ProviderListCommand.class,
       ToolListCommand.class,
-      SessionListCommand.class
+      SessionListCommand.class,
+      RunCommand.class
     })
 public class SableOsCli implements Runnable {
 
