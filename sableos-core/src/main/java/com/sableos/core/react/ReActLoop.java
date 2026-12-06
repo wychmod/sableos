@@ -64,6 +64,7 @@ public final class ReActLoop {
   private final PromptBuilder promptBuilder;
   private final ToolExecutor toolExecutor;
   private final ParallelToolDispatcher dispatcher;
+  private final com.sableos.core.recovery.ProviderRecoveryCoordinator recoveryCoordinator;
 
   /** 021 前的装配：无并行调度器时单轮工具顺序执行（既有行为）。 */
   public ReActLoop(
@@ -84,10 +85,29 @@ public final class ReActLoop {
       PromptBuilder promptBuilder,
       ToolExecutor toolExecutor,
       ParallelToolDispatcher dispatcher) {
+    this(providerService, promptBuilder, toolExecutor, dispatcher, null);
+  }
+
+  /**
+   * 032 完整装配：模型步骤经步骤级故障恢复协调器执行；协调器为 null 时保持 032 前的单次调用行为。
+   *
+   * @param providerService 模型调用
+   * @param promptBuilder 上下文组装
+   * @param toolExecutor 工具执行唯一出口
+   * @param dispatcher 单轮工具并行调度器（可空）
+   * @param recoveryCoordinator 步骤级恢复协调器（可空）
+   */
+  public ReActLoop(
+      ProviderService providerService,
+      PromptBuilder promptBuilder,
+      ToolExecutor toolExecutor,
+      ParallelToolDispatcher dispatcher,
+      com.sableos.core.recovery.ProviderRecoveryCoordinator recoveryCoordinator) {
     this.providerService = providerService;
     this.promptBuilder = promptBuilder;
     this.toolExecutor = toolExecutor;
     this.dispatcher = dispatcher;
+    this.recoveryCoordinator = recoveryCoordinator;
   }
 
   /**
@@ -105,14 +125,9 @@ public final class ReActLoop {
     for (int i = 0; i < maxIterations; i++) {
       checkpoint();
       int turn = i + 1;
-      PromptBuildResult built = promptBuilder.buildWithBudget(session, profile);
-      ProviderResponse response =
-          providerService.chatStream(
-              session.id(),
-              profile,
-              built.request(),
-              (text, streaming) -> emitText(turn, text, streaming),
-              token());
+      ModelStep step = modelStep(turn, session, profile);
+      PromptBuildResult built = step.build();
+      ProviderResponse response = step.response();
       recordUsage(profile, built, response);
       session.appendAssistantMessage(response);
       if (response.toolCalls().isEmpty()) {
@@ -211,14 +226,9 @@ public final class ReActLoop {
       checkpoint();
       if (!pending) {
         int turn = iteration;
-        PromptBuildResult built = promptBuilder.buildWithBudget(session, profile);
-        ProviderResponse response =
-            providerService.chatStream(
-                session.id(),
-                profile,
-                built.request(),
-                (text, streaming) -> emitText(turn, text, streaming),
-                token());
+        ModelStep step = modelStep(turn, session, profile);
+        PromptBuildResult built = step.build();
+        ProviderResponse response = step.response();
         recordUsage(profile, built, response);
         session.appendAssistantMessage(response);
         if (response.toolCalls().isEmpty()) {
@@ -315,6 +325,27 @@ public final class ReActLoop {
     }
     return outcome.haltedEarly();
   }
+
+  /** 执行一次模型步骤；装配了 032 协调器时由其负责分类、恢复与逐次审计。 */
+  private ModelStep modelStep(int turn, Session session, Profile profile) {
+    if (recoveryCoordinator != null) {
+      com.sableos.core.recovery.ProviderRecoveryCoordinator.StepExecutionResult step =
+          recoveryCoordinator.executeModelStep(
+              turn, session, profile, (text, streaming) -> emitText(turn, text, streaming));
+      return new ModelStep(step.finalPromptBuild(), step.response());
+    }
+    PromptBuildResult built = promptBuilder.buildWithBudget(session, profile);
+    ProviderResponse response =
+        providerService.chatStream(
+            session.id(),
+            profile,
+            built.request(),
+            (text, streaming) -> emitText(turn, text, streaming),
+            token());
+    return new ModelStep(built, response);
+  }
+
+  private record ModelStep(PromptBuildResult build, ProviderResponse response) {}
 
   /**
    * 把上游真实 {@code promptTokens} 回传给估算器做在线校准。
