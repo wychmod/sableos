@@ -80,6 +80,32 @@
 
   <build>
     <plugins>
+      <!-- 030：boot 层端到端试跑验收。surefire 以 @Tag("integration") 排除，改由 failsafe 在 verify 阶段真实执行。 -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <configuration>
+          <includes>
+            <include>**/AgentPreflightIT.java</include>
+          </includes>
+          <!-- 父 POM 的 excludedGroups=integration 用于 surefire 默认排除；
+               failsafe 参数同名且会继承该属性，这里显式换成一个不存在的标签，
+               否则本 IT 也会被 tag 过滤掉。 -->
+          <excludedGroups>preflight_never_tag</excludedGroups>
+          <systemPropertyVariables>
+            <sableos.security.mode>unauthenticated-local</sableos.security.mode>
+          </systemPropertyVariables>
+          <argLine>-XX:+EnableDynamicAgentLoading</argLine>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>integration-test</goal>
+              <goal>verify</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
