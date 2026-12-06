@@ -8,12 +8,14 @@
 
 | 提交 | 内容 |
 | --- | --- |
-| `3a04e7b694e8beaa11a3035f26e60e14ad63fabf` | `feat(033): add core SingleRunService and channel cli-run` |
-| `575ab46ce4b638656a16c966934854a9d361c2a3` | `feat(033): add sableos run CLI with stdout isolation and shutdown hook` |
-| `0d7e19cacdfeaaa176460ebf752f4de1c57db634` | `feat(033): wire unattended interaction and boot SingleRunService` |
-| `b879f9a20e2ac800d6a632c551d79e191940c288` | `test(033): add fat-jar integration coverage for TC-033-01..03` |
+| `3709ce0` | `feat(033): add core SingleRunService and channel cli-run` |
+| `56216a8` | `feat(033): add sableos run CLI with stdout isolation and shutdown hook` |
+| `1b84866` | `feat(033): wire unattended interaction and boot SingleRunService` |
+| `0de8022` | `test(033): add fat-jar integration coverage for TC-033-01..03` |
+| `05e51d1` | `docs(033): acceptance report and mark roadmap item complete` |
+| `7ccdff7` | `fix(033): align runtime failure status/exit and unattended tool events` |
 
-文档提交（本报告、`spec.md` 状态与 ROADMAP 勾选）随本次文档提交入库，不在上述代码提交内。
+以上 SHA 为分支顶端 `7ccdff7` 时的实际历史（早前版本曾记录 rebase 前的短号，已按实际提交更正）；合并后以 `main` 上的合并提交为准。
 
 ## 1. 交付范围
 
@@ -125,6 +127,7 @@ Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAc
 | 集成测试不在默认 failsafe | `CliSingleRunIntegrationTest` 依 H5 以 `-DexcludedGroups= -Dgroups=integration` 显式运行；默认 `clean verify` 不包含这 8 项 | 已在 §3.2 记录实际命令与 8 项实跑结果；CI 可另行增加显式集成 job |
 | 超时 / 信号用例的时序性 | 用例以“第二次模型请求已开始”门闩同步夹具；不依赖固定 sleep。若本地机器极端卡顿，仍建议优先重跑该测试类确认 | 本次 8/8 稳定通过；`settleTerminal` 已消除 `RUNNING` 旧快照竞态 |
 | 既有 SQLite 并发测试偶发 | 中间一次全量运行中，既有 `JpaSessionTodoStoreTest.concurrentFirstWriteConvergesToSingleRow` 出现 `SQLITE_BUSY_SNAPSHOT`；单独重跑与最终全量门禁均 6/6 通过。该测试与 033 无代码交集 | 属既有存储层并发夹具的偶发性，不阻塞本规格；如需彻底消除应另立存储任务 |
+| 既有 030 集成用例在 macOS 本地偶发 | 本地全量门禁中 `AgentPreflightIT.rejectsUnauthenticatedAndOutOfScopeOperators`（第 482 行断言 `TEST_HITS` 为 0）偶发失败；在**同一基线提交 `fb76812`（不含 033 代码）**上复现同一行、同一耗时 0.326 s，单类重跑 4/4 通过，GitHub CI 亦通过 | 该断言与仍在执行的试跑运行存在时序竞态，非 033 引入；本规格不改该用例，建议另立任务改为先等试跑终态再断言 |
 | OWASP / CI | 本地默认 `owasp.skip=true`，未执行 NVD 全量扫描 | 以 PR 的独立 CI dependency-check job 为权威门禁 |
 | PostgreSQL | 033 零新增迁移，未单独启动 PostgreSQL 实库 | 仅复用既有 V1–V19；无新 DDL 需要回放 |
 
