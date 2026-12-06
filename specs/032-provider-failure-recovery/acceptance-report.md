@@ -37,8 +37,9 @@
 ### 3.1 专项单元测试
 
 ```bash
-mvn -B test -pl sableos-core,sableos-provider,sableos-storage \
-  -Dtest="ProviderRecoveryCoordinatorTest,InterruptibleRecoverySleeperTest,ContinuationDeltaDeduplicatorTest,SpringAiProviderErrorClassifierTest,ToolCallCompletenessValidatorTest"
+mvn -B test -am -pl sableos-core,sableos-provider,sableos-storage \
+  -Dtest="ProviderRecoveryCoordinatorTest,InterruptibleRecoverySleeperTest,ContinuationDeltaDeduplicatorTest,SpringAiProviderErrorClassifierTest,ToolCallCompletenessValidatorTest" \
+  -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
 结果：**BUILD SUCCESS**；`sableos-core` **26** 项、`sableos-provider` **24** 项，Failures / Errors / Skipped 均为 0；`sableos-storage` 无匹配测试类但构建通过。
