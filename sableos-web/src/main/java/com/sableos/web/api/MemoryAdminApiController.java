@@ -117,6 +117,33 @@ public class MemoryAdminApiController {
         MemoryCandidateView.from(confirmationService.reconcile(principal, name, candidateId)));
   }
 
+  /**
+   * 列出目标 Agent 下的结构化长期记忆条目（只读）。
+   *
+   * <p>复用的 {@link MemoryConfirmationService#listEntries} 已在服务层完成 018 认证（401）、Agent 对象级管理权（403）与
+   * Agent 隔离 （404），本端点只做参数解析与视图映射。{@code includeInvalidated=true} 时连已作废条目一并返回；已过期事实的 {@code
+   * expired} 标记由 {@link MemoryEntryView#from} 按当前时刻判定。
+   */
+  @Operation(summary = "列出长期记忆条目", description = "默认排除已作废条目；includeInvalidated=true 时一并返回")
+  @GetMapping("/{name}/memory/entries")
+  public ApiResponse<List<MemoryEntryView>> listEntries(
+      @PathVariable String name,
+      @RequestParam(name = "includeInvalidated", required = false, defaultValue = "false")
+          boolean includeInvalidated) {
+    Principal principal = PrincipalContext.current();
+    Instant now = Instant.now();
+    List<MemoryEntryView> entries =
+        confirmationService.listEntries(principal, name, includeInvalidated).stream()
+            .map(record -> MemoryEntryView.from(record, now))
+            .toList();
+    LOG.info(
+        "列出长期记忆条目：agent={} includeInvalidated={} count={}",
+        name.replaceAll("[\r\n]", "_"),
+        includeInvalidated,
+        entries.size());
+    return ApiResponse.ok(entries);
+  }
+
   /** 授权手工写入一条带分类 / 有效期的长期记忆。 */
   @Operation(summary = "授权写入长期记忆条目")
   @PostMapping("/{name}/memory/entries")
