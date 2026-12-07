@@ -1,6 +1,6 @@
 # SableOS 018–034 串行开发待办
 
-> 当前进度 **16 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
+> 当前进度 **17 / 17 已完成开发验收**。17 个功能均已产出 Spec-Kit Plan。下方序号是执行顺序，PRD 编号用于定位规格。已有的 [017 显式新建会话](017-explicit-new-session/spec.md) 是本批的会话兼容基线。
 
 ## 1. 开发顺序
 
@@ -65,9 +65,9 @@
 - [x] **16 · 033 CLI 非交互单次执行** — 前置 017、018、026、032 · 无新增迁移
 
   在无终端的脚本中运行 `sableos run`，核对标准输出、JSON/JSONL、退出码、无人值守拒答和运行审计。[实施计划](033-cli-single-run/plan.md) · [验收指南](033-cli-single-run/quickstart.md) · [验收报告](033-cli-single-run/acceptance-report.md)
-- [ ] **17 · 034 临时产物保留与清理** — 功能前置 017、018、019、025、030 · **V20，发布须等 V19**
+- [x] **17 · 034 临时产物保留与清理** — 功能前置 017、018、019、025、030 · **V20，发布须等 V19**
 
-  演示三类登记产物的预览与显式清理。用门闩验证清理资格与新增引用互斥，复验部分失败、重试、过期提示及原始记录回查。[实施计划](034-temporary-artifact-retention/plan.md) · [验收指南](034-temporary-artifact-retention/quickstart.md)
+  演示三类登记产物的预览与显式清理。用门闩验证清理资格与新增引用互斥，复验部分失败、重试、过期提示及原始记录回查。[实施计划](034-temporary-artifact-retention/plan.md) · [验收指南](034-temporary-artifact-retention/quickstart.md) · [验收报告](034-temporary-artifact-retention/acceptance-report.md)
 
 ## 2. 开工前核对的跨规格边界
 
