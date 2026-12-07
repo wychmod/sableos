@@ -119,6 +119,10 @@ public final class ManagedArtifactStorage implements ArtifactFileStore {
     try {
       realParent = parent.toRealPath();
     } catch (java.nio.file.NoSuchFileException missingParent) {
+      if (Files.exists(parent, LinkOption.NOFOLLOW_LINKS)) {
+        // 词法上存在但真实化失败：父目录是悬空软链，属「不可核实」而不是「确实没有」。
+        throw new ArtifactStorageException("受管路径不可核实", missingParent);
+      }
       // 父目录确实不存在才算缺失；但先要证明类别受管根还在（根被删 / 改名 / 未挂载时不能当缺失）。
       requireRootReal(category);
       return java.util.Optional.empty();
@@ -154,6 +158,15 @@ public final class ManagedArtifactStorage implements ArtifactFileStore {
       } else {
         try {
           Files.createDirectory(next);
+        } catch (java.nio.file.FileAlreadyExistsException concurrentCreate) {
+          // 并发发布抢建同一目录段：已存在即继续核实。
+          try {
+            current = next.toRealPath();
+          } catch (IOException unverifiable) {
+            throw new ArtifactStorageException("受管路径不可核实", unverifiable);
+          }
+          requireInsideRoot(category, current);
+          continue;
         } catch (IOException createFailed) {
           throw new ArtifactStorageException("创建受管目录失败", createFailed);
         }

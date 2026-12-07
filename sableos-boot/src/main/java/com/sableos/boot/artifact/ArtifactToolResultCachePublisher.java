@@ -1,6 +1,7 @@
 package com.sableos.boot.artifact;
 
 import com.sableos.core.artifact.ArtifactCategory;
+import com.sableos.core.artifact.ArtifactConflictException;
 import com.sableos.core.artifact.ArtifactFileStore;
 import com.sableos.core.artifact.ArtifactIds;
 import com.sableos.core.artifact.ArtifactRetentionPolicy;
@@ -93,9 +94,9 @@ public final class ArtifactToolResultCachePublisher implements ToolResultCachePu
   }
 
   @Override
-  public boolean register(Prepared prepared) {
+  public RegistrationOutcome register(Prepared prepared) {
     if (prepared == null) {
-      return false;
+      return RegistrationOutcome.FAILED;
     }
     try {
       Boolean registered =
@@ -104,13 +105,18 @@ public final class ArtifactToolResultCachePublisher implements ToolResultCachePu
                 registry.register(prepared.draft(), prepared.artifactId());
                 return Boolean.TRUE;
               });
-      return Boolean.TRUE.equals(registered);
+      return Boolean.TRUE.equals(registered)
+          ? RegistrationOutcome.REGISTERED
+          : RegistrationOutcome.FAILED;
+    } catch (ArtifactConflictException alreadyRegistered) {
+      // 存储键 / ID 已被占用：文件属于既有登记，删了会破坏别人的产物。
+      return RegistrationOutcome.ALREADY_EXISTS;
     } catch (RuntimeException registrationFailure) {
       LOG.warn(
           "工具结果外置缓存未登记: artifactId={} type={}",
           safe(prepared.artifactId()),
           registrationFailure.getClass().getSimpleName());
-      return false;
+      return RegistrationOutcome.FAILED;
     }
   }
 

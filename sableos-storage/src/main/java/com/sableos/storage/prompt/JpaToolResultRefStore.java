@@ -159,7 +159,7 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
       repository.saveAndFlush(entity);
     } catch (RuntimeException conflict) {
       // 并发登记同一条结果：唯一约束挡住第二次插入，回查已存在的行复用同一 refId。
-      cachePublisher.discard(prepared);
+      // 这里不删刚写的文件：同一 refId 共用同一存储键，删除会破坏赢家已登记的产物。
       return repository
           .findBySessionIdAndMessageIndex(command.sessionId(), command.messageIndex())
           .map(JpaToolResultRefStore::toRef)
@@ -267,28 +267,33 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
       return;
     }
     if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-      if (!cachePublisher.register(prepared)) {
-        cachePublisher.discard(prepared);
-      }
+      registerOrDiscard(prepared);
       return;
     }
     TransactionSynchronizationManager.registerSynchronization(
         new TransactionSynchronization() {
           @Override
           public void afterCommit() {
-            if (!cachePublisher.register(prepared)) {
-              // 登记失败：文件不进清理范围，立刻删掉，避免受管根里留孤儿。
-              cachePublisher.discard(prepared);
-            }
+            registerOrDiscard(prepared);
           }
 
           @Override
           public void afterCompletion(int status) {
             if (status != TransactionSynchronization.STATUS_COMMITTED) {
+              // 引用行没提交：本次写的文件确定无人引用，删掉避免孤儿。
               cachePublisher.discard(prepared);
             }
           }
         });
+  }
+
+  /** 只有「确定未登记」才删文件：存储键被既有登记占用时文件归属他人，不能删。 */
+  private void registerOrDiscard(
+      com.sableos.core.prompt.ToolResultCachePublisher.Prepared prepared) {
+    if (cachePublisher.register(prepared)
+        == com.sableos.core.prompt.ToolResultCachePublisher.RegistrationOutcome.FAILED) {
+      cachePublisher.discard(prepared);
+    }
   }
 
   /** 派生缓存（且未过期）优先；外置缓存次之；否则回退原始会话历史；都不可得返回 null。 */

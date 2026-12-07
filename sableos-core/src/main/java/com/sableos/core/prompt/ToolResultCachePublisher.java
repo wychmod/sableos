@@ -22,12 +22,12 @@ public interface ToolResultCachePublisher {
   Prepared prepare(PublishRequest request);
 
   /**
-   * 登记 {@link #prepare} 写出的文件。必须在本进程没有活动事务时调用（提交后钩子内）。
+   * 登记 {@link #prepare} 写出的文件。调用点应在主事务提交后（实现自行用独立事务兜住残余的活动事务）。
    *
    * @param prepared 待登记句柄
-   * @return 是否登记成功；失败时调用方应 {@link #discard(Prepared)} 清理文件
+   * @return 登记结果；只有 {@link RegistrationOutcome#FAILED} 才可 {@link #discard(Prepared)} 删文件
    */
-  boolean register(Prepared prepared);
+  RegistrationOutcome register(Prepared prepared);
 
   /** 丢弃未登记成功的文件（尽力而为，不抛异常）。 */
   void discard(Prepared prepared);
@@ -41,13 +41,23 @@ public interface ToolResultCachePublisher {
         }
 
         @Override
-        public boolean register(Prepared prepared) {
-          return false;
+        public RegistrationOutcome register(Prepared prepared) {
+          return RegistrationOutcome.FAILED;
         }
 
         @Override
         public void discard(Prepared prepared) {}
       };
+
+  /** 登记结果。 */
+  enum RegistrationOutcome {
+    /** 本次登记成立。 */
+    REGISTERED,
+    /** 存储键 / 产物 ID 已被占用：文件归属既有登记，<b>不得删除</b>。 */
+    ALREADY_EXISTS,
+    /** 确定未登记：文件可安全删除。 */
+    FAILED
+  }
 
   /**
    * 待登记的受管文件。
