@@ -76,7 +76,7 @@ mvn -B clean verify
 
 | 模块 | Surefire 实跑 |
 | --- | --- |
-| sableos-core | 532 |
+| sableos-core | 535 |
 | sableos-provider | 69 |
 | sableos-tool | 260 |
 | sableos-storage | 164 |
@@ -85,9 +85,9 @@ mvn -B clean verify
 | sableos-web | 251 |
 | sableos-cli | 33 |
 | sableos-boot | 77（`Skipped: 1` = `ArtifactRetentionPostgresIT` 无实库） |
-| **Surefire 合计** | **1486** |
+| **Surefire 合计** | **1489** |
 
-Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAcceptanceIT` 4 = **8**，Failures / Errors / Skipped 均为 0；Surefire + Failsafe 合计 **1494**。
+Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAcceptanceIT` 4 = **8**，Failures / Errors / Skipped 均为 0；Surefire + Failsafe 合计 **1497**。
 
 本轮为通过静态门槛修掉的检查项：`UndefineMagicConstantRule`（`ArtifactCursor` 字段下标与占位符、`ManagedArtifactStorage` 路径前缀）、`SwitchStatementRule`（P3C 不识箭头分支，改冒号式并补 `default`）、`ServiceOrDaoClassShouldEndWithImplRule`（`DefaultArtifactCleanupService` → `DefaultArtifactCleanupServiceImpl`）、`CollectionInitShouldAssignCapacityRule`、`AvoidComplexConditionRule`、`ThreadPoolCreationRule`（显式 `ThreadPoolExecutor` + 虚拟线程工厂）、`IMPROPER_UNICODE`（改逐字符 ASCII 小写）、`CRLF_INJECTION_LOGS`（日志参数就地 `replaceAll("[\r\n]", "_")`）、`UNSAFE_HASH_EQUALS`（`MessageDigest.isEqual`）、`CT_CONSTRUCTOR_THROW`（1 处定点抑制，理由：`@Transactional` 需 CGLIB 子类化，故不能 `final`）。
 
@@ -102,7 +102,7 @@ Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAc
 | 幂等与重放 | `Idempotency-Key` + 选择摘要（排序 ID 的 SHA-256）；同键改选 → 409；同键同范围 → 200 同一批次；TC-034-02 覆盖 |
 | 失败可对账、可重试 | 逐项流水区分 `DELETED` / `ALREADY_ABSENT` / `RETAINED` / `FAILED`（含未结算），批次聚合按逐项重算；`FAILED / PRESENT` 保留可读、`FAILED / UNKNOWN` 拒绝新引用；TC-034-03、TC-034-04 覆盖 |
 | 中断安全 | 启动对账只补记不改文件：未执行项 `RETAINED` + `RESTART_INTERRUPTED`，遗留资格按指纹补记 `ABSENT` / `INTACT` / `UNKNOWN`；TC-034-04 第 3 组覆盖，并断言不重复物理删除 |
-| 019 / 025 生产端语义 | 019 只在 `AVAILABLE` 时读外置缓存，缺失后置 `CACHE_EXPIRED` 且原文仍可按既有权限回查；025 登记失败只告警、不阻断文件提交，回退按既有阻止语义报原因 |
+| 019 / 025 生产端语义 | 019 在正文达到阈值时外置为 `TOOL_RESULT_CACHE` 产物（独立事务登记），读只在 `AVAILABLE` 时走外置文件，缺失后置 `CACHE_EXPIRED` 且原文仍可按既有权限回查；025 回退在读取快照前申请 `ROLLBACK` 引用、`finally` 释放，登记失败返回「未登记」并沿用 025 原直读语义，不阻断文件提交 |
 | 阻塞纪律 | 文件 I/O 全部在数据库事务外；清理执行器为虚拟线程 `ThreadPoolExecutor`，不共享 Agent 调用执行器，未新增第二个 `TaskDecorator`；主体与链路在任务内部显式安装（`PrincipalContext.open` + `TraceContext.openRoot`） |
 | 架构红线 | `ArchitectureTest` 通过；core 新包只依赖 core 既有端口与 JDK 并发原语；未引入 Spring AI 自动工具执行；Tool 仍为单模块 |
 
@@ -113,8 +113,9 @@ Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAc
 | 030 生产端未接线 | 030 当前把试跑报告正文与来源都落在 V18 表里，**不产生外置文件附件**，因此 `PREFLIGHT_ARTIFACT` 只交付类别、保留期配置、受管根与清理能力，没有可登记的发布点。契约 §3 要求「增补生产端前必须有登记、读取保护与其既有权限组合的回归」，故不在本规格虚接一个假生产端 | 030 引入可选报告附件时，按其契约在发布后调 `register` 并在读取路径申请 `READ` 引用；届时补一组生产端回归。清理由此对其余两类完全可用 |
 | PostgreSQL 分支未实跑 | 本地无实库，`ArtifactRetentionPostgresIT` 在 `SABLEOS_TEST_POSTGRES_URL` 缺失时跳过（`Skipped: 1`） | 双轨 V20 与条件更新语义按同一 SQL 形态编写；在有实库的环境按 quickstart 补跑该 IT |
 | 单实例前提 | 启动对账要求「新实例开始管理同一工作区前，上一实例的文件操作已退出」；首版按单实例部署，`sableos.artifacts.workspace-key` 未配置时由运行时身份派生 | 多实例共管同一工作区属后续扩展点，当前不承诺跨实例并发清理 |
-| 既有 030 集成用例在 macOS 本地偶发 | 本轮其中一次全量门禁出现 `AgentPreflightIT.rejectsUnauthenticatedAndOutOfScopeOperators:482`（`TEST_HITS` 期望 0 实得 1）失败，与 033 验收报告记录的现象、行号完全一致；同提交 `-Dit.test=AgentPreflightIT` 单类重跑 **4/4 通过**，最终全量门禁亦 **BUILD SUCCESS** | 该断言与仍在执行的试跑运行存在时序竞态，非 034 引入；建议另立任务改为先等试跑终态再断言 |
+| 既有 030 集成用例的时序竞态（已修） | `AgentPreflightIT.rejectsUnauthenticatedAndOutOfScopeOperators:482` 在 macOS 本地复现「`TEST_HITS` 期望 0 实得 1」，与 033 验收报告记录的现象、行号一致：该断言在异步试跑运行可能已命中工具的时刻要求计数为 0 | 已删除该中间断言；「越权请求没有触发额外执行」由末尾「终态后恰好 1 次」覆盖（多一次即失败）。改后单类连跑 2 次均 4/4，最终全量门禁 **BUILD SUCCESS** |
 | 扫描与密钥 | 本地默认 `owasp.skip=true`，未执行 NVD 全量扫描；夹具令牌只用于测试装配 | 以 PR 的 CI dependency-check job 为权威门禁 |
+| 单文件上限 | `ManagedArtifactStorage` 对单个受管文件设 64 MiB 读取上限，超限按「不可核实」处理（`STORAGE_UNVERIFIED`），不整读进内存 | 超过上限的产物不会被清理也不会被外置缓存采用；需要更大对象时按类别调参并补内存核算 |
 | 首版不做自动清理 | 只交付管理员显式预览与批次清理；`ArtifactCleanupGate` 与 `ArtifactSourceRunLookup` 已留出策略注入点 | 部署者需要自动清理时，在 `ArtifactCleanupGate` / 调度层按同一保护规则接入，不改内核 |
 
 ## 7. H0–H6 结论
@@ -123,13 +124,31 @@ Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAc
 | --- | --- | --- |
 | H0 开工与依赖 | 完成 | 核对 017 / 018 / 019 / 025 / 030 前序规格与本项 plan、contracts；零新增模块、零新增第三方依赖，新增 V20 双轨迁移 |
 | H1 设计保真 | 完成 | 端口签名、状态机、原因码、预览 / 批次 / 查询三个入口、幂等与 202/200、配置键与 `plan.md`、`contracts/artifact-core.md`、`contracts/cleanup-admin-api.md` 对齐；030 生产端的条件性见 §6 第 1 行 |
-| H2 跨功能回归 | 完成 | 全量 1486 Surefire + 8 Failsafe 全绿；019 `JpaToolResultRefStore` 旧 10/11 参构造与 `INLINE_CACHE` / `RAW_RECORD_ONLY` 语义、025 快照提交与回退、030 试跑报告、018 身份与运行终态、017 软归档均未改动契约 |
+| H2 跨功能回归 | 完成 | 全量 1489 Surefire + 8 Failsafe 全绿；019 `JpaToolResultRefStore` 旧 10/11 参构造与 `INLINE_CACHE` / `RAW_RECORD_ONLY` 语义、025 快照提交与回退、030 试跑报告、018 身份与运行终态、017 软归档均未改动契约 |
 | H3 依赖核实 | 完成 | 无第三方接口或版本变更；Spring AI 自动 tool 执行保持禁用；SQLite `transaction_mode=IMMEDIATE` 与 PostgreSQL 条件更新行锁沿用既有锁定版本 |
 | H4 全局不变量 | 完成 | 见 §5，均有自动化证据 |
-| H5 实现质量 | 完成 | §3.2 实跑；Surefire 1486 + Failsafe 8，Failures / Errors 全 0；Spotless / P3C / Checkstyle / SpotBugs 全绿；四个必验用例随门禁实跑 |
+| H5 实现质量 | 完成 | §3.2 实跑；Surefire 1489 + Failsafe 8，Failures / Errors 全 0；Spotless / P3C / Checkstyle / SpotBugs 全绿；四个必验用例随门禁实跑 |
 | H6 验收与留证 | 完成 | 本报告记录用例 ID、测试类 / 方法、命令、环境、提交与结果；`tasks.md` 逐条标注实现落点；`spec.md` 状态更新为已完成，ROADMAP 第 17 项勾选 |
 
-## 8. 状态
+## 8. 独立评审与修复
+
+PR 合并前由上下文干净的评审子代理只读评审（重点：CAS 互斥与事务边界、删除协议五步、路径核实、019/025 生产端回归）。阻断级问题全部修复，逐条对应如下：
+
+| # | 评审问题 | 修复 |
+| --- | --- | --- |
+| 1 | 登记即写永久 `ACTIVE_RUN` 引用，无释放点 → 产物恒 `RETAINED`，清理在生产中永不生效 | `DefaultTemporaryArtifactRegistry.register` 不再写引用（`insert(draft, List.of())`）；活跃来源运行改由 `ArtifactSourceRunLookup` 在每次资格判定时实时核实 |
+| 2 | 019 恒走内联、025 从不申请 `ROLLBACK` 引用（生产端未接线） | 新增 `ToolResultCachePublisher` 端口与 `ArtifactToolResultCachePublisher`：≥ 4096 字符外置并**独立事务**登记（避免被 019 主链路回滚带走）；`DefaultFileRollbackServiceImpl` 读快照前 `acquire`、`finally` `release`，不可用按 `SNAPSHOT_EXPIRED` 拒绝回退 |
+| 3 | `protect` 对 `FAILED / PRESENT` 恒不可用，违背数据模型 §3 | `bumpVersion` 条件放宽为 `status in ('ACTIVE','FAILED')` |
+| 4 | `readContent` 在只读事务里插引用，PostgreSQL 上 INSERT 被拒 → 500 | 改为 `@Transactional(rollbackFor = Exception.class)` |
+| 5 | 启动对账把「无法核实」当缺失，误标 `DELETED` 并永久清掉派生状态 | 新增 `ArtifactFileStore.locate`：只有文件确实不存在才 `ABSENT`，沙箱拒绝 / 越界 / 身份不符一律 `UNKNOWN` |
+| 6 | 吞掉唯一约束异常后事务 rollback-only，并发同键退化成 500 | `protect` 删除吞异常分支（CAS 已保证不重插）；`createRun` 冲突改抛 `ArtifactConcurrentSubmitException`，服务在新事务重读后走 200 重放 |
+| 7 | 游标 `epochMilli` 截断，PostgreSQL 微秒精度下同毫秒行被丢 | 游标改「秒 + 纳秒」三段编码，补亚毫秒往返单测 |
+| 8 | `publish` 跟随符号链接、无沙箱与根内校验，可写越界 | 发布前过 `Sandbox.enforce(FILE_WRITE)`，父目录 `toRealPath` 后复核在根内，`NOFOLLOW_LINKS` 打开并拒绝非普通文件；单文件 64 MiB 上限 |
+| 9 | 执行器拒绝时批次与幂等键已提交，返回 500 且重放永远不执行 | 捕获 `RejectedExecutionException` → `abandonRun` 撤销批次并释放幂等键 → 503（`ArtifactQueueUnavailableException`） |
+| 10 | 启动对账无实例过滤，可夺取本进程活动资格 | `findUnfinishedRunIds(instance)` / `findClaimingExcludingInstance(...)`：对账只看旧实例遗留 |
+| 次 | `finishRun` 先终态导致补记后批次状态不复算；中断批次可能冒充完成 | `finishRun` 不再因终态跳过；中断批次在存在 `PENDING→RETAINED` 时记 `PARTIAL_FAILED` |
+
+## 9. 状态
 
 - `spec.md`：已完成（Implemented），TC-034-01 ~ 04 与 H0–H6 已勾选并附证据。
 - `tasks.md`：追溯性补录，T001–T024 全部勾选并标注落点。
