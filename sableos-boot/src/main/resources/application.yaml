@@ -203,6 +203,19 @@ sableos:
     parallel:
       max-concurrency: ${SABLEOS_TOOL_MAX_CONCURRENCY:4}
 
+  # --- 业务 @Tool Bean 自动发现（独立 Java 工具扩展）---
+  # 业务方在自己的 Bean 上写 @Tool + @ToolAttributes，即可被自动登记进同一个 ToolRegistry，
+  # 无需再手工调用 ToolRegistry.registerAnnotated。**默认全关**，既有部署的可见工具集与顺序不变。
+  # 两项条件同时满足才扫描：enabled=true 且 base-packages 非空（空列表 = 不扫任何包）。
+  # 扫描结果追加在内置工具之后；同名工具已存在时拒绝启动，错误信息含工具名与新老两个来源。
+  # 内置工具（FileTools 等）是 ToolConfiguration 里 new 出来的、不在容器中，天然不会被扫到；
+  # memoryTools / skillTools 等既有工具 Bean 由装配层按实例身份排除，不会重复登记。
+  tools:
+    bean-scan:
+      enabled: ${SABLEOS_TOOLS_BEAN_SCAN_ENABLED:false}
+      # 扫描的业务包前缀（含子包）；生产建议只写业务扩展包，例如 com.example.tools
+      base-packages: []
+
   # --- 一句话生成 Agent（第 30 节）---
   # 生成走既有 ProviderService.chat（落 llm_calls 审计），因此需要一个真实的 provider + model。
   # provider 缺省取 sableos.providers 清单的首项（按名大小写无关排序）；显式配置则以此为准。
