@@ -1,0 +1,252 @@
+package com.sableos.tool.artifact;
+
+import com.sableos.core.artifact.ArtifactCategory;
+import com.sableos.core.artifact.ArtifactFileStore;
+import com.sableos.core.artifact.ArtifactIds;
+import com.sableos.core.artifact.ArtifactReasonCodes;
+import com.sableos.core.artifact.ArtifactStorageException;
+import com.sableos.tool.sandbox.ActionType;
+import com.sableos.tool.sandbox.Sandbox;
+import com.sableos.tool.sandbox.SandboxAction;
+import com.sableos.tool.sandbox.SandboxViolationException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * 受管文件适配器（034 / 契约 §2 第 3 步）。
+ *
+ * <p>删除的前提是四重核实：类别受管根、父目录链真实化后仍在根内、对象是普通单文件、大小与 SHA-256 都与登记一致；再叠加现行 {@code
+ * Sandbox.enforce(FILE_WRITE)}。任一条不成立都保留目标并给出可读原因码，绝不按「目录前缀 + 文件名」盲删。
+ *
+ * <p><b>阻塞纪律</b>：本类不做认证，认证与工作区归属由核心服务决定；路径解析与 I/O 在事务外执行，不持有数据库连接。
+ */
+public final class ManagedArtifactStorage implements ArtifactFileStore {
+
+  /** 存储键的绝对路径前缀（POSIX）。 */
+  private static final String POSIX_ROOT = "/";
+
+  /** 存储键的绝对路径前缀（Windows）。 */
+  private static final String WINDOWS_ROOT = "\\";
+
+  /** 目录回溯片段。 */
+  private static final String PARENT_SEGMENT = "..";
+
+  private final Path workspaceRoot;
+  private final Map<ArtifactCategory, Path> roots;
+  private final Sandbox sandbox;
+
+  /**
+   * @param workspaceRoot 工作区根（规范化绝对路径）
+   * @param taskSnapshotRoot 025 写前快照根（默认 {@code <workspace.root>/snapshots}）
+   * @param sandbox 现行沙箱；为 null 时一律按拒绝处理（fail-closed）
+   */
+  public ManagedArtifactStorage(Path workspaceRoot, Path taskSnapshotRoot, Sandbox sandbox) {
+    this.workspaceRoot =
+        Objects.requireNonNull(workspaceRoot, "workspaceRoot 不能为空").toAbsolutePath().normalize();
+    Map<ArtifactCategory, Path> resolved = new EnumMap<>(ArtifactCategory.class);
+    for (ArtifactCategory category : ArtifactCategory.values()) {
+      Path root =
+          category == ArtifactCategory.TASK_SNAPSHOT
+              ? Objects.requireNonNull(taskSnapshotRoot, "taskSnapshotRoot 不能为空")
+              : this.workspaceRoot.resolve(category.managedRelativeRoot());
+      resolved.put(category, root.toAbsolutePath().normalize());
+    }
+    this.roots = Map.copyOf(resolved);
+    this.sandbox = sandbox;
+  }
+
+  @Override
+  public FileFingerprint publish(ArtifactCategory category, String storageKey, byte[] content) {
+    Path target = resolve(category, storageKey);
+    Path parent = target.getParent();
+    if (parent == null) {
+      throw new ArtifactStorageException("产物路径缺少父目录");
+    }
+    try {
+      Files.createDirectories(parent);
+      try (FileChannel channel =
+          FileChannel.open(
+              target,
+              StandardOpenOption.CREATE,
+              StandardOpenOption.WRITE,
+              StandardOpenOption.TRUNCATE_EXISTING)) {
+        ByteBuffer buffer = ByteBuffer.wrap(content == null ? new byte[0] : content);
+        while (buffer.hasRemaining()) {
+          channel.write(buffer);
+        }
+        channel.force(true);
+      }
+    } catch (IOException e) {
+      throw new ArtifactStorageException("发布受管产物失败", e);
+    }
+    return inspect(category, storageKey);
+  }
+
+  @Override
+  public FileFingerprint inspect(ArtifactCategory category, String storageKey) {
+    Path target = resolve(category, storageKey);
+    Path real = requireRegularFile(target);
+    requireInsideRoot(category, real);
+    byte[] content;
+    try {
+      content = Files.readAllBytes(real);
+    } catch (IOException e) {
+      throw new ArtifactStorageException("读取受管产物失败", e);
+    }
+    String sha = ArtifactIds.sha256Hex(content);
+    long size = content.length;
+    String fingerprint =
+        ArtifactIds.sha256Hex(
+            (real.toString() + "|" + size + "|" + sha)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    return new FileFingerprint(size, sha, "v1:" + fingerprint);
+  }
+
+  @Override
+  public InputStream open(ArtifactCategory category, String storageKey, long expectedSizeBytes) {
+    Path target = resolve(category, storageKey);
+    enforce(ActionType.FILE_READ, target);
+    Path real = requireRegularFile(target);
+    requireInsideRoot(category, real);
+    try {
+      long size = Files.size(real);
+      if (expectedSizeBytes >= 0 && size != expectedSizeBytes) {
+        throw new ArtifactStorageException(ArtifactReasonCodes.OBJECT_IDENTITY_MISMATCH);
+      }
+      return Files.newInputStream(real, StandardOpenOption.READ);
+    } catch (IOException e) {
+      throw new ArtifactStorageException("打开受管产物失败", e);
+    }
+  }
+
+  @Override
+  public DeleteOutcome delete(
+      ArtifactCategory category, String storageKey, long expectedSizeBytes, String expectedSha256) {
+    Path target = resolve(category, storageKey);
+    try {
+      enforce(ActionType.FILE_WRITE, target);
+    } catch (SandboxViolationException denied) {
+      return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.SANDBOX_DENIED);
+    }
+    if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+      return new DeleteOutcome(DeleteResult.ALREADY_ABSENT, ArtifactReasonCodes.ALREADY_EXPIRED);
+    }
+    Path real;
+    try {
+      real = target.toRealPath();
+    } catch (IOException e) {
+      return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.STORAGE_UNVERIFIED);
+    }
+    if (!Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS)) {
+      return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.OBJECT_IDENTITY_MISMATCH);
+    }
+    if (!insideRoot(category, real)) {
+      return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.OBJECT_IDENTITY_MISMATCH);
+    }
+    try {
+      long size = Files.size(real);
+      if (size != expectedSizeBytes) {
+        return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.OBJECT_IDENTITY_MISMATCH);
+      }
+      String sha = ArtifactIds.sha256Hex(Files.readAllBytes(real));
+      if (expectedSha256 != null && !sameHash(expectedSha256, sha)) {
+        // 同路径被替换成另一份内容：这不是我们登记的派生文件，保留并报告。
+        return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.OBJECT_IDENTITY_MISMATCH);
+      }
+      Files.delete(real);
+    } catch (IOException e) {
+      return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.DELETE_FAILED);
+    }
+    return new DeleteOutcome(
+        Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+            ? DeleteResult.FAILED
+            : DeleteResult.DELETED,
+        Files.exists(target, LinkOption.NOFOLLOW_LINKS) ? ArtifactReasonCodes.DELETE_FAILED : null);
+  }
+
+  /** 类别受管根（绝对路径，供生产端发布时定位）。 */
+  public Path root(ArtifactCategory category) {
+    return roots.get(category);
+  }
+
+  /** 常量时间比较摘要（避免 findsecbugs {@code UNSAFE_HASH_EQUALS}，也避免比较耗时泄露指纹）。 */
+  private static boolean sameHash(String expected, String actual) {
+    return MessageDigest.isEqual(
+        expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));
+  }
+
+  /** 工作区根（绝对路径）。 */
+  public Path workspaceRoot() {
+    return workspaceRoot;
+  }
+
+  private Path resolve(ArtifactCategory category, String storageKey) {
+    if (category == null) {
+      throw new ArtifactStorageException("产物类别不能为空");
+    }
+    if (storageKey == null || storageKey.isBlank()) {
+      throw new ArtifactStorageException("存储键不能为空");
+    }
+    if (storageKey.startsWith(POSIX_ROOT)
+        || storageKey.startsWith(WINDOWS_ROOT)
+        || storageKey.contains(PARENT_SEGMENT)) {
+      throw new ArtifactStorageException("存储键必须是受管根内的相对路径");
+    }
+    Path root = roots.get(category);
+    Path resolved = root.resolve(storageKey).normalize();
+    if (!resolved.startsWith(root)) {
+      throw new ArtifactStorageException("存储键越出类别受管根");
+    }
+    return resolved;
+  }
+
+  private Path requireRegularFile(Path target) {
+    try {
+      Path real = target.toRealPath();
+      if (!Files.isRegularFile(real, LinkOption.NOFOLLOW_LINKS)) {
+        throw new ArtifactStorageException("受管产物不是普通文件");
+      }
+      return real;
+    } catch (IOException e) {
+      throw new ArtifactStorageException("受管产物不存在或不可读", e);
+    } catch (UncheckedIOException e) {
+      throw new ArtifactStorageException("受管产物不可读", e);
+    }
+  }
+
+  private void requireInsideRoot(ArtifactCategory category, Path real) {
+    if (!insideRoot(category, real)) {
+      throw new ArtifactStorageException("受管产物越出类别受管根");
+    }
+  }
+
+  private boolean insideRoot(ArtifactCategory category, Path real) {
+    Path root = roots.get(category);
+    try {
+      Path realRoot = root.toRealPath();
+      return real.startsWith(realRoot);
+    } catch (IOException e) {
+      return false;
+    }
+  }
+
+  private void enforce(ActionType type, Path target) {
+    if (sandbox == null) {
+      // 没有沙箱就无法证明边界：fail-closed。
+      throw new SandboxViolationException("沙箱未装配");
+    }
+    sandbox.enforce(new SandboxAction(type, target.toString()));
+  }
+}
