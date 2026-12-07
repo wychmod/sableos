@@ -813,6 +813,12 @@ class ArtifactRetentionIT {
       }
 
       @Override
+      public java.util.Optional<FileFingerprint> locate(
+          ArtifactCategory category, String storageKey) {
+        return delegate.locate(category, storageKey);
+      }
+
+      @Override
       public java.io.InputStream open(
           ArtifactCategory category, String storageKey, long expectedSizeBytes) {
         return delegate.open(category, storageKey, expectedSizeBytes);

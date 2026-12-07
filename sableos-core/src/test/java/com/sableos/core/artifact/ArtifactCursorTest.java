@@ -30,6 +30,17 @@ class ArtifactCursorTest {
   }
 
   @Test
+  @DisplayName("亚毫秒时刻不被截断：PostgreSQL 微秒/纳秒精度下同一毫秒的行不会漏翻")
+  void keepsSubMillisecondPrecision() {
+    Instant precise = Instant.parse("2026-06-01T00:00:00.123456789Z");
+    ArtifactCursor cursor =
+        new ArtifactCursor(ArtifactCategory.TOOL_RESULT_CACHE, precise, "art_x");
+    Instant decoded =
+        ArtifactCursor.decode(cursor.encode(), ArtifactCategory.TOOL_RESULT_CACHE).publishedAt();
+    assertThat(decoded).isEqualTo(precise);
+  }
+
+  @Test
   @DisplayName("跨类别或非法游标一律拒绝")
   void rejectsForeignOrMalformedCursor() {
     ArtifactCursor cursor =

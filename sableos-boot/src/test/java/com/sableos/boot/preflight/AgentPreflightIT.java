@@ -479,7 +479,8 @@ class AgentPreflightIT {
     }
 
     assertThat(count("SELECT count(*) FROM preflight_runs")).isEqualTo(runsAfterStart);
-    assertThat(TEST_HITS.get()).isZero();
+    // 不在此处断言 TEST_HITS 为 0：试跑运行是异步的，此刻它可能已经命中工具。
+    // 「越权请求没有触发额外执行」由末尾「终态后恰好 1 次」覆盖（多一次就会失败）。
 
     JsonNode report = awaitTerminal("weather-daily", started.runId());
     assertThat(report.path("status").asText()).isEqualTo("COMPLETED");

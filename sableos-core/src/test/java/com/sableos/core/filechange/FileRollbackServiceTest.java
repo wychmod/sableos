@@ -122,10 +122,16 @@ class FileRollbackServiceTest {
   }
 
   private DefaultFileRollbackServiceImpl service(UncoveredChangeDetector detector) {
+    return service(detector, new NoOpSnapshotArtifactRegistry());
+  }
+
+  private DefaultFileRollbackServiceImpl service(
+      UncoveredChangeDetector detector, SnapshotArtifactRegistry registry) {
     return new DefaultFileRollbackServiceImpl(
         store,
         committer(),
         snapshotManager,
+        registry,
         runStore,
         new DefaultAccessAuthorizer(false),
         auditSink,
@@ -248,6 +254,54 @@ class FileRollbackServiceTest {
     assertThat(Files.readString(target)).isEqualTo("v2");
     assertThat(store.findById(committed.record().changeId()).orElseThrow().rollbackStatus())
         .isEqualTo(RollbackStatus.SNAPSHOT_EXPIRED);
+  }
+
+  @Test
+  @DisplayName("034 联动：回退读取快照前后申请并释放 ROLLBACK 保护引用")
+  void rollbackAcquiresAndReleasesProtectedReference() throws IOException {
+    Path target = sandboxRoot.resolve("g.txt");
+    Files.writeString(target, "v1");
+    FileCommitResult committed = write(target, "v2", committer().inspect(target));
+    SnapshotArtifactRegistry registry = Mockito.mock(SnapshotArtifactRegistry.class);
+    Mockito.when(registry.acquire(Mockito.anyString(), Mockito.any()))
+        .thenReturn(new SnapshotArtifactRegistry.SnapshotAcquisition(true, null));
+
+    RollbackReport report = service(null, registry).rollback(RUN_ID, List.of(), OWNER);
+
+    assertThat(report.restoredCount()).isEqualTo(1);
+    assertThat(Files.readString(target)).isEqualTo("v1");
+    Mockito.verify(registry)
+        .acquire(
+            committed.record().snapshotArtifactId(),
+            new SnapshotArtifactRegistry.SnapshotReference(
+                "ROLLBACK", report.rollbackTraceId(), "lead"));
+    Mockito.verify(registry)
+        .release(
+            committed.record().snapshotArtifactId(),
+            new SnapshotArtifactRegistry.SnapshotReference(
+                "ROLLBACK", report.rollbackTraceId(), "lead"));
+  }
+
+  @Test
+  @DisplayName("034 联动：快照正在清理时拒绝回退，标记 SNAPSHOT_EXPIRED 且零写入")
+  void rollbackIsRejectedWhileSnapshotIsBeingCleanedUp() throws IOException {
+    Path target = sandboxRoot.resolve("h.txt");
+    Files.writeString(target, "v1");
+    FileCommitResult committed = write(target, "v2", committer().inspect(target));
+    SnapshotArtifactRegistry registry = Mockito.mock(SnapshotArtifactRegistry.class);
+    Mockito.when(registry.acquire(Mockito.anyString(), Mockito.any()))
+        .thenReturn(new SnapshotArtifactRegistry.SnapshotAcquisition(false, "CLEANUP_IN_PROGRESS"));
+
+    RollbackReport report = service(null, registry).rollback(RUN_ID, List.of(), OWNER);
+
+    assertThat(report.results())
+        .singleElement()
+        .satisfies(
+            item -> assertThat(item.outcome()).isEqualTo(RollbackItemOutcome.SNAPSHOT_EXPIRED));
+    assertThat(Files.readString(target)).isEqualTo("v2");
+    assertThat(store.findById(committed.record().changeId()).orElseThrow().rollbackStatus())
+        .isEqualTo(RollbackStatus.SNAPSHOT_EXPIRED);
+    Mockito.verify(registry, Mockito.never()).release(Mockito.anyString(), Mockito.any());
   }
 
   @Test
