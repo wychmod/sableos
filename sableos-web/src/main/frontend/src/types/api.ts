@@ -400,6 +400,136 @@ export interface PreflightHookStepView {
   reason: string | null
 }
 
+// ---------------------------------------------------------------- 6.4：管理台运维面（通知渠道 / 沙箱白名单 / 记忆条目 / 会话搜索）
+// 字段与 sableos-web 的 NotifyChannelRequest·Response、WhitelistEntryRequest·Response、
+// MemoryEntryView·MemoryCandidateView、SessionPageView 一一对应。
+
+/** GET /api/v1/notify-channels 的条目；核心阶段 type 只有 webhook。 */
+export interface NotifyChannelView {
+  name: string
+  type: string
+  url: string
+  description: string | null
+  config: Record<string, string>
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 新建 / 更新通知渠道的请求体（NotifyChannelRequest）。 */
+export interface NotifyChannelPayload {
+  name: string
+  type: string
+  url: string
+  description: string | null
+  config: Record<string, string>
+}
+
+/** 白名单类型（core 的 WhitelistType；不含 SMTP）。 */
+export type WhitelistType = 'FILE_PATH' | 'SHELL_COMMAND' | 'HTTP_DOMAIN'
+
+/** GET /api/v1/sandbox/whitelist 的条目（WhitelistEntryResponse）。 */
+export interface WhitelistEntryView {
+  id: number
+  type: WhitelistType
+  value: string
+  description: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** 新增白名单条目（WhitelistEntryRequest）。 */
+export interface WhitelistCreatePayload {
+  type: WhitelistType
+  value: string
+  description: string | null
+}
+
+/** 修改白名单条目；type 不可变，故不在请求体里（WhitelistUpdateRequest）。 */
+export interface WhitelistUpdatePayload {
+  value: string
+  description: string | null
+}
+
+/** GET /api/v1/sessions/search 的 data 载荷（SessionPageView）。 */
+export interface SessionPageView {
+  items: SessionSummary[]
+  nextCursor: string | null
+  hasMore: boolean
+  limit: number
+}
+
+/** 会话搜索条件（SessionQuery）；空字符串按「不筛选」处理。 */
+export interface SessionSearchQuery {
+  keyword?: string
+  agent?: string
+  status?: 'active' | 'archived'
+  cursor?: string
+  limit?: number
+}
+
+/** POST /api/v1/agents/{name}/memory/entries 的请求体（CreateMemoryEntryRequest）。 */
+export interface CreateMemoryEntryPayload {
+  scope: 'CORE' | 'ARCHIVAL'
+  content: string
+  category: string | null
+  expiresAt: string | null
+}
+
+/** 结构化长期记忆条目（MemoryEntryView）。 */
+export interface MemoryEntryView {
+  entryId: string
+  profileName: string
+  scope: string | null
+  content: string
+  category: string | null
+  sourceRunId: string | null
+  sourceSessionId: string | null
+  correlationId: string | null
+  confirmedBy: string | null
+  confirmedAt: string | null
+  createdAt: string | null
+  expiresAt: string | null
+  expired: boolean
+  invalidatedAt: string | null
+  invalidatedBy: string | null
+}
+
+/** 记忆候选（MemoryCandidateView）。 */
+export interface MemoryCandidateView {
+  id: string
+  profileName: string
+  sourceRunId: string | null
+  sourceSessionId: string | null
+  extractionLlmCallId: number | null
+  extractionTraceId: string | null
+  factSummary: string | null
+  approvedContent: string | null
+  category: string | null
+  suggestedScope: string | null
+  targetScope: string | null
+  correlationId: string | null
+  status: string
+  writeStage: string
+  writtenEntryId: string | null
+  sensitiveFlagged: boolean
+  statusReason: string | null
+  attemptCount: number
+  suggestedExpiresAt: string | null
+  expiresAt: string | null
+  reviewedBy: string | null
+  reviewedAt: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+/** 批准候选的请求体（ApproveCandidateRequest）。 */
+export interface ApproveCandidatePayload {
+  scope: 'CORE' | 'ARCHIVAL'
+  content?: string | null
+  category?: string | null
+  expiresAt?: string | null
+}
+
 /** 030：GET /api/v1/agents/{name}/preflights/{runId} 的 data 载荷。 */
 export interface PreflightReportView {
   runId: string
