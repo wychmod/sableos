@@ -65,6 +65,12 @@ const router = createRouter({
       meta: { title: '沙箱白名单' },
     },
     {
+      path: '/audit',
+      name: 'audit',
+      component: () => import('../pages/AuditPage.vue'),
+      meta: { title: '审计查询' },
+    },
+    {
       path: '/:pathMatch(.*)*',
       redirect: '/',
     },

@@ -5,6 +5,7 @@ import type {
   AgentDiagnosticsReport,
   AgentView,
   ApproveCandidatePayload,
+  AuditQueryOptions,
   CreateMemoryEntryPayload,
   CreateSessionPayload,
   GeneratedFilesView,
@@ -23,12 +24,14 @@ import type {
   RunInteractionView,
   ScheduleExecution,
   ScheduleView,
+  SessionAuditView,
   SessionPageView,
   SessionSearchQuery,
   SessionSummary,
   SessionView,
   SystemInfo,
   ToolView,
+  TraceAuditView,
   RunEvent,
   WaitingRunView,
   WhitelistCreatePayload,
@@ -496,5 +499,48 @@ export function reconcileMemoryCandidate(
   return request<MemoryCandidateView>(
     `${agentPath(name)}/memory/candidates/${encodeURIComponent(candidateId)}/reconcile`,
     { method: 'POST', timeoutMs: 60_000 },
+  )
+}
+
+// ---------------------------------------------------------------- 6.4：审计查询（按会话 / 按 traceId）
+
+/**
+ * 两张表各带一套分页参数，只有显式传入的那套才进 query。
+ *
+ * <p>游标必须能被原样省略：`llmBefore` 为 null 表示「从最新一页开始」，若传成 0 会被后端按
+ * 「必须为正整数」判 400。
+ */
+function auditQuery(options: AuditQueryOptions): string {
+  const params = new URLSearchParams()
+  if (options.llmLimit !== undefined) params.set('llmLimit', String(options.llmLimit))
+  if (options.llmBefore !== undefined && options.llmBefore !== null) {
+    params.set('llmBefore', String(options.llmBefore))
+  }
+  if (options.toolLimit !== undefined) params.set('toolLimit', String(options.toolLimit))
+  if (options.toolBefore !== undefined && options.toolBefore !== null) {
+    params.set('toolBefore', String(options.toolBefore))
+  }
+  const suffix = params.toString()
+  return suffix ? `?${suffix}` : ''
+}
+
+/** 按会话查询一页模型审计与工具审计，附 Token 用量汇总；未认证 401、越权 403、不存在 404。 */
+export function listSessionAudit(
+  sessionId: string,
+  options: AuditQueryOptions = {},
+): Promise<SessionAuditView> {
+  return request<SessionAuditView>(`${sessionPath(sessionId)}/audit${auditQuery(options)}`, {
+    timeoutMs: 15_000,
+  })
+}
+
+/** 按 traceId 查询一页模型审计与工具审计；结果已按主体可见性过滤。 */
+export function listTraceAudit(
+  traceId: string,
+  options: AuditQueryOptions = {},
+): Promise<TraceAuditView> {
+  return request<TraceAuditView>(
+    `/audit/traces/${encodeURIComponent(traceId)}${auditQuery(options)}`,
+    { timeoutMs: 15_000 },
   )
 }

@@ -639,4 +639,65 @@ export const en: Record<string, string> = {
   '上一页': 'Previous',
   '下一页': 'Next',
   '第 {page} 页': 'Page {page}',
+
+  // ---------------------------------------------------------------- 6.4：审计查询
+  '审计查询': 'Audit query',
+  '按会话或 traceId 分页查询模型调用与工具调用审计，附本页 Token 用量汇总。':
+    'Page through model and tool call audits by session or traceId, with per-page token usage.',
+  '查询模式': 'Query mode',
+  '按会话': 'By session',
+  '按 traceId': 'By traceId',
+  '输入完整会话 ID，例如 web:admin:demo': 'Enter a full session ID, e.g. web:admin:demo',
+  '输入 32 位小写十六进制 traceId': 'Enter a 32-character lowercase hex traceId',
+  '请输入会话 ID。': 'Enter a session ID.',
+  '请输入 traceId。': 'Enter a traceId.',
+  '查询': 'Query',
+  '查询中…': 'Querying…',
+  '切换模式不会清空另一种模式已填写的目标；两张表各自独立翻页。':
+    'Switching modes keeps what you typed in the other mode; each table pages independently.',
+  '审计加载中': 'Loading audit records',
+  '还没有查询结果': 'No results yet',
+  '输入一个会话 ID 后查询，会同时返回该会话的模型调用与工具调用。':
+    'Enter a session ID to fetch that session’s model and tool calls together.',
+  '输入一个 traceId 后查询，会同时返回该链路下的模型调用与工具调用。':
+    'Enter a traceId to fetch the model and tool calls recorded under that trace.',
+  '该会话还没有审计记录': 'No audit records for this session',
+  '该 traceId 还没有审计记录': 'No audit records for this traceId',
+  '该会话还没有模型调用或工具调用记录。':
+    'This session has no model calls or tool calls yet.',
+  '该 traceId 还没有模型调用或工具调用记录。':
+    'This traceId has no model calls or tool calls yet.',
+  '未认证：请先在顶部填写 Bearer 令牌再查询':
+    'Not authenticated - enter a Bearer token in the top bar before querying',
+  '无权查看该目标（会话 / traceId）的审计记录':
+    'No permission to view audit records for this target (session / traceId)',
+  '该会话不存在': 'This session does not exist',
+  '该 traceId 没有可查询的审计记录': 'No auditable records for this traceId',
+  '查询参数不合法': 'Invalid query parameters',
+  '审计查询失败': 'Audit query failed',
+  '审计数据已刷新': 'Audit data refreshed',
+  '用量汇总': 'Token usage',
+  '统计范围是本页返回的模型调用，失败调用也计入条数。':
+    'Covers the model calls on this page; failed calls still count toward the total.',
+  '下方是上一次成功查询的结果；最近一次刷新失败，请核对错误信息。':
+    'What follows is the last successful query; the latest refresh failed - check the error above.',
+  '输入 Token': 'Prompt tokens',
+  '输出 Token': 'Completion tokens',
+  '总 Token': 'Total tokens',
+  '缓存读取 Token': 'Cache read tokens',
+  '缓存写入 Token': 'Cache write tokens',
+  '模型调用条数': 'Model call count',
+  '已含在输入 Token 内，不重复计入':
+    'Already included in prompt tokens; not counted again',
+  '缓存读取 / 写入 Token 已含在输入 Token 内，不重复计入；「不可用」表示上游没有给出该指标。':
+    'Cache read / write tokens are already included in prompt tokens and are not added again. “Unavailable” means the upstream reported no value.',
+  '模型调用': 'Model calls',
+  '工具调用': 'Tool calls',
+  '尝试': 'Attempt',
+  '错误': 'Error',
+  '时间': 'Time',
+  '复制 runId': 'Copy runId',
+  '无运行关联': 'No run association',
+  '本页没有模型调用记录。': 'No model calls on this page.',
+  '本页没有工具调用记录。': 'No tool calls on this page.',
 }

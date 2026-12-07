@@ -33,6 +33,7 @@ const navItems = computed<NavItem[]>(() => [
   { label: t('记忆'), path: '/memory', icon: 'memory' },
   { label: t('通知渠道'), path: '/notify-channels', icon: 'bell' },
   { label: t('沙箱白名单'), path: '/sandbox-whitelist', icon: 'shield' },
+  { label: t('审计查询'), path: '/audit', icon: 'search' },
 ])
 
 const route = useRoute()
