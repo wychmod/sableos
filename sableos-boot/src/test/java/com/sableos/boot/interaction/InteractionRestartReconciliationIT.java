@@ -18,7 +18,6 @@ import java.time.Instant;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.WebApplicationType;
@@ -32,8 +31,10 @@ import org.springframework.context.ConfigurableApplicationContext;
  * JpaSessionTodoStoreTest} 的做法）。两个上下文指向同一个临时 SQLite 文件，工作区也复用同一个目录。
  *
  * <p>本用例补的是 022 验收报告里标注「尚无重启集成用例」的 TC-022-06。
+ *
+ * <p><b>不打 {@code @Tag("integration")}</b>：它不需要任何外部密钥与服务，只起两个进程内 Spring 上下文， 十几秒跑完；打上 tag
+ * 会被默认构建排除，等于这条回归永远不执行。
  */
-@Tag("integration")
 class InteractionRestartReconciliationIT {
 
   /** 每个用例方法独立目录：同一方法内两次 start 共用它来模拟「同一台机器重启」，跨方法互不污染。 */

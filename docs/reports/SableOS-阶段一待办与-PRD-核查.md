@@ -10,7 +10,7 @@
 
 **截至 2026-12-07 复核**：扩展批次 017–034 已 17/17 完成开发验收（`specs/ROADMAP-018-034.md`），Flyway 迁到 **V20**，全量门禁 **1490 Surefire + 8 Failsafe = 1498 项全绿**。第 6、7 章登记的运行底座、对话页、工具治理、记忆候选、Skill/MCP、Hook、试跑、诊断、恢复、CLI 单次执行与产物清理均已落地。仍未交付的是：**三个运维页**（通知渠道 / 沙箱白名单 / 审计查询）、**审计按会话与 `traceId` 的查询 API**、**管理台会话搜索分页与 Markdown 渲染**、**管理台按 Agent 过滤会话**、**跨业务 Agent 委派的成功路径验收**、Persona 与知识库模块、三个 IM 入站渠道，以及第 3、4 章的留证项。
 
-**2026-12-08 二次复核**：上述缺口已大部分收口。审计按会话 / `traceId` 的查询 API、管理台通知渠道页、沙箱白名单页、记忆结构化条目（含新增的 `GET /memory/entries`）、会话页 Agent 筛选与游标翻页、跨 Agent 委派成功路径用例均已完成，并修掉 023 的并行写入死配置与一个 Windows 路径断言缺陷。集成后 `mvn -B clean verify` **1474 Surefire + 8 Failsafe = 1482 项全绿**，`vue-tsc` 零错误，`static/admin/**` 已重建。**仍缺**：管理台审计查询页（后端 API 已就绪）、Markdown 渲染、Persona 与知识库模块、三个 IM 入站渠道、第 3、4 章留证项。
+**2026-12-08 二次复核**：上述缺口已全部收口。审计按会话 / `traceId` 的查询 API、**管理台审计查询页**、通知渠道页、沙箱白名单页、记忆结构化条目（含新增的 `GET /memory/entries`）、会话页 Agent 筛选与游标翻页、**Markdown 渲染**、跨 Agent 委派成功路径用例均已完成；另修掉 023 的并行写入死配置、一个 Windows 路径断言缺陷、favicon 404，并补上 022 的 TC-022-06 重启集成用例。集成后 `mvn -B clean verify` **1476 Surefire + 8 Failsafe** 全绿，`vue-tsc` 零错误，Markdown 解析 29 项 `node:test` 全绿，`static/admin/**` 已重建。**仍缺**：Persona 与知识库模块、三个 IM 入站渠道、第 3、4 章的留证项（正式渠道收件、干净机器部署、真实 Mem0 联通）。
 
 | 核查项 | 已完成或已验证 | 仍待完成或留证 |
 | --- | --- | --- |
@@ -102,8 +102,8 @@ flowchart LR
   - 复核（2026-12-08）：**已交付**。`ToolBeanScanner`（`sableos-boot/.../tool/`）实现 `SmartInitializingSingleton`，在全部单例就绪后扫描 `sableos.tools.bean-scan.base-packages` 命中的 Bean，经 `ToolRegistry.registerAnnotated` 同一路径登记（含 `@ToolAttributes` 解析），内置工具顺序不变；同名冲突拒绝启动并点名工具名与两个来源。**显式 opt-in**：`enabled` 默认 `false`、`base-packages` 默认空 = 不扫。`ToolBeanScanStartupTest` 在完整容器里证明扫描到的 `demo_lookup` 出现在工具列表且总数 = 内置 26 + 1。
 - [ ] **真实 Mem0 联通（可选）**。使用 Mem0 Platform 或自托管服务做一次外部写入和召回。
   - 复核（2026-12-07）：`Mem0MemoryStore` 已实现并有 `ThreeBackendCompatibilityTest` 覆盖，但外部服务联通仍属可选验收，`AGENTS.md` §10 维持同口径。
-- [ ] **管理台静态资源与构建依赖**。浏览器请求 `/favicon.ico` 返回 404。`npm audit --omit=dev` 为 0，完整审计有 3 个中等级通报，均来自 `vue-tsc` 的开发依赖链。
-  - 复核（2026-12-07）：`sableos-web/src/main/frontend/index.html` 仍无 favicon 链接，`static/admin/**` 与 `resources/` 下无图标文件；重跑 `npm audit --omit=dev` 仍为 **0**，完整 `npm audit` 仍为 **3 个中等级**，来源仍是 `vue-tsc → @vue/language-core`。
+- [x] **管理台静态资源与构建依赖**。浏览器请求 `/favicon.ico` 返回 404。`npm audit --omit=dev` 为 0，完整审计有 3 个中等级通报，均来自 `vue-tsc` 的开发依赖链。
+  - 复核（2026-12-08）：**favicon 已修**——`design/assets/favicon.svg` 复制到 `sableos-web/src/main/frontend/public/favicon.svg`，`index.html` 加 `<link rel="icon" type="image/svg+xml" href="/admin/favicon.svg">`，构建产物已含该文件。`npm audit --omit=dev` 仍为 **0**；完整 `npm audit` 的 **3 个中等级**来自 `vue-tsc → @vue/language-core` 开发依赖链，**有意保留**：`vue-tsc` 是类型检查门禁，升到修复版会引入 breaking change，且不进入运行时产物。
 - [x] **清理文档漂移**。README、技术方案、需求分析、`AGENTS.md` 和官网已写成「目标 14 模块、v0.1.0 交付 9 个」。技术方案 §6.2 与 README 按当前 14 个内置工具列出。Markdown 记忆写成 `agents/<name>/MEMORY.md`，无上下文时回退 `memory/<profile>/MEMORY.md`。定时管理仍以 `/api/v2/schedules` 为主路径。`docs/images/` 的 11 张架构图改为已入库。10 份仍标 Draft 的 spec 改为 Implemented。官网不再写「文档先行」。
 
 重点证据见 [第 26 节验收](../../specs/010-lesson26-web-service/acceptance-report.md)、[第 28 节验收](../../specs/012-lesson28-scheduler-subsystem/acceptance-report.md) 和 [Markdown 记忆实现](../../sableos-memory/src/main/java/com/sableos/memory/store/MarkdownMemoryStore.java)。
@@ -156,13 +156,13 @@ flowchart LR
 
 现状（2026-12-03 口径，仅作历史快照）：`/admin` 的「会话」页和 Agent 详情里的固定会话能发消息，形态是运维表单：先选 profile 或贴会话 ID，回复是纯文本加 `role`。`ask_user` 在 `serve` / `gateway` 上是 `UnsupportedUserInteraction`，会直接失败，避免堵在 `System.in`。
 
-> 2026-12-07 复核：对话路由、网页版 `ask_user`、工具审批、等待执行边界、失败约定均已由 018 / 022 / 026 交付；**Markdown 渲染**仍缺（前端无任何 markdown 依赖，消息仍按 `white-space: pre-wrap` 纯文本输出）。
+> 2026-12-08 复核：本节全部条目已交付——对话路由、网页版 `ask_user`、工具审批、等待执行边界、失败约定由 018 / 022 / 026 交付；**Markdown 渲染**已补（零依赖 token 解析器，无 `v-html`）。
 
 - [x] **在现有管理台加对话路由。** 选 Agent、看这个 Agent 下的会话、新开一轮、接着某一条聊。构建仍进 `sableos-web` 的 `static/admin/`，由 `sableos serve` 托管。
   - 落点（2026-12-07）：`router/index.ts` 的 `/sessions` 与 `/agents/:name`（会话页签）；会话页可加载 Agent 列表（`useProfiles`）、按 `?id=` 打开指定会话、`createSessionAndOpen` 新开一条；Agent 详情页经 `getAgentSession` 进入该 Agent 的固定会话。留 `static/admin/**` 入库产物的构建方式未变。
   - 残留边界：**「看这个 Agent 下的会话」尚不能按 Agent 过滤**——`SessionsPage` 的「最近会话」列表不带 `profile` 筛选（API 的 `agent` 参数已就绪，见 6.1）。
-- [ ] **Markdown 渲染。** 用户消息和助手回复按 Markdown 显示，代码块和链接可用。
-  - 复核（2026-12-07）：未交付。`package.json` 依赖只有 `vue` + `vue-router`，无 `marked` / `markdown-it` 等；消息正文以插值渲染并配 `white-space: pre-wrap`。CLI 侧的 `AnsiMarkdownFormatter` 只服务终端，不改管理台。026 明确不涉及前端。
+- [x] **Markdown 渲染。** 用户消息和助手回复按 Markdown 显示，代码块和链接可用。
+  - 复核（2026-12-08）：**已交付。** 自实现零依赖解析器 `src/utils/markdown.ts`（token 模型，**不用 `v-html`**，模板以 `v-for` + `v-if` 逐项渲染），支持标题 / 列表 / 粗体 / 行内代码 / 围栏代码 / 链接 / 表格；链接只放行 `http:` / `https:` / `mailto:` 与相对地址，`javascript:` / `data:` / `vbscript:` 降级为纯文本；外链补 `rel="noopener noreferrer"`。用户消息仍按纯文本显示（有意为之）。流式半围栏线性降级为文本。29 项 `node:test` 全绿（含 50k 字符性能与未闭合标记不回溯）。
 - [x] **工具步骤展开。** 展示工具名、参数摘要、成功或失败、结果。不要只留一条 role 文本。
   - 落点（2026-12-07）：实时阶段由 `RunProgressPanel` 展示工具名、`argumentPreview`（`ToolExecutor:930`）、执行状态与耗时（`SessionsPage.vue:327-348`）；历史回看由 `MessageView` 的 `TOOL` 角色渲染工具名、成功 / 失败与完整输出（`SessionsPage.vue:850-859`）。`MessageView` 有意不输出模型原始调用参数，参数摘要只在实时事件里出现。
 - [x] **网页版 `ask_user`。** 模型反问时，问题出现在对话页，用户回答后回到同一次运行。等待请求按运行与会话定位，涵盖超时、重复提交和取消。无人值守的定时任务和 webhook 仍保持「不支持、立刻失败」。
@@ -187,8 +187,8 @@ flowchart LR
   - 复核（2026-12-08）：**已交付**。`NotifyChannelsPage.vue` 对接四个端点（列表 / 新建 / 更新 / 删除），重名 409、不存在 404 均带 `traceId` 与诊断入口；路由 `/notify-channels`，侧栏已加「通知渠道」。运行时实测列表端点返回 200。
 - [x] **沙箱白名单页。** 对接已有的 `/api/v1/sandbox/whitelist` 列表、查看、新增、修改、删除。文件、命令、HTTP 三类都要能管，拒绝原因在页面上看得见。
   - 复核（2026-12-08）：**已交付**。`SandboxWhitelistPage.vue` 支持三类筛选与完整 CRUD，400 拒绝原因直接展示，`sableos.sandbox.admin.enabled=false` 时提示 404；路由 `/sandbox-whitelist`。
-- [ ] **审计查询。** `llm_calls` 与 `tool_invocations` 已写入。补按会话和 `traceId` 查询的 API，以及管理台列表。带 Token 统计。第 6.5 节落地后，要能从父会话翻到子会话的账。没有查询接口之前不做只有空壳的看板。
-  - 复核（2026-12-08）：**API 已交付，管理台页面未做。** 新增 `GET /api/v1/sessions/{sessionId}/audit` 与 `GET /api/v1/audit/traces/{traceId}`（`AuditQueryApiController`）：双列表独立 `id DESC` 游标、SQL 侧分页、三态用量汇总（`null` / `0` / 正数严格区分，缓存字段不参与求和）、复用 018 `AccessAuthorizer`。运行时实测：同一会话返回 2 条模型审计 + 1 条工具审计、`totalTokens=4`、`llmLimit=1` 时分页 `nextCursor` 正确。**剩余缺口：管理台审计查询页**（前端未接这两个端点）。
+- [x] **审计查询。** `llm_calls` 与 `tool_invocations` 已写入。补按会话和 `traceId` 查询的 API，以及管理台列表。带 Token 统计。第 6.5 节落地后，要能从父会话翻到子会话的账。没有查询接口之前不做只有空壳的看板。
+  - 复核（2026-12-08）：**已交付（API + 页面）。** 新增 `GET /api/v1/sessions/{sessionId}/audit` 与 `GET /api/v1/audit/traces/{traceId}`（`AuditQueryApiController`）：双列表独立 `id DESC` 游标、SQL 侧分页、三态用量汇总（`null` / `0` / 正数严格区分，缓存字段不参与求和）、复用 018 `AccessAuthorizer`。运行时实测：同一会话返回 2 条模型审计 + 1 条工具审计、`totalTokens=4`、`llmLimit=1` 时分页 `nextCursor` 正确。管理台 `AuditPage.vue`（路由 `/audit`）提供按会话 / 按 `traceId` 双模式、两张表各自独立的上一页 / 下一页、三态用量卡片（`null` 显示「不可用」且缓存字段注明「已含在输入 Token 内，不重复计入」）与 401/403/404/400 可读失败态。
 - [x] **长期记忆的写入与清理。** 现在只有 `GET /api/v1/agents/{name}/memory`，页面只读。需求里的手动写入和清理要补 API，再补到 Agent 记忆页。`recall_memory` 仍是 Agent 工具，不做成第二个搜索框，除非写入 API 需要按关键词定位某一条。
   - 复核（2026-12-08）：**已交付**。后端在 `MemoryAdminApiController` 的写入 / 作废之外，补了 `GET /{name}/memory/entries?includeInvalidated=`（按 Agent 列出结构化条目）；`MemoryPage.vue` 新增结构化条目区（列表 / 新增 / 作废 / 候选批准·拒绝·对账），并删除了「控制台不提供任何修改入口」的旧文案。运行时实测：能读到 Agent 运行时 `save_memory` 写入的条目，手工写入返回新 `entryId`。
 
