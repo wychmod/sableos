@@ -1,17 +1,21 @@
 # SableOS 阶段一待办与 PRD 核查
 
 > 核查日期为 2026-12-01，源码基准为 `main@bbafc63` 与第 31 节实施工作区。逐份核对 `docs/class/` 根目录的 31 份资料（12 份 PPTX、19 份 Markdown），并以当前源码、Spec-Kit 任务、历史验收记录和本次实测为依据。课件配图属于资料附件。
+>
+> **2026-12-07 复核**：源码基准 `main@b39e353`（017–034 批次 17/17 已验收，Flyway V8–V20）。本轮逐条回到代码核对勾选状态，把 018–034 已交付的条目改为已勾并注明落点；未完成项保留未勾并写清缺口。复核范围仅限第 3、4、6、7 章的勾选状态与第 1、5 章的结论口径，核查项本身没有增删。
 
 ## 1. 当前结论
 
 **第 31 节三个业务 Agent 已实现并实跑。** 发布材料随本提交齐备，课程标签记为 `v0.1.0`，Maven 版本仍是 `0.1.0-SNAPSHOT`。正式渠道连续两个自然日收件，以及另一台干净机器的 30 分钟部署，没有留证。
 
+**截至 2026-12-07 复核**：扩展批次 017–034 已 17/17 完成开发验收（`specs/ROADMAP-018-034.md`），Flyway 迁到 **V20**，全量门禁 **1490 Surefire + 8 Failsafe = 1498 项全绿**。第 6、7 章登记的运行底座、对话页、工具治理、记忆候选、Skill/MCP、Hook、试跑、诊断、恢复、CLI 单次执行与产物清理均已落地。仍未交付的是：**三个运维页**（通知渠道 / 沙箱白名单 / 审计查询）、**审计按会话与 `traceId` 的查询 API**、**管理台会话搜索分页与 Markdown 渲染**、**管理台按 Agent 过滤会话**、**跨业务 Agent 委派的成功路径验收**、Persona 与知识库模块、三个 IM 入站渠道，以及第 3、4 章的留证项。
+
 | 核查项 | 已完成或已验证 | 仍待完成或留证 |
 | --- | --- | --- |
-| 运行时与管理面 | Provider、ReAct、会话与记忆、Tool 与 MCP stdio、应用层白名单、定时任务、出站 Webhook、REST、Vue 管理台和动态 Agent 管理已落地。调度页通过浏览器复测 | 正式外部投递与剩余验收见第 3、4 节 |
-| Maven 构建 | `mvn clean verify` 通过 662 项，0 失败、0 错误、0 跳过，生成 `sableos-boot-0.1.0-SNAPSHOT.jar` | OWASP 依赖扫描按仓库配置由 CI 独立执行，本次本地构建跳过 |
+| 运行时与管理面 | Provider、ReAct、会话与记忆、Tool 与 MCP（stdio + Streamable HTTP）、应用层白名单、定时任务、出站 Webhook、REST、Vue 管理台、动态 Agent 管理，以及 018–034 的运行事件、工具治理、交互审批、委派、文件保护、Hook、试跑、诊断、故障恢复与产物清理已落地。调度页通过浏览器复测 | 正式外部投递与剩余验收见第 3、4 节；运维面三个页面见第 6.4 节 |
+| Maven 构建 | `mvn -B clean verify` 通过 **1490 Surefire + 8 Failsafe**，0 失败、0 错误、0 跳过，生成 `sableos-boot-0.1.0-SNAPSHOT.jar` | OWASP 依赖扫描按仓库配置由 CI 独立执行，本次本地构建跳过 |
 | 真实模型和运行验收 | 9 项集成测试全部通过。三个 Demo 使用指定模型、真实数据源与本机 Webhook 接收器跑通。并发 200 路全部返回 200，上游故障返回 503，上游超时约 60 秒返回 504 | 见第 3、4 节剩余验收 |
-| Spec-Kit 留证 | 既有 14 个 feature 的独立验收报告齐备，第 31 节另有规格和实测报告 | 第 31 节正式发布任务待完成 |
+| Spec-Kit 留证 | 33 个 feature 目录，018–034 各带验收报告（022、029、032、033 无 `tasks.md`，以验收报告为准） | 第 31 节正式发布任务待完成；022 三项用例缺独立自动化证据 |
 | 首版发布 | 发布材料已写入本提交：许可证、贡献指南、第 32 节、文档口径和官网。可执行文件仍是 `sableos-boot-0.1.0-SNAPSHOT.jar`，课程标签记为 `v0.1.0` | 正式渠道连续两日收件、另一台干净机器的 30 分钟部署没有留证 |
 
 构建配置与公开发布记录见 [根 POM](../../pom.xml)、[CI](../../.github/workflows/ci.yml)、[项目官网](https://wychmod.github.io/sableos/)、[GitHub Tags](https://github.com/wychmod/sableos/tags)、[GitHub Releases](https://github.com/wychmod/sableos/releases)。
@@ -80,6 +84,8 @@ flowchart LR
 
 三套定义、安装步骤与本地定时对账见 [Demo 快速开始](../../examples/lesson31/README.md) 和 [第 31 节验收](../../specs/016-lesson31-demos/acceptance-report.md)。
 
+> 2026-12-07 复核：两项仍无留证，代码侧无新增交付可替代它们（连续两日真实收件与干净机器部署都只能由发布执行人留证）。
+
 - [ ] **正式时段收件**。确认目标 Webhook 接收地址及企业群格式。连续两个自然日核实 08:00 天气、09:00 科技日报、09:30 GitHub 日报，每次只收到一条并能与审计对上。
 - [ ] **干净机器部署**。从另一台干净机器按快速开始做 30 分钟部署验收。打上 `v0.1.0` 不代替这项留证。
 - [x] **更新第 32 节收官材料**。课件收官叙述改为三个 Agent。根目录已有 `LICENSE`（Apache-2.0）和 `CONTRIBUTING.md`。
@@ -88,9 +94,14 @@ flowchart LR
 
 ## 4. 实跑与验收补档
 
+> 2026-12-07 复核：三项均未完成，缺口与原记录一致，逐项复核结果见下。
+
 - [ ] **独立 Java 工具扩展**。课件要求业务 `@Tool` Bean 能被自动发现。当前启动配置显式登记内置工具，自定义工具可用 `ToolRegistry.registerAnnotated` 登记。仍需确认自动发现口径并补一次独立 Java 工具的真模型演示。
+  - 复核（2026-12-07）：`ToolConfiguration` 仍是逐行 `registry.registerAnnotated(new XxxTools(...))`（`:260-285`），全仓无 `getBeansWithAnnotation` 扫描，口径未变；021 的 `@ToolAttributes` 只解决属性声明，不涉及自动发现。
 - [ ] **真实 Mem0 联通（可选）**。使用 Mem0 Platform 或自托管服务做一次外部写入和召回。
+  - 复核（2026-12-07）：`Mem0MemoryStore` 已实现并有 `ThreeBackendCompatibilityTest` 覆盖，但外部服务联通仍属可选验收，`AGENTS.md` §10 维持同口径。
 - [ ] **管理台静态资源与构建依赖**。浏览器请求 `/favicon.ico` 返回 404。`npm audit --omit=dev` 为 0，完整审计有 3 个中等级通报，均来自 `vue-tsc` 的开发依赖链。
+  - 复核（2026-12-07）：`sableos-web/src/main/frontend/index.html` 仍无 favicon 链接，`static/admin/**` 与 `resources/` 下无图标文件；重跑 `npm audit --omit=dev` 仍为 **0**，完整 `npm audit` 仍为 **3 个中等级**，来源仍是 `vue-tsc → @vue/language-core`。
 - [x] **清理文档漂移**。README、技术方案、需求分析、`AGENTS.md` 和官网已写成「目标 14 模块、v0.1.0 交付 9 个」。技术方案 §6.2 与 README 按当前 14 个内置工具列出。Markdown 记忆写成 `agents/<name>/MEMORY.md`，无上下文时回退 `memory/<profile>/MEMORY.md`。定时管理仍以 `/api/v2/schedules` 为主路径。`docs/images/` 的 11 张架构图改为已入库。10 份仍标 Draft 的 spec 改为 Implemented。官网不再写「文档先行」。
 
 重点证据见 [第 26 节验收](../../specs/010-lesson26-web-service/acceptance-report.md)、[第 28 节验收](../../specs/012-lesson28-scheduler-subsystem/acceptance-report.md) 和 [Markdown 记忆实现](../../sableos-memory/src/main/java/com/sableos/memory/store/MarkdownMemoryStore.java)。
@@ -101,12 +112,12 @@ flowchart LR
 | --- | --- | --- |
 | Persona 与知识库 | 两个规划模块尚未加入 Maven | 交付 Persona 预设和 CRUD，以及知识库的解析、切分、索引和检索。 |
 | 企业 IM 入站 | 已有 CLI，`gateway` 可启动。当前通用 Webhook 提供出站通知 | 补飞书、企微、钉钉入站适配器，验证收消息、路由、回复和重连。按需补专用通知适配器和管理页。 |
-| 认证与治理 | 管理面目前依靠外部访问边界。已有 Profile 工具选择和应用层白名单 | 补认证、授权、SSO、RBAC、多租户与 Tool Policy。涉及执行不可信代码时，增加容器或 microVM 隔离。 |
-| 审计查询 | 模型和工具调用已落库，支持 traceId 关联 | 查询 API、管理台看板与 Token 统计见第 6 节「运维面配齐」。 |
-| 交互体验 | Web 当前同步返回。使用面已支持显式新开，默认粘性会话继续复用 | 会话列表分页与搜索、流式、对话页及配套体验见第 6 节。 |
-| 主会话派发子会话 | 一条粘性会话既接人又干活。需求把 Agent 间任务委托放在核心阶段之外 | 见第 6.5 节。主会话保持粘性，工单派到独立子会话，审计落在子会话上。 |
+| 认证与治理 | 管理面目前依靠外部访问边界。已有 Profile 工具选择和应用层白名单；018 起具备运行级 `security.mode` + Bearer 令牌与 `AccessAuthorizer`，021 起具备执行期授权交集，029 起具备 Hook 收窄 | 补 SSO、RBAC、多租户与 Tool Policy。涉及执行不可信代码时，增加容器或 microVM 隔离。 |
+| 审计查询 | 模型和工具调用已落库，支持 traceId 关联；018 起可按 `runId` 读取运行审计，023 起可按工单下钻子运行审计 | 按会话和 `traceId` 的查询 API 与管理台列表、Token 统计见第 6.4 节（**仍未交付**）。 |
+| 交互体验 | Web 同步 `POST` 保留原有信封与 60 秒上限；018 起提供 SSE 运行事件、唯一终态与取消，022 起支持提问与审批等待，管理台会话页与 Agent 详情页已消费同一套事件 | 管理台会话列表的分页 / 搜索与 Markdown 渲染见第 6.1、6.3 节（**仍未交付**）。 |
+| 主会话派发子会话 | 023 已交付同一 Agent 的只读同步工单、独立子会话 / 子运行、父会话回摘要、子运行审计下钻与 022 交互路由；跨 Agent / 异步 / 并行写入三项门禁默认关闭 | 条件门禁的开启验收、跨业务 Agent 委派见第 6.5 节。 |
 | 会话并发与多副本 | 同一会话写入有进程内串行化，SQLite 首次并发建会话和 200 路本地并发已验。调度器、注册表和文件监听基于单实例 | 多副本上线前补跨实例数据库更新保护，验证任务全局只跑一次、会话不丢更新和 Agent 注册可同步。 |
-| 依赖升级 | 当前锁定 Spring Boot 3.5.16 | 按项目路线单独立项迁移 Boot 4，联动 Spring AI、springdoc 和测试栈，复核依赖覆盖与抑制。 |
+| 依赖升级 | 当前锁定 Spring Boot 3.5.16，Spring Framework 6.2.x 的 6 条 CVSS≥8 CVE 以抑制放行 | 按项目路线单独立项迁移 Boot 4，联动 Spring AI、springdoc 和测试栈，复核依赖覆盖与抑制；抑制移除条件 = 迁移落地。 |
 
 治理与技术债依据见 [技术债清单](../TECH_DEBT.md)、[项目路线图](../../README.md#路线图) 和 [技术方案](../TechnicalSolution.md)。
 
@@ -121,28 +132,45 @@ flowchart LR
 - [x] **定身份方案并写成 spec。** 粘性默认保留：定时任务（`scheduler`）和管理台固定会话（`admin:console:<name>`）继续一条积上下文。使用面另加实例维度，拼接仍只在 `SessionManager.sessionId` 一处。既有三元组 id 要能继续打开。
 - [x] **能显式新开一条。** 同一 channel、user、profile 下可再有一条独立历史；旧的留着可查。归档后可以新开，而不是又回到被归档的那条。
 - [ ] **列表分得清。** `GET /api/v1/sessions` 与 `sableos session list` 能区分同一 Agent 下的多条。会话变多后补分页和服务端搜索（现在只取最近 100 条），管理台会话页和对话页共用。
+  - 复核（2026-12-07）：**API 与 CLI 已交付，管理台未接。** `GET /api/v1/sessions/search` 支持 `keyword` / `agent` / `status` / `activeAfter` / `activeBefore` / `cursor` / `limit`（`SessionApiController:194`）；`sableos session list` 支持 `--agent` / `--status` / `--keyword` / `--since` / `--until` / `--limit` / `--cursor`（`SessionListCommand`），026 验收覆盖。`SessionsPage.vue:145` 仍只调无参 `listSessions()`，管理台没有搜索与翻页入口——剩余缺口仅此一处。
 - [x] **CLI 能新开一轮。** `sableos chat --new` 新开一条，`--session <id>` 继续指定的一条。活动的粘性会话在不带这两个参数时仍被接着用。
 - [x] **改测试口径。** `SessionManagerTest` 里「同一三元组永远同一条」改成「默认粘性，显式新开才是另一条」。有迁移或兼容测试证明旧 id 仍能读。
 
 ### 6.2 流式
 
-现状：发消息是同步 `POST`，前端干等到整段回复（最长约 60 秒）。需求文档把流式放在扩展阶段，第 32 节的触发信号是「交互体验成为瓶颈」。没有 SSE / WebSocket。
+现状（2026-12-03 口径，仅作历史快照）：发消息是同步 `POST`，前端干等到整段回复（最长约 60 秒）。需求文档把流式放在扩展阶段，第 32 节的触发信号是「交互体验成为瓶颈」。没有 SSE / WebSocket。
 
-- [ ] **发消息增加 SSE。** 同步 `POST .../messages` 继续用现有响应契约。运行时提供统一事件，至少包含文本增量、工具开始、工具结果、完成与失败。事件用 `runId`、`sessionId`、`traceId` 和事件序号关联，可与原有模型及工具审计对账。
-- [ ] **失败、超时和取消有明确终态。** 每次运行只记录一个终态。定义 SSE 断开和主动取消各自的行为，验证模型读取、工具和会话写入如何收尾。同步调用继续沿用 60 秒上限和 504 语义。
-- [ ] **页面边生成边显示。** 管理台会话页和第 6.3 节的对话页消费同一套事件。有脚本消费需求时，CLI 可直接把该事件序列输出为 JSON Lines。
+> 2026-12-07 复核：三条均已由 **018（V8）** 交付，验收见 [018 验收报告](../../specs/018-live-run-events/acceptance-report.md)。
+
+- [x] **发消息增加 SSE。** 同步 `POST .../messages` 继续用现有响应契约。运行时提供统一事件，至少包含文本增量、工具开始、工具结果、完成与失败。事件用 `runId`、`sessionId`、`traceId` 和事件序号关联，可与原有模型及工具审计对账。
+  - 落点（2026-12-07）：`RunEvent` / `RunEventType` / `RunEventBus` / `RunEventSink` 提供统一事件；`GET /api/v1/runs/{runId}/events` 走 SSE，`POST .../runs/stream` 为发起入口；事件按 `runId` / `sessionId` / `traceId` / 单调序号关联，`llm_calls` 与 `tool_invocations` 按 `runId` 对账；同步 `POST .../messages` 契约未变。
+- [x] **失败、超时和取消有明确终态。** 每次运行只记录一个终态。定义 SSE 断开和主动取消各自的行为，验证模型读取、工具和会话写入如何收尾。同步调用继续沿用 60 秒上限和 504 语义。
+  - 落点（2026-12-07）：`RunStore` 单终态条件 CAS（仅 `ACCEPTED`/`RUNNING`/`WAITING_INPUT` 可写终态）；`RunCoordinator` 唯一 `RUN_TERMINAL`；断线只摘订阅不取消运行，取消走 `POST /api/v1/runs/{runId}/cancel`；截止时间在 `accept` 固定。
+- [x] **页面边生成边显示。** 管理台会话页和第 6.3 节的对话页消费同一套事件。有脚本消费需求时，CLI 可直接把该事件序列输出为 JSON Lines。
+  - 落点（2026-12-07）：管理台 `SessionsPage.vue` / `AgentDetailPage.vue` 经 `streamSessionRun` / `streamAgentSessionRun` 消费 SSE，`RunProgressPanel` 实时渲染；CLI 侧由 **026** 的 `RunEventRenderer` 渲染进度，**033** 的 `sableos run --output jsonl` 输出 JSON Lines（`SingleRunOutputWriter`）。
 
 ### 6.3 对话页
 
-现状：`/admin` 的「会话」页和 Agent 详情里的固定会话能发消息，形态是运维表单：先选 profile 或贴会话 ID，回复是纯文本加 `role`。`ask_user` 在 `serve` / `gateway` 上是 `UnsupportedUserInteraction`，会直接失败，避免堵在 `System.in`。
+现状（2026-12-03 口径，仅作历史快照）：`/admin` 的「会话」页和 Agent 详情里的固定会话能发消息，形态是运维表单：先选 profile 或贴会话 ID，回复是纯文本加 `role`。`ask_user` 在 `serve` / `gateway` 上是 `UnsupportedUserInteraction`，会直接失败，避免堵在 `System.in`。
 
-- [ ] **在现有管理台加对话路由。** 选 Agent、看这个 Agent 下的会话、新开一轮、接着某一条聊。构建仍进 `sableos-web` 的 `static/admin/`，由 `sableos serve` 托管。
+> 2026-12-07 复核：对话路由、网页版 `ask_user`、工具审批、等待执行边界、失败约定均已由 018 / 022 / 026 交付；**Markdown 渲染**仍缺（前端无任何 markdown 依赖，消息仍按 `white-space: pre-wrap` 纯文本输出）。
+
+- [x] **在现有管理台加对话路由。** 选 Agent、看这个 Agent 下的会话、新开一轮、接着某一条聊。构建仍进 `sableos-web` 的 `static/admin/`，由 `sableos serve` 托管。
+  - 落点（2026-12-07）：`router/index.ts` 的 `/sessions` 与 `/agents/:name`（会话页签）；会话页可加载 Agent 列表（`useProfiles`）、按 `?id=` 打开指定会话、`createSessionAndOpen` 新开一条；Agent 详情页经 `getAgentSession` 进入该 Agent 的固定会话。留 `static/admin/**` 入库产物的构建方式未变。
+  - 残留边界：**「看这个 Agent 下的会话」尚不能按 Agent 过滤**——`SessionsPage` 的「最近会话」列表不带 `profile` 筛选（API 的 `agent` 参数已就绪，见 6.1）。
 - [ ] **Markdown 渲染。** 用户消息和助手回复按 Markdown 显示，代码块和链接可用。
-- [ ] **工具步骤展开。** 展示工具名、参数摘要、成功或失败、结果。不要只留一条 role 文本。
-- [ ] **网页版 `ask_user`。** 模型反问时，问题出现在对话页，用户回答后回到同一次运行。等待请求按运行与会话定位，涵盖超时、重复提交和取消。无人值守的定时任务和 webhook 仍保持「不支持、立刻失败」。
-- [ ] **计划和工具审批。** 在网页版 `ask_user` 的等待机制上增加审批类型。审批记录绑定本次运行、请求和具体动作，展示计划或待执行工具及参数摘要。批准后重新校验工具权限与白名单，拒绝、过期或取消时结束该请求。已认证的审批人身份和权限复用第 5 节的治理能力，执行时限与等待时限在专项规格中明确。
-- [ ] **等待与继续的执行边界。** 当前同步调用最长 60 秒，`AgentService` 在整轮持有会话锁。交互运行需要可恢复的等待状态，避免等待人类时占住同步请求或会话锁。继续时校验仍是同一待处理请求，并延续同一会话的写入串行化。验证超时、归档或重复答复时的处理。
-- [ ] **沿用现有失败约定。** 空态、发送中、超长输入（32768 字符）、错误文案与 `traceId` 诊断，和现在的会话页一致。
+  - 复核（2026-12-07）：未交付。`package.json` 依赖只有 `vue` + `vue-router`，无 `marked` / `markdown-it` 等；消息正文以插值渲染并配 `white-space: pre-wrap`。CLI 侧的 `AnsiMarkdownFormatter` 只服务终端，不改管理台。026 明确不涉及前端。
+- [x] **工具步骤展开。** 展示工具名、参数摘要、成功或失败、结果。不要只留一条 role 文本。
+  - 落点（2026-12-07）：实时阶段由 `RunProgressPanel` 展示工具名、`argumentPreview`（`ToolExecutor:930`）、执行状态与耗时（`SessionsPage.vue:327-348`）；历史回看由 `MessageView` 的 `TOOL` 角色渲染工具名、成功 / 失败与完整输出（`SessionsPage.vue:850-859`）。`MessageView` 有意不输出模型原始调用参数，参数摘要只在实时事件里出现。
+- [x] **网页版 `ask_user`。** 模型反问时，问题出现在对话页，用户回答后回到同一次运行。等待请求按运行与会话定位，涵盖超时、重复提交和取消。无人值守的定时任务和 webhook 仍保持「不支持、立刻失败」。
+  - 落点（2026-12-07）：**022（V11）**。`GET /api/v1/sessions/{id}/waiting` 定位等待请求，`POST /api/v1/interactions/{requestId}/respond` 答复；`InteractionDrawer.vue` 与 `useRunInteractions` 负责呈现与提交；重复决策幂等、超时 `EXPIRED`、取消 `CANCELLED`；`ToolExecutor` 在 `cli_run` 或 `unattended=true` 时快速失败、零等待行（033 复用该路径）。
+- [x] **计划和工具审批。** 在网页版 `ask_user` 的等待机制上增加审批类型。审批记录绑定本次运行、请求和具体动作，展示计划或待执行工具及参数摘要。批准后重新校验工具权限与白名单，拒绝、过期或取消时结束该请求。已认证的审批人身份和权限复用第 5 节的治理能力，执行时限与等待时限在专项规格中明确。
+  - 落点（2026-12-07）：`InteractionType.APPROVAL` + `ExecutionPhase` 状态机；审批记录绑定 `runId` / `requestId` / `toolName` / `logicalTarget` / `resolvedTarget` / `targetVersion` / `paramsHash` / `paramsSummary`；`ToolExecutor#executeApproved` 按取消 → 授权 → 目标版本 / 参数 → 沙箱 → `DISPATCHING` 顺序复检；审批人按 `InteractionPolicy.approverRoles()` 判定。
+  - 残留缺口：**022 验收报告自己标注 TC-022-02 / 03 / 06「尚无独立自动化用例」**，`ToolExecutorApprovalTest` 只覆盖「目标解析失败即拒」与「批准后回写 `tool_invocations.id`」两点，批准后漂移与非重启对账仍缺断言。详见 `AGENTS.md` §10-A 的「022 验收留证缺口」。
+- [x] **等待与继续的执行边界。** 当前同步调用最长 60 秒，`AgentService` 在整轮持有会话锁。交互运行需要可恢复的等待状态，避免等待人类时占住同步请求或会话锁。继续时校验仍是同一待处理请求，并延续同一会话的写入串行化。验证超时、归档或重复答复时的处理。
+  - 落点（2026-12-07）：`RunCoordinator.markWaiting` 把运行切 `WAITING_INPUT` 并暂停活动预算，工作线程立即退出、**释放会话锁**；恢复时按剩余活动预算刷新本段截止；等待中会话拒绝新运行（409）；`SuspendedRunState` 持久化挂起快照供重启恢复（重启对账的自动化留证仍见上一条）。
+- [x] **沿用现有失败约定。** 空态、发送中、超长输入（32768 字符）、错误文案与 `traceId` 诊断，和现在的会话页一致。
+  - 落点（2026-12-07）：`ApiConstraints.MAX_MESSAGE_CHARS = 32 * 1024` 与前端 `MAX_MESSAGE_CHARS = 32_768` 同口径（`SessionsPage.vue:34` / `AgentDetailPage.vue:44`），超限在提交前拦下并显示计数；空态、发送中态与 `ErrorState` 未变；各错误条均带 `traceId` 与「诊断」入口。
 
 对话页可直接复用第 6.1 节已交付的显式新建和指定会话能力。列表分页、服务端搜索、流式展示与交互等待由对应待办补齐。
 
@@ -150,10 +178,16 @@ flowchart LR
 
 接口或落库已经有、管理台还不能管的项。
 
+> 2026-12-07 复核：四项**均未完成**——后端接口在，管理台页面或查询接口缺。`router/index.ts` 至今只有 8 条路由（总览 / 会话 / Agents / 定时任务 / Agent 诊断 / Agent 详情 / 工具 / 记忆），前端对 `notify-channels`、`sandbox/whitelist`、`audit` 零引用。
+
 - [ ] **通知渠道页。** 对接已有的 `GET/POST /api/v1/notify-channels` 与 `PUT/DELETE /api/v1/notify-channels/{name}`。核心阶段类型仍是 webhook，域名仍走 `http.allowed_domains`。企业微信 / 飞书 / 钉钉专用适配器仍归上一节「企业 IM 入站」，不塞进这一页。
+  - 复核（2026-12-07）：`NotifyChannelApiController` 四个端点齐备（`@RequestMapping("/api/v1/notify-channels")`），前端无页面、无调用。
 - [ ] **沙箱白名单页。** 对接已有的 `/api/v1/sandbox/whitelist` 列表、查看、新增、修改、删除。文件、命令、HTTP 三类都要能管，拒绝原因在页面上看得见。
+  - 复核（2026-12-07）：`SandboxWhitelistController` 已在 `sableos-web/sandbox/`（`@RequestMapping("/api/v1/sandbox/whitelist")`），前端无页面、无调用。
 - [ ] **审计查询。** `llm_calls` 与 `tool_invocations` 已写入。补按会话和 `traceId` 查询的 API，以及管理台列表。带 Token 统计。第 6.5 节落地后，要能从父会话翻到子会话的账。没有查询接口之前不做只有空壳的看板。
+  - 复核（2026-12-07）：**按会话 / `traceId` 的查询 API 未实现**，全仓只有 `GET /api/v1/runs/{runId}/audit`（`RunApiController:179`）与 `GET /api/v1/work-orders/{id}/audit`（`WorkOrderApiController:60`），两者都以 `runId` / 工单为键。第 6.5 节的父→子下钻已由 023 的工单审计视图满足，「从主会话翻」仍需先有这个查询接口。
 - [ ] **长期记忆的写入与清理。** 现在只有 `GET /api/v1/agents/{name}/memory`，页面只读。需求里的手动写入和清理要补 API，再补到 Agent 记忆页。`recall_memory` 仍是 Agent 工具，不做成第二个搜索框，除非写入 API 需要按关键词定位某一条。
+  - 复核（2026-12-07）：**API 已由 027 交付，页面仍未接。** `MemoryAdminApiController` 提供 `POST /{name}/memory/entries`（`createEntry`，`MemoryAdminApiController:122`）与 `DELETE /{name}/memory/entries/{entryId}`（`invalidateEntry`，`:146`）。`MemoryPage.vue:170` 仍写「控制台不提供任何修改入口」，只调 `getAgentMemory`。剩余缺口仅前端。另：`GET /api/v1/memory` 全局端点已在第 30 节移除，改 `GET /api/v1/agents/{name}/memory`，原描述前半句已过时。
 
 ### 6.5 主会话派发子会话
 
@@ -161,91 +195,146 @@ flowchart LR
 
 依赖第 6.1 节的显式新建。定时任务的 `scheduler` 会话和管理台的 `admin:console:<name>` 继续是粘性单会话，不自动变成总管。
 
-- [ ] **工单与子会话。** 主会话仍是现有粘性三元组，只负责接话、决定是否开工、收回摘要。每张工单新建一条 `sessions` 行，记下父会话 id 和工单 id。id 拼接仍只在 `SessionManager`。子会话走现有 `AgentService.process`，可以用同一个 Profile。
-- [ ] **摘要回主会话，正文留在子会话。** 主会话历史只留工单、子会话 id 和结果摘要。子会话的 `messages_json` 不抄回主会话。
-- [ ] **审计落在子会话。** `llm_calls` 与 `tool_invocations` 继续按 `session_id` 记账，因此记在子会话上。补父会话到子会话的关联，供第 6.4 节从主会话翻到这些账。不另建一套审计表。
-- [ ] **主会话工具收窄，子会话按委派权限执行。** 主会话只可直接派工、查状态和收摘要。子会话工具范围由明确的委派授权与子会话 Profile、沙箱共同约束。主会话的直接执行工具集与委派授权分别配置。首版先验收同一业务 Agent 内的只读委派。
-- [ ] **工单运行边界。** 记录子运行状态、实际 token 用量和超时或取消结果。工单内相关审计可从父会话追到子运行。并行工单设槽位上限，涉及文件或命令的并行工单须先分配各自的工作目录并纳入沙箱白名单。
-- [ ] **问人回到主会话。** 子会话的提问或审批复用第 6.3 节的等待机制，由主会话呈现。定时和 webhook 触发的子会话仍保持「不支持、立刻失败」。
-- [ ] **外层产品另立。** 本项不做 GitHub / 飞书监听、主动巡检和 Watchdog。那些仍归第 5 节的企业 IM 与后续扩展。
+> 2026-12-07 复核：前六条已由 **023（V12）** 交付并通过验收；「外层产品另立」是范围声明，已完成；「跨业务 Agent 委派」有门禁骨架但未验收，仍为后续项。
+
+- [x] **工单与子会话。** 主会话仍是现有粘性三元组，只负责接话、决定是否开工、收回摘要。每张工单新建一条 `sessions` 行，记下父会话 id 和工单 id。id 拼接仍只在 `SessionManager`。子会话走现有 `AgentService.process`，可以用同一个 Profile。
+  - 落点（2026-12-07）：`work_orders` 表同时记 `parentRunId` / `parentSessionId` / `childRunId` / `childSessionId`（`WorkOrder`）；子会话 id 由 `SessionManager.childSessionId` 单点生成（`DefaultDelegationServiceImpl:272`），子运行走 `AgentService`。
+- [x] **摘要回主会话，正文留在子会话。** 主会话历史只留工单、子会话 id 和结果摘要。子会话的 `messages_json` 不抄回主会话。
+  - 落点（2026-12-07）：`WorkOrderOutcome.summaryForParent` 只带脱敏摘要；`DelegationService` 契约明写「绝不回灌子会话原始历史」；摘要经 `SensitiveDataSanitizer` 且按 `summaryMaxChars` 截断。
+- [x] **审计落在子会话。** `llm_calls` 与 `tool_invocations` 继续按 `session_id` 记账，因此记在子会话上。补父会话到子会话的关联，供第 6.4 节从主会话翻到这些账。不另建一套审计表。
+  - 落点（2026-12-07）：审计仍走既有两表按 `session_id` / `runId` 记账，未另建表；父→子关联由 `work_orders` 承载，`WorkOrderAuditView` + `GET /api/v1/work-orders/{id}/audit` 按子 `runId` 下钻、零串账（验收 TC-023-01）。
+- [x] **主会话工具收窄，子会话按委派权限执行。** 主会话只可直接派工、查状态和收摘要。子会话工具范围由明确的委派授权与子会话 Profile、沙箱共同约束。主会话的直接执行工具集与委派授权分别配置。首版先验收同一业务 Agent 内的只读委派。
+  - 落点（2026-12-07）：`Profile.delegation().delegatableTools()` 与直调工具集分开配置（`AgentLoader:324-334`）；`DelegationPolicy.resolveGrant` 求「父可委派池 ∩ 目标声明 ∩ 工单请求 ∩ 目录可用」三方交集，v1 硬过滤为 `readOnly && sideEffectClass == READ_ONLY`（交互场景额外放行 `ask_user`）。
+- [x] **工单运行边界。** 记录子运行状态、实际 token 用量和超时或取消结果。工单内相关审计可从父会话追到子运行。并行工单设槽位上限，涉及文件或命令的并行工单须先分配各自的工作目录并纳入沙箱白名单。
+  - 落点（2026-12-07）：`WorkOrder` 记 `status` / `promptTokens` / `completionTokens` / `totalTokens` / `budgetMs` / `activeDurationMs` / `errorMessage`；`DelegationQuotaManager` 设单父运行并发槽位与全局槽位；父取消级联子取消（TC-023-03）。**工作目录分配未启用**——`DelegationGrant.workspaceId` 在 v1 只读路径恒为 `null`，`parallel-write-enabled` 门禁虽已定义但代码里没有分支读取它，实际依赖 v1 只读硬过滤保证不并发写。
+- [x] **问人回到主会话。** 子会话的提问或审批复用第 6.3 节的等待机制，由主会话呈现。定时和 webhook 触发的子会话仍保持「不支持、立刻失败」。
+  - 落点（2026-12-07）：`ChildInteractionRouter` 的 `onChildWaiting` / `onChildResumed` 把子运行 `WAITING_INPUT` 映射到工单与父运行同步等待、按原剩余预算恢复；`isInteractiveSupported` 对定时 / 无交互入口恒 `false`，子运行快速失败且零等待行（TC-023-04）。
+- [x] **外层产品另立。** 本项不做 GitHub / 飞书监听、主动巡检和 Watchdog。那些仍归第 5 节的企业 IM 与后续扩展。
+  - 复核（2026-12-07）：范围声明，023 未越界；企业 IM 入站仍在第 5 章未开工。
 - [ ] **跨业务 Agent 委派（后续）。** 同一 Agent 内的子会话跑通后，再允许把检索或分析交给另一个命名 Agent。独立规格明确可委派对象、可传递数据、工具权限与取消归属，复用父子运行关系、独立会话和现有审计。
+  - 复核（2026-12-07）：**门禁骨架已在，但未验收。** `cross-agent-enabled` 默认 `false`，`DelegationPolicy.requireTarget` 已实现目标解析与 `allowed_targets` 授权、`filterTaskData` 按白名单过滤任务数据（`DelegationPolicyTest#taskDataFilteredByAllowedFields`）；现有测试只覆盖「门禁关闭即拒」与「门禁开启但目标未授权仍拒」两条负向路径，**门禁全开后的成功委派没有任何用例**。按本条的验收判据（可委派对象 / 可传递数据 / 工具权限 / 取消归属）仍未达标。
 
 ## 7. MewCode Java 对照新增及补充待办
 
 > 核查日期为 2026-12-03，SableOS 基准为 `main@971bb3b`。17 项能力作为扩展阶段待办，已有条目在原节补充。建议先做上下文预算和运行事件，再基于运行事件交付 Web 提问与审批。运维侧可用现有日报 Agent 验收「查看实际配置 → 试跑 → 检查输出和目标渠道」。第 3 节的首版发布留证独立推进。[需求分析](../DemandAnalysis.md) · [技术方案](../TechnicalSolution.md)
+>
+> **2026-12-07 复核**：17 项均已随 017–034 批次交付（下表「复核」列）。表中「当前能力」一列是 2026-12-03 的描述，保留为历史口径；以此后逐条的落点为准。
 
 ### 7.1 功能索引与兼容性核查
 
-| 序号 | 功能 | 当前能力、需要处理的边界与跟踪位置 |
-| --- | --- | --- |
-| 1 | 流式输出与运行进度 | **合并已有待办。** 第 6.2 节补统一事件、终态和取消。同步 API 保留响应信封、60 秒执行上限与 504 语义。 |
-| 2 | 长对话与大结果管理 | **新增。** 当前按消息条数截取。新增 token 预算、结果引用和可恢复摘要，保留会话身份、原始历史与审计。见第 7.2 节。 |
-| 3 | 模型接入增强 | **扩展。** 复用现有 OpenAI 兼容、DashScope 和 Mock 路由与用量审计。补结构化消息、模型窗口和缓存用量，按需求评估新协议。见第 7.2、7.5 节。 |
-| 4 | 工具按需发现与并行 | **扩展。** 当前 Profile 过滤可见工具，ReAct 顺序调度。发现前补执行权限检查，仅并行相互独立的只读工具。见第 5、7.3 节。 |
-| 5 | Web 提问与审批 | **合并已有待办并扩展。** 复用 CLI `ask_user` 的交互接口。审批复用 Web 等待机制和第 5 节的身份授权，处理同步超时与会话锁。见第 6.3 节。 |
-| 6 | 子 Agent 委派 | **合并已有待办并扩展。** 复用规格 017 建子会话。先做同一 Agent 内的工单，再评估跨 Agent 委派及权限。见第 6.5 节。 |
-| 7 | 任务清单与团队协作 | **扩展。** 当前 `todo_write` 是会话内存中的全量清单。保留替换语义，逐步增加持久化、负责人、依赖和共享状态。见第 7.7 节。 |
-| 8 | 文件编辑保护与回退 | **扩展。** 复用现有文件工具、`multi_edit` 和沙箱。补读后版本校验、预览和回退，按需加任务 worktree。见第 7.6 节。 |
-| 9 | CLI 与会话体验 | **合并已有待办并扩展。** 复用 `chat --new`、`--session` 和第 6.1 节的搜索，补会话选择、命令和终端交互。见第 7.8 节。 |
-| 10 | 自动记忆 | **扩展。** 复用长期记忆后端及第 6.4 节的运维能力，补候选提取、时效和按需召回。见第 7.5 节。 |
-| 11 | Skill 与 MCP 扩展 | **扩展。** 分发保留现有软链接绑定，远端 MCP 保留对 stdio 的支持。见第 7.4 节。 |
-| 12 | 生命周期 Hook | **新增。** 当前已有固定运行与审计路径。增加可配置扩展点，并明确与权限、白名单及失败审计的关系。见第 7.9 节。 |
-| 13 | 上线前试跑 | **细化已有规划。** 将试跑做成可验证的发布前步骤。用临时会话生成预览，通知走测试接收器，写入走明确的试跑策略。见第 7.10 节。 |
-| 14 | 配置和依赖诊断 | **扩展。** 在现有 `status` 基础上展示 Agent 实际生效的配置、Skill 及依赖状态，复用第 7.4 节的 MCP 连接信息。见第 7.10 节。 |
-| 15 | 模型故障按原因恢复 | **扩展。** 当前 Provider 失败会留审计并上抛。按限流、上下文超长、输出截断分别恢复，沿用执行时限与审计。见第 7.5 节。 |
-| 16 | CLI 单次执行 | **扩展。** 在一次性 REST 调用之外增加脚本入口，复用第 6.2 节的运行事件与终态。见第 7.8 节。 |
-| 17 | 临时产物保留与清理 | **新增。** 给试跑产物、工具结果缓存和任务快照设保留期，支持清理预览。见第 7.11 节。 |
+| 序号 | 功能 | 当前能力（2026-12-03 口径）、需要处理的边界与跟踪位置 | 复核（2026-12-07） |
+| --- | --- | --- | --- |
+| 1 | 流式输出与运行进度 | **合并已有待办。** 第 6.2 节补统一事件、终态和取消。同步 API 保留响应信封、60 秒执行上限与 504 语义。 | ✅ 018（V8） |
+| 2 | 长对话与大结果管理 | **新增。** 当前按消息条数截取。新增 token 预算、结果引用和可恢复摘要，保留会话身份、原始历史与审计。见第 7.2 节。 | ✅ 019（V9） |
+| 3 | 模型接入增强 | **扩展。** 复用现有 OpenAI 兼容、DashScope 和 Mock 路由与用量审计。补结构化消息、模型窗口和缓存用量，按需求评估新协议。见第 7.2、7.5 节。 | ✅ 020（V10）；新协议按条件未纳入 |
+| 4 | 工具按需发现与并行 | **扩展。** 当前 Profile 过滤可见工具，ReAct 顺序调度。发现前补执行权限检查，仅并行相互独立的只读工具。见第 5、7.3 节。 | ✅ 021（复用 V8） |
+| 5 | Web 提问与审批 | **合并已有待办并扩展。** 复用 CLI `ask_user` 的交互接口。审批复用 Web 等待机制和第 5 节的身份授权，处理同步超时与会话锁。见第 6.3 节。 | ✅ 022（V11）；TC-022-02/03/06 仍缺自动化证据 |
+| 6 | 子 Agent 委派 | **合并已有待办并扩展。** 复用规格 017 建子会话。先做同一 Agent 内的工单，再评估跨 Agent 委派及权限。见第 6.5 节。 | ✅ 023（V12）；跨 Agent 仅门禁骨架、未验收 |
+| 7 | 任务清单与团队协作 | **扩展。** 当前 `todo_write` 是会话内存中的全量清单。保留替换语义，逐步增加持久化、负责人、依赖和共享状态。见第 7.7 节。 | ✅ 024（V13） |
+| 8 | 文件编辑保护与回退 | **扩展。** 复用现有文件工具、`multi_edit` 和沙箱。补读后版本校验、预览和回退，按需加任务 worktree。见第 7.6 节。 | ✅ 025（V14）；工单工作目录分配未启用 |
+| 9 | CLI 与会话体验 | **合并已有待办并扩展。** 复用 `chat --new`、`--session` 和第 6.1 节的搜索，补会话选择、命令和终端交互。见第 7.8 节。 | ✅ 026（无迁移） |
+| 10 | 自动记忆 | **扩展。** 复用长期记忆后端及第 6.4 节的运维能力，补候选提取、时效和按需召回。见第 7.5 节。 | ✅ 027（V15）；管理台写入页面未接 |
+| 11 | Skill 与 MCP 扩展 | **扩展。** 分发保留现有软链接绑定，远端 MCP 保留对 stdio 的支持。见第 7.4 节。 | ✅ 028（V16） |
+| 12 | 生命周期 Hook | **新增。** 当前已有固定运行与审计路径。增加可配置扩展点，并明确与权限、白名单及失败审计的关系。见第 7.9 节。 | ✅ 029（V17） |
+| 13 | 上线前试跑 | **细化已有规划。** 将试跑做成可验证的发布前步骤。用临时会话生成预览，通知走测试接收器，写入走明确的试跑策略。见第 7.10 节。 | ✅ 030（V18） |
+| 14 | 配置和依赖诊断 | **扩展。** 在现有 `status` 基础上展示 Agent 实际生效的配置、Skill 及依赖状态，复用第 7.4 节的 MCP 连接信息。见第 7.10 节。 | ✅ 031（无迁移） |
+| 15 | 模型故障按原因恢复 | **扩展。** 当前 Provider 失败会留审计并上抛。按限流、上下文超长、输出截断分别恢复，沿用执行时限与审计。见第 7.5 节。 | ✅ 032（V19） |
+| 16 | CLI 单次执行 | **扩展。** 在一次性 REST 调用之外增加脚本入口，复用第 6.2 节的运行事件与终态。见第 7.8 节。 | ✅ 033（无迁移） |
+| 17 | 临时产物保留与清理 | **新增。** 给试跑产物、工具结果缓存和任务快照设保留期，支持清理预览。见第 7.11 节。 | ✅ 034（V20） |
 
 ### 7.2 上下文预算与工具结果分层
 
 《需求分析》的核心能力总表将会话记忆写为「过长时自动压缩」。当前实现按消息条数选取近期历史，并保留本轮消息。《技术方案》将摘要压缩列在扩展阶段，本节以实际实现和技术方案为准。[需求分析](../DemandAnalysis.md) · [技术方案](../TechnicalSolution.md) · [PromptBuilder](../../sableos-core/src/main/java/com/sableos/core/prompt/PromptBuilder.java)
 
-- [ ] **按模型上下文窗口分配预算。** 在 `PromptBuilder` 和 Provider 请求边界给系统指令、当前任务、近期历史、工具 schema、工具结果和输出分别留量。优先使用实际用量，按模型配置和估算回退。保护当前任务与工具调用、结果的配对关系。
-- [ ] **工具大结果引用与会话摘要。** 对进入模型的结果做截取或用受控引用按需读取。原始历史和现行审计按原有契约保留。先交付结果预算，再加可恢复的摘要边界和原样保留的近期消息。用 `web_fetch`、长日志和连续工具调用验证输入量、当前任务保留与重启恢复。摘要模型调用纳入原有审计。
+- [x] **按模型上下文窗口分配预算。** 在 `PromptBuilder` 和 Provider 请求边界给系统指令、当前任务、近期历史、工具 schema、工具结果和输出分别留量。优先使用实际用量，按模型配置和估算回退。保护当前任务与工具调用、结果的配对关系。
+  - 落点（2026-12-07）：**019（V9）**。`PromptBuilder.buildWithBudget` 按模型窗口分段留量，必需段永不裁剪，超限抛 `BudgetExceededException`（400 快速失败）；历史按 `HistoryUnit` 整组进退，禁止拆散工具配对；`sableos.context.*` 启动期 fail-fast。
+- [x] **工具大结果引用与会话摘要。** 对进入模型的结果做截取或用受控引用按需读取。原始历史和现行审计按原有契约保留。先交付结果预算，再加可恢复的摘要边界和原样保留的近期消息。用 `web_fetch`、长日志和连续工具调用验证输入量、当前任务保留与重启恢复。摘要模型调用纳入原有审计。
+  - 落点（2026-12-07）：**019（V9）**。超预算结果替换为 `ToolResultRefSnippetFormatter` + `ToolResultRef`，原文仍完整留在 `sessions.messages_json` / `tool_invocations.result_json`；`GET .../tool-result-refs/{refId}` 按 `(session_id, ref_id)` 回查；`session_summaries` 用 `covered_until_index` + `covered_digest` + `history_version` 三重锚定，单会话至多一条 `ACTIVE`；摘要走 `ProviderService.chat` 自动落 `llm_calls`。
 
 ### 7.3 工具发现与只读并发
 
-- [ ] **执行阶段校验工具范围。** `toolsFor(profile)` 当前影响模型看到的 schema，`ToolExecutor` 查全局注册表。执行时也校验 Profile 与本次运行的授权集合，拒绝沿用现有失败审计，文件、命令和 HTTP 继续经过各自的沙箱校验。可与第 6.5 节共用此约束。
-- [ ] **按需发现工具。** 以常用工具和授权目录为起点，优先在较大的 MCP 目录启用按名称或描述发现。发现只影响当前会话的模型可见 schema，执行授权单独校验。用两个会话验证互不串用，并度量 schema token 的实际变化。
-- [ ] **同轮独立只读工具并行。** 为经确认的只读工具声明执行属性，按有界并发执行，保留工具结果顺序、写操作顺序和运行总超时。跨虚拟线程显式传递 trace 与 Agent 上下文。用多文件读取验证速度、顺序、取消和审计归属。
+> 2026-12-07 复核：三条均已由 **021（复用 V8，无新增迁移）** 交付。
+
+- [x] **执行阶段校验工具范围。** `toolsFor(profile)` 当前影响模型看到的 schema，`ToolExecutor` 查全局注册表。执行时也校验 Profile 与本次运行的授权集合，拒绝沿用现有失败审计，文件、命令和 HTTP 继续经过各自的沙箱校验。可与第 6.5 节共用此约束。
+  - 落点（2026-12-07）：`ToolAuthorizationService` 每次正式执行前实时求值「Profile 声明 ∩ RunGrant 直调 ∩ 注册表可用」，固定判定顺序（存在性 → 声明 → 直调 → 撤权 → 可用性）；拒绝时工具 `execute()` 零调用，落 `execution_mode=DENIED` 与 `[DENIED:<reason>]`。
+- [x] **按需发现工具。** 以常用工具和授权目录为起点，优先在较大的 MCP 目录启用按名称或描述发现。发现只影响当前会话的模型可见 schema，执行授权单独校验。用两个会话验证互不串用，并度量 schema token 的实际变化。
+  - 落点（2026-12-07）：`SessionToolDiscoveryState` 按 `sessionId` 隔离、容量上限 256；`discover_tools` 严格 opt-in，未声明 Profile 的可见工具与顺序完全不变；发现只改可见性、不赋执行权，撤权 / 下线后下一轮即消失且执行被拒（`DiscoveryToolsTest`）。
+- [x] **同轮独立只读工具并行。** 为经确认的只读工具声明执行属性，按有界并发执行，保留工具结果顺序、写操作顺序和运行总超时。跨虚拟线程显式传递 trace 与 Agent 上下文。用多文件读取验证速度、顺序、取消和审计归属。
+  - 落点（2026-12-07）：`@ToolAttributes` 声明执行属性，`ParallelToolDispatcher` 把 `[read, read, write, unknown]` 切成并行批 + 串行屏障，`ToolExecutionAttributes` 构造器拒绝「写工具标可并行」；结果按原请求下标回填，事件按真实完成顺序；`RuntimeContextSnapshot` 显式跨线程传播；取消 / 截止零偷跑（`ParallelToolDispatcherTest`）。
 
 ### 7.4 远端 MCP 与 Skill 分发
 
-- [ ] **扩展 MCP Client 的 Streamable HTTP transport。** 复用现有 stdio 的工具装配和执行链，按需补远端连接状态、超时、凭据与工具授权。验收远端工具调用、失联隔离及 stdio 回归。SableOS 向外提供 MCP Server 的规划由独立条目跟踪。
-- [ ] **管理员导入与审查 Skill。** 记录来源和版本，暂存并校验目录、体积和 `SKILL.md`，审查后写入公共 Skill 库。Agent 继续通过受控相对软链接绑定，正文按需加载。显式调用和交互触发可在现有绑定范围内扩展。
+> 2026-12-07 复核：两条均已由 **028（V16）** 交付。
+
+- [x] **扩展 MCP Client 的 Streamable HTTP transport。** 复用现有 stdio 的工具装配和执行链，按需补远端连接状态、超时、凭据与工具授权。验收远端工具调用、失联隔离及 stdio 回归。SableOS 向外提供 MCP Server 的规划由独立条目跟踪。
+  - 落点（2026-12-07）：`McpClientService` 支持 Streamable HTTP 与 stdio 共存；凭据只存 `env:` / `config:` 引用，配置表零明文密钥；按服务状态快照，失联只标 `UNREACHABLE` 并摘除该服务工具（其余不受影响），021 授权层判 `TOOL_UNAVAILABLE`、远端调用 0 次；双道沙箱门 + `Redirect.NEVER`；`RemoteMcpStreamableHttpIntegrationTest` / `McpRevocationAndDisconnectTest` 覆盖。
+- [x] **管理员导入与审查 Skill。** 记录来源和版本，暂存并校验目录、体积和 `SKILL.md`，审查后写入公共 Skill 库。Agent 继续通过受控相对软链接绑定，正文按需加载。显式调用和交互触发可在现有绑定范围内扩展。
+  - 落点（2026-12-07）：`SkillStagingValidator` 零脚本执行，校验路径穿越 / zip bomb / POSIX 软链 / 体积与文件数 / frontmatter；单 `ACTIVE` 靠分段锁 + 条件 UPDATE + 库级部分唯一索引；引用中删除返回 409 + `boundAgents`；绑定仍以受控相对软链接为唯一事实源，`load_skill_body` 按需读取并强校验归属与越界。
 
 ### 7.5 记忆质量、语义化消息与模型故障恢复
 
-- [ ] **长期记忆候选与按需召回。** 先异步生成候选，附来源、分类和时效，确认后按显式 `scope` 经现有 `MemoryService` 和存储后端写入。复用第 6.4 节的写入和清理能力。和会话压缩、知识库的资料检索分别验收。用固定场景对比相关召回、过期事实命中与额外模型开销。
-- [ ] **逐步保留原生消息角色。** 在 Provider 请求边界按能力适配用户、助手、工具调用与工具结果，保留配对标识。用 Mock、OpenAI 兼容和 DashScope 验证工具回填、旧会话与现有提示词兼容。继续由 `ReActLoop` 调度工具。
-- [ ] **模型能力与用量。** 复用第 7.2 节的模型窗口配置，在现有 prompt、completion、total token 统计上按 Provider 能力补缓存用量。按实际接入需求评估 Anthropic Messages 或 OpenAI Responses，沿用显式 Provider 映射、既有健康探测和审计契约。新适配继续禁用框架自动执行工具。
-- [ ] **按故障原因恢复模型调用。** 临时限流按 Provider 返回的等待信息和剩余执行时间有限重试。上下文超长复用第 7.2 节的预算与摘要，输出截断时保留已有文本并从截断处续写。只重试受影响的模型步骤，避免重复发通知或写入。每次尝试纳入同一次运行的模型审计。验收限流恢复、重试耗尽和截断续写，检查最终状态与工具执行次数。
+> 2026-12-07 复核：四条分别由 **027（V15）**、**020（V10）**、**020（V10）**、**032（V19）** 交付。
+
+- [x] **长期记忆候选与按需召回。** 先异步生成候选，附来源、分类和时效，确认后按显式 `scope` 经现有 `MemoryService` 和存储后端写入。复用第 6.4 节的写入和清理能力。和会话压缩、知识库的资料检索分别验收。用固定场景对比相关召回、过期事实命中与额外模型开销。
+  - 落点（2026-12-07）：**027（V15）**。确认前正式写入恒为 0；`PENDING → WRITING(PRE_SUBMIT → SUBMITTING) → APPROVED` 两阶段提交；探针只在完整无截断地证明不存在时返回 `NOT_FOUND`，其余 `INDETERMINATE` 保持待对账；`correlation_id` 为确定性哈希；按需召回按「相关 × 时效」打分，CORE 永不截断、过期标 `[已过期·待复核]`，ARCHIVAL 过期 / 作废 / 跨 Agent 一律不注入；默认双层关闭。手动写入 / 清理 API 即第 6.4 节复核的那两个端点。
+- [x] **逐步保留原生消息角色。** 在 Provider 请求边界按能力适配用户、助手、工具调用与工具结果，保留配对标识。用 Mock、OpenAI 兼容和 DashScope 验证工具回填、旧会话与现有提示词兼容。继续由 `ReActLoop` 调度工具。
+  - 落点（2026-12-07）：**020（V10）**。`SpringAiMessageMapper` 按四角色翻译，连续 `TOOL_RESULT` 合并为一条 `ToolResponseMessage`；旧会话缺 `toolCallId` / 数量不符 / ID 重复时整组降级为兼容文本且 `messages_json` 永不重写；`ReActLoop` 仍是唯一回填点、`internalToolExecutionEnabled=false` 未变（`StructuredToolRoundTripTest` / `LegacySessionDeserializationTest`）。
+- [x] **模型能力与用量。** 复用第 7.2 节的模型窗口配置，在现有 prompt、completion、total token 统计上按 Provider 能力补缓存用量。按实际接入需求评估 Anthropic Messages 或 OpenAI Responses，沿用显式 Provider 映射、既有健康探测和审计契约。新适配继续禁用框架自动执行工具。
+  - 落点（2026-12-07）：**020（V10）**。`ConfiguredModelCapabilityRegistry` 按「显式配置 > 内置基线 > 保守兜底」解析，能力不足在调用上游前直接拒（上游 0 次）；`cache_read_tokens` / `cache_write_tokens` 是三态分解列（`null` / `0` / 正数），不参与求和；`FinishReasonNormalizer` 统一方言。
+  - 残留边界：**Anthropic Messages / OpenAI Responses 未纳入**——020 验收记录「条件未触发」，只按契约文档化了准入清单，未新增依赖。按「实际接入需求评估」的措辞，这项评估结论已留档，但新协议本身没实现。
+- [x] **按故障原因恢复模型调用。** 临时限流按 Provider 返回的等待信息和剩余执行时间有限重试。上下文超长复用第 7.2 节的预算与摘要，输出截断时保留已有文本并从截断处续写。只重试受影响的模型步骤，避免重复发通知或写入。每次尝试纳入同一次运行的模型审计。验收限流恢复、重试耗尽和截断续写，检查最终状态与工具执行次数。
+  - 落点（2026-12-07）：**032（V19）**。`ProviderRecoveryCoordinator` 按 `FailureCategory` 分流：`RATE_LIMIT` 按 `Retry-After` / RFC 1123 / Go 风格重置提示等待，超预算即 `ABORTED(WAIT_EXCEEDS_BUDGET)`；`CONTEXT_TOO_LONG` 压缩后重试并拒绝无进展重发；`OUTPUT_TRUNCATED` 续写并用 `ContinuationDeltaDeduplicator` 去重；残缺工具调用直接中止、零执行、不续写。每次物理尝试 append-only 落 `llm_calls.attempt_index` / `recovery_action`，已执行副作用不被重放（TC-032-01~04）。
 
 ### 7.6 代码 Agent 工作流
 
-- [ ] **读后写校验与变更预览。** 在 `write_file`、`edit_file`、`multi_edit` 上用读取时的内容版本检测外部修改，按需展示计划或 diff，再以现有沙箱和审计路径写入。明确新建文件、已有自动化覆盖输出和交互编辑各自的行为。验收同时编辑、同一文件批量替换及失败后的文件内容。
-- [ ] **任务级工作区及恢复。** 复用第 6.5 节的工单工作目录。需要 Git 并行开发时，再加每任务 worktree、变更保留或清理，以及按运行记录的文件快照。明确工具写入、Shell 改动和用户改动的覆盖范围。目录与 worktree 提供工作区分离，运行不可信代码所需的进程隔离由第 5 节治理项承接。
+> 2026-12-07 复核：两条均已由 **025（V14）** 交付。
+
+- [x] **读后写校验与变更预览。** 在 `write_file`、`edit_file`、`multi_edit` 上用读取时的内容版本检测外部修改，按需展示计划或 diff，再以现有沙箱和审计路径写入。明确新建文件、已有自动化覆盖输出和交互编辑各自的行为。验收同时编辑、同一文件批量替换及失败后的文件内容。
+  - 落点（2026-12-07）：`FileChangePolicy.resolveMode` 单点决定四种模式（`MUST_NOT_EXIST` / `REQUIRE_VERSION_MATCH` / `UNATTENDED_OVERWRITE` / 交互先读后写）；`DefaultProtectedFileCommitterImpl` 在「实路径哈希分条 `ReentrantLock` + 跨进程 `FileChannel.lock()`」同一临界区内重探保护级别、重解析 `NOFOLLOW_LINKS`、重跑边界校验、重算 `FileVersion` 与 022 审批三元组后才落盘；`multi_edit` 与同文件批量替换有专门用例。
+- [x] **任务级工作区及恢复。** 复用第 6.5 节的工单工作目录。需要 Git 并行开发时，再加每任务 worktree、变更保留或清理，以及按运行记录的文件快照。明确工具写入、Shell 改动和用户改动的覆盖范围。目录与 worktree 提供工作区分离，运行不可信代码所需的进程隔离由第 5 节治理项承接。
+  - 落点（2026-12-07）：`TaskWorkspaceService` 支持普通目录与条件式 Git worktree（源仓库白名单 + `baseRef` 格式校验挡 argv 注入）；清理先查活动引用再查未提交改动 / 未合入提交，读不到状态即 fail-closed；按运行的文件快照与回退（冲突保留、快照过期 / 不匹配、幂等、逆序、双审计）；Shell 改动只提示不自动恢复（`UncoveredChangeDetector`）。
+  - 残留边界：**工单尚未自动分配到任务工作区**——`DelegationGrant.workspaceId` 在 v1 只读路径恒为 `null`，「复用 6.5 的工单工作目录」这一半仍是断开的两段；生产能力（按 `RunContext.runId` 绑定 `findActiveByRunId`）在 `ToolExecutor.withAgentContext` 已就位。
 
 ### 7.7 任务清单与团队协作
 
-- [ ] **会话清单持久化。** 复用 `TodoStore` 持久化现有清单，保留 `todo_write` 全量替换、空列表清理和会话隔离的契约。验证重启恢复、归档后查看及旧调用兼容。
-- [ ] **可委派工单与进度。** 复用第 6.5 节的工单和父子运行，补稳定任务 ID、负责人、依赖、状态和进度汇总。共享任务的单项更新使用独立入口，避免 `todo_write` 的全量替换覆盖其他成员进度。成员间消息按实际协作需求补充。cron 定义与定时执行历史继续由定时子系统管理。
+> 2026-12-07 复核：两条均已由 **024（V13）** 交付。
+
+- [x] **会话清单持久化。** 复用 `TodoStore` 持久化现有清单，保留 `todo_write` 全量替换、空列表清理和会话隔离的契约。验证重启恢复、归档后查看及旧调用兼容。
+  - 落点（2026-12-07）：`session_todos` 表，`todo_write` 契约零变化；跨重启恢复、归档后按权回看、会话隔离均有 `JpaSessionTodoStoreTest`（两个独立 Spring 上下文模拟重启）覆盖。
+- [x] **可委派工单与进度。** 复用第 6.5 节的工单和父子运行，补稳定任务 ID、负责人、依赖、状态和进度汇总。共享任务的单项更新使用独立入口，避免 `todo_write` 的全量替换覆盖其他成员进度。成员间消息按实际协作需求补充。cron 定义与定时执行历史继续由定时子系统管理。
+  - 落点（2026-12-07）：`team_tasks` / `team_task_dependencies` / `team_task_audit`，稳定 `taskId`、DAG 前置依赖与判环、任务级 `version` 乐观 CAS、审计幂等键唯一索引、018 身份 + 范围角色对象授权、023 工单 / 018 子运行对账视图。
 
 ### 7.8 CLI 与会话体验
 
-- [ ] **会话选择与恢复。** 复用第 6.1 节的分页、搜索和 `chat --session`，给 CLI 增加交互式会话选择与继续入口，保留默认粘性会话和 `--new` 的行为。
-- [ ] **终端交互增强。** 复用第 6.2 节的运行事件显示进度，按研发场景增加文件名补全、自定义命令和 Markdown 显示。`chat` 与 `ask_user` 共用终端输入，保持顺序读取。全屏终端界面按研发需求评估。
-- [ ] **CLI 单次执行。** 支持脚本和 CI 非交互地运行指定 Agent，复用现有 Agent 执行入口和第 6.2 节的运行事件。输出最终答复、用量、耗时和 `traceId`，成功、失败和超时都有明确退出码。验收脚本可解析输出，无人值守时遇到提问能明确结束。
+> 2026-12-07 复核：已由 **026**（前两条）与 **033**（第三条）交付。
+
+- [x] **会话选择与恢复。** 复用第 6.1 节的分页、搜索和 `chat --session`，给 CLI 增加交互式会话选择与继续入口，保留默认粘性会话和 `--new` 的行为。
+  - 落点（2026-12-07）：**026**。`InteractiveSessionSelector` 提供编号选择 / 翻页 / 取消，选中后复用 `--session` 继续路径；取消、空结果或游标失效都不会新建会话；默认粘性与 `--new` 行为不变。
+- [x] **终端交互增强。** 复用第 6.2 节的运行事件显示进度，按研发场景增加文件名补全、自定义命令和 Markdown 显示。`chat` 与 `ask_user` 共用终端输入，保持顺序读取。全屏终端界面按研发需求评估。
+  - 落点（2026-12-07）：**026**。`RunEventRenderer` 渲染运行进度；`WorkspacePathCompleter` 提供文件名补全；`ShortcutCommandRegistry` 提供自定义快捷命令并复用 021 授权；`AnsiMarkdownFormatter` 在 TTY 用 ANSI、重定向场景退化为纯文本；`TerminalInputArbiter` 让 `chat` 与 `ask_user` 顺序共用标准输入。
+  - 全屏 TUI 已按本条「按研发需求评估」完成评估：026 的 `research.md` **否决**引入 JLine / Lanterna（新依赖且在 Windows / 管道 / 测试环境难以稳定复现），保留为后续独立需求（`spec.md` 范围外）。
+- [x] **CLI 单次执行。** 支持脚本和 CI 非交互地运行指定 Agent，复用现有 Agent 执行入口和第 6.2 节的运行事件。输出最终答复、用量、耗时和 `traceId`，成功、失败和超时都有明确退出码。验收脚本可解析输出，无人值守时遇到提问能明确结束。
+  - 落点（2026-12-07）：**033**。`sableos run` 两阶段（阶段 A 零 Spring 校验、阶段 B 运行时拒绝）均不落库；`--output text|json|jsonl`，JSON 固定 12 字段、JSONL 行级 flush 且 `RUN_TERMINAL` 唯一；stdout 与日志隔离；退出码 `0/2/…`；无人值守时 `ask_user` / 审批工具快速失败并先落失败审计，绝不进入 `WAITING_INPUT`。
 
 ### 7.9 生命周期 Hook
 
-- [ ] **配置化运行 Hook。** 先定义工具前、工具后与运行结束三个事件。工具前可校验或拒绝，工具后和运行结束可记录或通知。明确触发顺序、失败与超时处理，并让拒绝和异常进入现有审计链。Hook 的决定与已有执行权限、审批和沙箱校验共同生效。
+> 2026-12-07 复核：已由 **029（V17）** 交付。
+
+- [x] **配置化运行 Hook。** 先定义工具前、工具后与运行结束三个事件。工具前可校验或拒绝，工具后和运行结束可记录或通知。明确触发顺序、失败与超时处理，并让拒绝和异常进入现有审计链。Hook 的决定与已有执行权限、审批和沙箱校验共同生效。
+  - 落点（2026-12-07）：**029（V17）**。`PRE_TOOL` / `POST_TOOL` / `RUN_END` × `RULE_VALIDATE` / `AUDIT_LOG` / `NOTIFY_CHANNEL`；`ToolExecutor` 6 步管道（021 授权 → 022 审批 → `PRE_TOOL` 仅收窄 → 实时复检 → 执行审计 → `POST_TOOL`）；`RUN_END` 由 `RunCoordinator` 在唯一终态后触发一次；后置单 Hook 虚拟线程硬超时隔离、兄弟不互相拖累；`UNIQUE (hook_id, event_id)` 原子去重；上下文经白名单 + 脱敏 + CRLF 净化；`NOTIFY_CHANNEL` 先过 `Sandbox.enforce(HTTP_REQUEST)`；PREFLIGHT 记 `SIMULATED` / `SKIPPED` 且零外发。
 
 ### 7.10 上线前试跑与配置诊断
 
-- [ ] **上线前试跑。** 细化《技术方案》里的 dry-run，复用正式运行的上下文与工具策略，以临时会话隔离历史。用测试接收器验证通知，写入类工具按试跑策略处理。用现有日报 Agent 验收，检查预览能展示实际数据来源、生成正文和拟发送渠道，并核对正式渠道和业务数据未受影响。[技术方案](../TechnicalSolution.md)
-- [ ] **按 Agent 查看生效配置和依赖。** 从现有 `status` 和 Provider 健康探测扩展，显示模型、工作区、工具、Skill、MCP 连接状态及缺失配置，凭据只显示配置状态。MCP 按服务列出已加载工具数和连接失败摘要，与第 7.4 节共用状态。用一个缺失 Skill 绑定或不可达 MCP 服务的日报 Agent 验收定位。
+> 2026-12-07 复核：两条分别由 **030（V18）** 与 **031（无新增迁移）** 交付。
+
+- [x] **上线前试跑。** 细化《技术方案》里的 dry-run，复用正式运行的上下文与工具策略，以临时会话隔离历史。用测试接收器验证通知，写入类工具按试跑策略处理。用现有日报 Agent 验收，检查预览能展示实际数据来源、生成正文和拟发送渠道，并核对正式渠道和业务数据未受影响。[技术方案](../TechnicalSolution.md)
+  - 落点（2026-12-07）：**030（V18）**。`POST/GET /api/v1/agents/{name}/preflights` + 取消；配置快照 `cfg_` 前缀 + `preflight:` 受保护会话 + `RunMode.PREFLIGHT`；`DefaultPreflightPolicy` 读取白名单、写入 / 未知副作用记 `SKIPPED`、`notify` 只投递预配置测试别名并分三类（同源 / 不可达 / 不确定），零正式外发；报告严格按 `runId` 汇合 V18 + 018 + 工具 / Hook 审计；管理台 `AgentsPage.vue` 有试跑 / 轮询 / 取消。
+- [x] **按 Agent 查看生效配置和依赖。** 从现有 `status` 和 Provider 健康探测扩展，显示模型、工作区、工具、Skill、MCP 连接状态及缺失配置，凭据只显示配置状态。MCP 按服务列出已加载工具数和连接失败摘要，与第 7.4 节共用状态。用一个缺失 Skill 绑定或不可达 MCP 服务的日报 Agent 验收定位。
+  - 落点（2026-12-07）：**031（无新增迁移）**。`GET /api/v1/agents/{name}/diagnostics` 先认证 → 名称校验 → `requireAgentAdmin`，403 与目标存在与否无关；磁盘定义四重实路径校验并对照 `MATCHES_REGISTERED` / `PENDING_RELOAD` / `MISSING` / `INVALID` / `UNKNOWN`；Provider / 工具 / Skill / MCP 各自复用既有清单（与 7.4 共用同一 MCP 快照，5 分钟 `stale`）；报告字段白名单 + `SensitiveDataSanitizer` + 逻辑路径；默认零模型调用 / 零 MCP 重连 / 零工具执行 / 零审计；管理台 `AgentDiagnosticsPage.vue` 在挂载时跳过 `/info` 探测。
 
 ### 7.11 临时产物保留与清理
 
-- [ ] **分类型配置保留期与清理预览。** 覆盖第 7.10 节的试跑产物、第 7.2 节的工具结果缓存和第 7.6 节的任务快照。管理员先查看候选范围、大小与到期原因，再按策略清理。清理前检查运行中的任务和仍被会话引用的产物。正式会话和审计记录按各自保留策略处理。验收过期产物可清理、活跃引用仍可读取。
+> 2026-12-07 复核：已由 **034（V20）** 交付。
+
+- [x] **分类型配置保留期与清理预览。** 覆盖第 7.10 节的试跑产物、第 7.2 节的工具结果缓存和第 7.6 节的任务快照。管理员先查看候选范围、大小与到期原因，再按策略清理。清理前检查运行中的任务和仍被会话引用的产物。正式会话和审计记录按各自保留策略处理。验收过期产物可清理、活跃引用仍可读取。
+  - 落点（2026-12-07）：`temporary_artifacts` / `artifact_protected_references` / `artifact_cleanup_runs` / `artifact_cleanup_items` 四表；`GET /api/v1/artifacts/cleanup/preview` 只读预览（分类 / 分页游标 / 到期原因：`RETENTION_ELAPSED` / `RETENTION_NOT_ELAPSED` / `PROTECTED_REFERENCE` / `RETENTION_EXTENDED` / `ACTIVE_SOURCE_RUN`），`POST /api/v1/artifacts/cleanup-runs` 需 `Idempotency-Key`、同键同范围重放 200；提交时在登记行 `version` 条件更新下重新求值资格（预览后新增引用 / 延长保留期 / 活跃来源运行都会让该项转 `RETAINED`），文件 I/O 在事务外；`ManagedArtifactStorage` 对受管根做 `toRealPath` + 根内 + size + SHA-256 四重核实并叠一次 `Sandbox.enforce`；019 的工具结果缓存、025 的回退快照、030 的试跑报告均已接登记（TC-034-01~04）。

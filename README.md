@@ -87,7 +87,7 @@ Claude 生态里真正的对标物不是 Skill 而是 Subagent。**SableOS Agent
 | 对接 LLM | Provider 抽象统一对接主流大模型与本地推理（Ollama、vLLM 等）；多 Provider 通过显式映射并存，运行时切换无锁定 |
 | ReAct 循环 | 自实现的推理引擎：LLM 决定调不调工具、调哪个，执行后回填结果继续推理，直到给出最终响应或达到最大迭代次数（默认 10） |
 | Memory 记忆 | 统一门面提供会话记忆与长期记忆。有 Agent 上下文时，Markdown 落在 `.sableos/agents/<name>/MEMORY.md`；没有上下文时回退 `.sableos/memory/<profile>/MEMORY.md`。后端可插拔（Markdown / SQLite / 自托管 Mem0） |
-| Tool 体系 | 14 个内置工具：`read_file`、`write_file`、`list_dir`、`edit_file`、`grep`、`glob`、`shell`、`http_get`、`http_post`、`save_memory`、`recall_memory`、`notify`、`ask_user`、`web_search`。另有 Plugin Tool 三档与 MCP Client。文件、Shell、HTTP 与通知类调用经 `Sandbox` 白名单校验，全部调用落 `tool_invocations` 审计 |
+| Tool 体系 | 25 个内置工具：文件与检索（`read_file`、`write_file`、`edit_file`、`multi_edit`、`list_dir`、`grep`、`glob`）、执行与网络（`shell`、`http_get`、`http_post`、`web_fetch`、`web_search`）、记忆与通知（`save_memory`、`recall_memory`、`notify`）、交互与治理（`ask_user`、`discover_tools`、`read_tool_result`、`load_skill_body`）、协作（`todo_write`、`team_task_create`、`team_task_claim`、`team_task_update`、`team_task_list`、`delegate_task`、`query_work_order`）。另有 Plugin Tool 三档与 MCP Client。文件、Shell、HTTP 与通知类调用经 `Sandbox` 白名单校验，全部调用落 `tool_invocations` 审计 |
 | Web Service | 所有能力经 REST API 对外暴露，核心阶段 11 个端点 + 第 30 节 14 个 Agent 管理端点；业务系统用任何语言经 HTTP 接入，`/admin` 管理台与接口同进程托管 |
 
 > 引擎与能力之间、能力与外部之间都通过抽象接口解耦：扩展阶段加新 Channel、新 Provider、新 Tool 只需在边缘扩展，不动核心引擎。
