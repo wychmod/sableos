@@ -165,7 +165,15 @@ public final class DefaultArtifactCleanupServiceImpl implements ArtifactCleanupS
       executor.execute(() -> execute(created.cleanupRunId(), admin));
     } catch (RejectedExecutionException rejected) {
       // 执行器已饱和或停机：撤销刚受理的批次，释放幂等键，按契约返回「服务暂不可用」。
-      store.abandonRun(created.cleanupRunId());
+      try {
+        store.abandonRun(created.cleanupRunId());
+      } catch (RuntimeException abandonFailure) {
+        // 撤销失败也要按契约回 503：调用方不能用同一键重试时必须看到「暂不可用」而不是「已受理」。
+        LOG.warn(
+            "撤销未执行的清理批次失败: runId={} type={}",
+            safe(created.cleanupRunId()),
+            abandonFailure.getClass().getSimpleName());
+      }
       throw new ArtifactQueueUnavailableException("清理执行器暂不可用，请稍后重试", rejected);
     }
     return new CleanupSubmitResult(toView(created), false);

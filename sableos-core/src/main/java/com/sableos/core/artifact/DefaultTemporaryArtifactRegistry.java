@@ -33,6 +33,11 @@ public final class DefaultTemporaryArtifactRegistry implements TemporaryArtifact
 
   @Override
   public TemporaryArtifact register(PublishArtifact publishArtifact) {
+    return register(publishArtifact, ArtifactIds.newArtifactId());
+  }
+
+  @Override
+  public TemporaryArtifact register(PublishArtifact publishArtifact, String artifactId) {
     Objects.requireNonNull(publishArtifact, "publishArtifact 不能为空");
     if (publishArtifact.category() == null) {
       throw new IllegalArgumentException("产物类别不能为空");
@@ -46,9 +51,12 @@ public final class DefaultTemporaryArtifactRegistry implements TemporaryArtifact
     ArtifactFileStore.FileFingerprint fingerprint =
         fileStore.inspect(publishArtifact.category(), publishArtifact.storageKey());
     Instant now = Instant.now(clock);
+    if (artifactId == null || artifactId.isBlank()) {
+      throw new IllegalArgumentException("产物 ID 不能为空");
+    }
     TemporaryArtifact draft =
         new TemporaryArtifact(
-            ArtifactIds.newArtifactId(),
+            artifactId,
             workspaceKey,
             publishArtifact.category(),
             publishArtifact.storageKey(),

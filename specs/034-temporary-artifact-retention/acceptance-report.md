@@ -21,12 +21,12 @@
 
 | 层 | 交付物 |
 | --- | --- |
-| core | `com.sableos.core.artifact`：`ArtifactCategory`（`configKey` + 受管相对根，未知值 400）、`ArtifactStatus`、`ArtifactObjectState`、`ArtifactAvailability`、`ReferenceKind`、`CleanupItemState`、`CleanupRunStatus`、`ArtifactEligibility`、`ArtifactReasonCodes`；`ArtifactRetentionPolicy`（`effectiveExpiresAt = max(publishedAt + TTL, retainUntil)`，`evaluate()` 短路顺序：已删除 → 清理中 → 结果存疑 → 活跃来源运行 → 保护引用 → 到期判定）；`ArtifactCursor`（Base64 `v1|CATEGORY|epochMilli|artifactId`）；`ArtifactIds`；端口 `TemporaryArtifactRegistry` / `ArtifactCleanupService` / `ArtifactStore` / `ArtifactFileStore` / `ArtifactSourceRunLookup`（`PROTECT_ALL` fail-closed）/ `ArtifactDerivedStateListener`（`NONE`）/ `ArtifactCleanupGate`（`NONE`）/ `ArtifactContentReader`；`DefaultTemporaryArtifactRegistry`（发布后取证再登记）、`DefaultArtifactCleanupServiceImpl`（预览 / 受理 / 异步执行 / 启动对账）、`RegistrySnapshotArtifactRegistry`（025 窄端口适配，登记失败不阻断文件提交） |
+| core | `com.sableos.core.artifact`：`ArtifactCategory`（`configKey` + 受管相对根，未知值 400）、`ArtifactStatus`、`ArtifactObjectState`、`ArtifactAvailability`、`ReferenceKind`、`CleanupItemState`、`CleanupRunStatus`、`ArtifactEligibility`、`ArtifactReasonCodes`；`ArtifactRetentionPolicy`（`effectiveExpiresAt = max(publishedAt + TTL, retainUntil)`，`evaluate()` 短路顺序：已删除 → 清理中 → 结果存疑 → 活跃来源运行 → 保护引用 → 到期判定）；`ArtifactCursor`（Base64 `v1|CATEGORY|epochSecond|nano|artifactId`，保留亚毫秒精度）；`ArtifactIds`；端口 `TemporaryArtifactRegistry` / `ArtifactCleanupService` / `ArtifactStore` / `ArtifactFileStore` / `ArtifactSourceRunLookup`（`PROTECT_ALL` fail-closed）/ `ArtifactDerivedStateListener`（`NONE`）/ `ArtifactCleanupGate`（`NONE`）/ `ArtifactContentReader`；`DefaultTemporaryArtifactRegistry`（发布后取证再登记）、`DefaultArtifactCleanupServiceImpl`（预览 / 受理 / 异步执行 / 启动对账）、`RegistrySnapshotArtifactRegistry`（025 窄端口适配，登记失败不阻断文件提交） |
 | storage | 双轨 `V20` 四表：`temporary_artifacts`（`UNIQUE(workspace_key, artifact_id)`、`UNIQUE(workspace_key, category, storage_key)`）、`artifact_protected_references`、`artifact_cleanup_runs`（`UNIQUE(workspace_key, executed_by, idempotency_key)`）、`artifact_cleanup_items`；`JpaArtifactStore` 用登记行 `version` 条件更新（`bumpVersion` / `claimCas`）实现「保护引用 / 保留期延长 / 删除资格」三者互斥，文件 I/O 一律在事务外；`JpaToolResultRefStore` 的 `ARTIFACT_CACHE` 只落 `artifactId`，读取仅在产物 `AVAILABLE` 时走外置文件，否则 `FALLBACK_RAW_RECORD` |
 | tool | `ManagedArtifactStorage`：类别受管根 → `toRealPath` → 根内 → size + SHA-256（常量时间比较）四重核实，并叠加 `Sandbox.enforce(new SandboxAction(ActionType.FILE_WRITE, path))`；`sandbox == null` 直接按拒绝处理；删除结果区分 `DELETED` / `ALREADY_ABSENT` / `FAILED` 并带固定原因码 |
 | web | `ArtifactCleanupApiController`：`GET /api/v1/artifacts/cleanup/preview`（`category` / `limit` 1–100 / `cursor`）、`POST /api/v1/artifacts/cleanup-runs`（`Idempotency-Key` 必需；新批次 202、同键同范围 200 + `Location`；请求体白名单只取 `artifactIds`）、`GET /api/v1/artifacts/cleanup-runs/{cleanupRunId}`；`GlobalExceptionHandler` 新增 `ArtifactNotFoundException` → 404、`ArtifactConflictException` → 409 |
 | boot | `ArtifactRetentionProperties`（`sableos.artifacts.retention.{tool-result-cache,task-snapshot,preflight-artifact}` 默认 7d / 30d / 7d，构造期校验正时长；`sableos.artifacts.workspace-key`）；`ArtifactRetentionConfiguration` 装配受管根（快照根与 025 同口径）、显式虚拟线程执行器、`ArtifactSourceRunLookup`（`ACCEPTED` / `RUNNING` / `WAITING_INPUT` 视为活跃，未知运行按受保护）、019 派生状态回调、`ApplicationRunner` 启动对账 |
-| 测试 | core `ArtifactRetentionPolicyTest`（4）、`ArtifactCursorTest`（5）；storage `ArtifactMigrationAndStoreTest`（6）；boot `ArtifactRetentionIT`（4，随 `mvn verify` 实跑）、`ArtifactRetentionPostgresIT`（1，本地无 `SABLEOS_TEST_POSTGRES_URL` 时跳过） |
+| 测试 | core `ArtifactRetentionPolicyTest`（4）、`ArtifactCursorTest`（5）；storage `ArtifactMigrationAndStoreTest`（6）；core `FileRollbackServiceTest` 增 2 例（025 回退的保护引用门禁）；boot `ArtifactRetentionIT`（5，随 `mvn verify` 实跑，含 019 外置端到端）、`ArtifactRetentionPostgresIT`（1，本地无 `SABLEOS_TEST_POSTGRES_URL` 时跳过） |
 
 未新增 Maven 模块、未新增第三方依赖；`com.sableos.core..` 对 provider / storage / memory / tool / web / cli / channel.cli / boot 保持零依赖（`ArchitectureTest` 通过）。
 
@@ -41,7 +41,9 @@
 | TC-034-03 部分失败与可追溯过期 | `ArtifactRetentionIT.journalsPartialFailureAndPreservesSourceRecords` | 五项批次：注入 `SANDBOX_DENIED` 的缓存项 `FAILED`（原文件完好，登记 `FAILED / PRESENT`，`availability=AVAILABLE`）、成功项 `DELETED`、受保护项 `RETAINED`、快照与试跑附件 `DELETED`；批次 `PARTIAL_FAILED`、`executedBy=admin-034`、`releasedBytes` 等于三项实际删除量之和；019 外置引用清理前读到 `succeeding-content`，清理后转 `FALLBACK_RAW_RECORD` 且原文为 `raw-tool-record-body`，`tool_result_refs.status=CACHE_EXPIRED`；快照文件确认消失；换新键重试失败项 → `DELETED` | 通过 |
 | TC-034-04 最后检查与实际删除间的竞争 | `ArtifactRetentionIT.serializesLeaseAgainstClaimAndRecoversInterruptedDeletes` | ① 清理停在 `beforeClaim` 时先提交 `ROLLBACK` 引用 → 该轮 `RETAINED` + `PROTECTED_REFERENCE`、释放量 0、文件仍在；② 资格已提交并停在 `beforePhysicalDelete` 时 `availability` 与 `protect` 均返回 `CLEANUP_IN_PROGRESS`、保护引用计数为 0（无悬空行）；注入删除失败后登记 `FAILED / PRESENT`、文件仍在，清障后换键重试 → `DELETED`；③ 旧实例遗留 `CLAIMING_DELETE`（文件已删、终态未提交）经 `reconcileOnStartup()` 补记为 `DELETED / ABSENT`、逐项 `ALREADY_ABSENT`、释放量 0，不重复物理删除；同路径被替换内容 → `FAILED / UNKNOWN`、`availability=UNAVAILABLE`、拒绝新引用且不落引用行 | 通过 |
 
-> 说明：`ArtifactRetentionIT` 未加 `@Tag("integration")`，因此**随 `mvn -B clean verify` 在 Surefire 内实跑 4 项**（比 quickstart 的「默认排除后另跑」更强，属收紧而非放宽）。`ArtifactRetentionPostgresIT` 用 `@EnabledIfEnvironmentVariable(named="SABLEOS_TEST_POSTGRES_URL")` 门控，本地无实库时计为 `Skipped: 1`，不虚报 PG 分支。
+| 附加：019 外置端到端 | `ArtifactRetentionIT.externalizesLargeToolResultAfterCommit` | ≥ 4096 字符工具结果经 `ToolResultRefStore.getOrCreate` 后必须 `ARTIFACT_CACHE`（若登记被 SQLite 写锁挡住而悄悄退回内联，此断言立即失败）；产物已登记为 `TOOL_RESULT_CACHE` 且 `sourceObjectId` = `refId`、`sourceRunId` 一致，受管文件可定位；`readContent` 读回原文完整、`AVAILABLE` | 通过 |
+
+> 说明：`ArtifactRetentionIT` 未加 `@Tag("integration")`，因此**随 `mvn -B clean verify` 在 Surefire 内实跑 5 项**（比 quickstart 的「默认排除后另跑」更强，属收紧而非放宽）。`ArtifactRetentionPostgresIT` 用 `@EnabledIfEnvironmentVariable(named="SABLEOS_TEST_POSTGRES_URL")` 门控，本地无实库时计为 `Skipped: 1`，不虚报 PG 分支。
 
 ## 3. 执行命令与环境
 
@@ -84,10 +86,10 @@ mvn -B clean verify
 | sableos-channel-cli | 17 |
 | sableos-web | 251 |
 | sableos-cli | 33 |
-| sableos-boot | 77（`Skipped: 1` = `ArtifactRetentionPostgresIT` 无实库） |
-| **Surefire 合计** | **1489** |
+| sableos-boot | 78（`Skipped: 1` = `ArtifactRetentionPostgresIT` 无实库） |
+| **Surefire 合计** | **1490** |
 
-Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAcceptanceIT` 4 = **8**，Failures / Errors / Skipped 均为 0；Surefire + Failsafe 合计 **1497**。
+Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAcceptanceIT` 4 = **8**，Failures / Errors / Skipped 均为 0；Surefire + Failsafe 合计 **1498**。
 
 本轮为通过静态门槛修掉的检查项：`UndefineMagicConstantRule`（`ArtifactCursor` 字段下标与占位符、`ManagedArtifactStorage` 路径前缀）、`SwitchStatementRule`（P3C 不识箭头分支，改冒号式并补 `default`）、`ServiceOrDaoClassShouldEndWithImplRule`（`DefaultArtifactCleanupService` → `DefaultArtifactCleanupServiceImpl`）、`CollectionInitShouldAssignCapacityRule`、`AvoidComplexConditionRule`、`ThreadPoolCreationRule`（显式 `ThreadPoolExecutor` + 虚拟线程工厂）、`IMPROPER_UNICODE`（改逐字符 ASCII 小写）、`CRLF_INJECTION_LOGS`（日志参数就地 `replaceAll("[\r\n]", "_")`）、`UNSAFE_HASH_EQUALS`（`MessageDigest.isEqual`）、`CT_CONSTRUCTOR_THROW`（1 处定点抑制，理由：`@Transactional` 需 CGLIB 子类化，故不能 `final`）。
 
@@ -102,7 +104,7 @@ Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAc
 | 幂等与重放 | `Idempotency-Key` + 选择摘要（排序 ID 的 SHA-256）；同键改选 → 409；同键同范围 → 200 同一批次；TC-034-02 覆盖 |
 | 失败可对账、可重试 | 逐项流水区分 `DELETED` / `ALREADY_ABSENT` / `RETAINED` / `FAILED`（含未结算），批次聚合按逐项重算；`FAILED / PRESENT` 保留可读、`FAILED / UNKNOWN` 拒绝新引用；TC-034-03、TC-034-04 覆盖 |
 | 中断安全 | 启动对账只补记不改文件：未执行项 `RETAINED` + `RESTART_INTERRUPTED`，遗留资格按指纹补记 `ABSENT` / `INTACT` / `UNKNOWN`；TC-034-04 第 3 组覆盖，并断言不重复物理删除 |
-| 019 / 025 生产端语义 | 019 在正文达到阈值时外置为 `TOOL_RESULT_CACHE` 产物（独立事务登记），读只在 `AVAILABLE` 时走外置文件，缺失后置 `CACHE_EXPIRED` 且原文仍可按既有权限回查；025 回退在读取快照前申请 `ROLLBACK` 引用、`finally` 释放，登记失败返回「未登记」并沿用 025 原直读语义，不阻断文件提交 |
+| 019 / 025 生产端语义 | 019 达阈值时先写受管文件（不写库），主事务**提交后**再用独立事务登记（SQLite `IMMEDIATE` 下不能嵌套开事务），回滚或登记失败则删文件；读只在 `AVAILABLE` 时走外置文件，缺失后置 `CACHE_EXPIRED` 且原文仍可按既有权限回查。025 回退在读取快照前申请 `ROLLBACK` 引用、`finally` 释放（释放失败只记日志，不丢回退结果），登记失败返回「未登记」并沿用 025 原直读语义 |
 | 阻塞纪律 | 文件 I/O 全部在数据库事务外；清理执行器为虚拟线程 `ThreadPoolExecutor`，不共享 Agent 调用执行器，未新增第二个 `TaskDecorator`；主体与链路在任务内部显式安装（`PrincipalContext.open` + `TraceContext.openRoot`） |
 | 架构红线 | `ArchitectureTest` 通过；core 新包只依赖 core 既有端口与 JDK 并发原语；未引入 Spring AI 自动工具执行；Tool 仍为单模块 |
 
@@ -115,6 +117,7 @@ Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAc
 | 单实例前提 | 启动对账要求「新实例开始管理同一工作区前，上一实例的文件操作已退出」；首版按单实例部署，`sableos.artifacts.workspace-key` 未配置时由运行时身份派生 | 多实例共管同一工作区属后续扩展点，当前不承诺跨实例并发清理 |
 | 既有 030 集成用例的时序竞态（已修） | `AgentPreflightIT.rejectsUnauthenticatedAndOutOfScopeOperators:482` 在 macOS 本地复现「`TEST_HITS` 期望 0 实得 1」，与 033 验收报告记录的现象、行号一致：该断言在异步试跑运行可能已命中工具的时刻要求计数为 0 | 已删除该中间断言；「越权请求没有触发额外执行」由末尾「终态后恰好 1 次」覆盖（多一次即失败）。改后单类连跑 2 次均 4/4，最终全量门禁 **BUILD SUCCESS** |
 | 扫描与密钥 | 本地默认 `owasp.skip=true`，未执行 NVD 全量扫描；夹具令牌只用于测试装配 | 以 PR 的 CI dependency-check job 为权威门禁 |
+| 沙箱白名单是部署前置 | `V5__sandbox_whitelist.sql` 不含种子数据，等于 deny-all：未配置 `file.allowed-paths` 的部署里 019 外置会得 `SANDBOX_DENIED`（退回内联缓存）且清理恒 `SANDBOX_DENIED` | 属既有沙箱契约，不是 034 引入；部署方须把工作区根写入允许列表，否则清理只能预览、不能删除 |
 | 单文件上限 | `ManagedArtifactStorage` 对单个受管文件设 64 MiB 读取上限，超限按「不可核实」处理（`STORAGE_UNVERIFIED`），不整读进内存 | 超过上限的产物不会被清理也不会被外置缓存采用；需要更大对象时按类别调参并补内存核算 |
 | 首版不做自动清理 | 只交付管理员显式预览与批次清理；`ArtifactCleanupGate` 与 `ArtifactSourceRunLookup` 已留出策略注入点 | 部署者需要自动清理时，在 `ArtifactCleanupGate` / 调度层按同一保护规则接入，不改内核 |
 
@@ -124,10 +127,10 @@ Failsafe（`sableos-boot`）：`AgentPreflightIT` 4 + `ProviderFailureRecoveryAc
 | --- | --- | --- |
 | H0 开工与依赖 | 完成 | 核对 017 / 018 / 019 / 025 / 030 前序规格与本项 plan、contracts；零新增模块、零新增第三方依赖，新增 V20 双轨迁移 |
 | H1 设计保真 | 完成 | 端口签名、状态机、原因码、预览 / 批次 / 查询三个入口、幂等与 202/200、配置键与 `plan.md`、`contracts/artifact-core.md`、`contracts/cleanup-admin-api.md` 对齐；030 生产端的条件性见 §6 第 1 行 |
-| H2 跨功能回归 | 完成 | 全量 1489 Surefire + 8 Failsafe 全绿；019 `JpaToolResultRefStore` 旧 10/11 参构造与 `INLINE_CACHE` / `RAW_RECORD_ONLY` 语义、025 快照提交与回退、030 试跑报告、018 身份与运行终态、017 软归档均未改动契约 |
+| H2 跨功能回归 | 完成 | 全量 1490 Surefire + 8 Failsafe 全绿；019 `JpaToolResultRefStore` 旧 10/11 参构造与 `INLINE_CACHE` / `RAW_RECORD_ONLY` 语义、025 快照提交与回退、030 试跑报告、018 身份与运行终态、017 软归档均未改动契约 |
 | H3 依赖核实 | 完成 | 无第三方接口或版本变更；Spring AI 自动 tool 执行保持禁用；SQLite `transaction_mode=IMMEDIATE` 与 PostgreSQL 条件更新行锁沿用既有锁定版本 |
 | H4 全局不变量 | 完成 | 见 §5，均有自动化证据 |
-| H5 实现质量 | 完成 | §3.2 实跑；Surefire 1489 + Failsafe 8，Failures / Errors 全 0；Spotless / P3C / Checkstyle / SpotBugs 全绿；四个必验用例随门禁实跑 |
+| H5 实现质量 | 完成 | §3.2 实跑；Surefire 1490 + Failsafe 8，Failures / Errors 全 0；Spotless / P3C / Checkstyle / SpotBugs 全绿；四个必验用例随门禁实跑 |
 | H6 验收与留证 | 完成 | 本报告记录用例 ID、测试类 / 方法、命令、环境、提交与结果；`tasks.md` 逐条标注实现落点；`spec.md` 状态更新为已完成，ROADMAP 第 17 项勾选 |
 
 ## 8. 独立评审与修复
@@ -147,6 +150,18 @@ PR 合并前由上下文干净的评审子代理只读评审（重点：CAS 互�
 | 9 | 执行器拒绝时批次与幂等键已提交，返回 500 且重放永远不执行 | 捕获 `RejectedExecutionException` → `abandonRun` 撤销批次并释放幂等键 → 503（`ArtifactQueueUnavailableException`） |
 | 10 | 启动对账无实例过滤，可夺取本进程活动资格 | `findUnfinishedRunIds(instance)` / `findClaimingExcludingInstance(...)`：对账只看旧实例遗留 |
 | 次 | `finishRun` 先终态导致补记后批次状态不复算；中断批次可能冒充完成 | `finishRun` 不再因终态跳过；中断批次在存在 `PENDING→RETAINED` 时记 `PARTIAL_FAILED` |
+
+### 第二轮评审（修复复核）
+
+| # | 评审问题 | 修复 |
+| --- | --- | --- |
+| B1 | 019 外置用 `REQUIRES_NEW` 在主事务内开第二个连接，SQLite `IMMEDIATE` + `busy_timeout=5s` 下必然超时退回内联（每次多停 5s，外置 0% 生效） | 拆成两步：`prepare` 在主事务内只写文件并预分配 ID（不碰库），`register` 在 `afterCommit` 钩子里用独立事务登记，回滚 / 登记失败则 `discard` 删文件；新增真 SQLite 端到端用例断言必须 `ARTIFACT_CACHE` |
+| I1 | `locate` 只看末段，根被删 / 改名或父目录被换成软链时返回空 → 误判 `ABSENT` | 先 `requireRootReal` 证明根存在，再真实化父链并复核在根内；任一步不可核实即抛 → `UNKNOWN` |
+| I2 | `publish` 先 `createDirectories` 后核实，父链含越界软链时会先在根外建目录 | 改逐段「先核实、再创建」，已存在段必须真实化且仍在根内 |
+| I3 | `finally` 里 `release` 抛异常会丢掉已成功的回退结果并中断整批 | 释放失败只记日志，不改变回退结果 |
+| I4 | 外置成功而主事务回滚 → 登记成立、引用缺失；同 refId 重试撞存储键唯一约束 | 提交后钩子按状态分流：回滚 → `discard` 删文件；登记失败 → `discard` 删文件后再退回内联 |
+| I5 | 沙箱白名单无种子 = deny-all，默认部署下外置与清理恒被沙箱拒绝 | 属既有沙箱契约；已在 §6 记为部署前置 |
+| 次 | `abandonRun` 自身失败仍应 503；旧 4 段游标升级后 400；`acceptance-report` 游标描述过期 | `abandonRun` 失败只记日志后仍抛 503；游标格式按现状描述（契约未要求向后兼容），旧游标按非法 400 处理 |
 
 ## 9. 状态
 

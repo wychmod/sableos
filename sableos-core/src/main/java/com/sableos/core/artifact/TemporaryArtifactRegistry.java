@@ -19,6 +19,20 @@ public interface TemporaryArtifactRegistry {
    */
   TemporaryArtifact register(PublishArtifact publishArtifact);
 
+  /**
+   * 用调用方预分配的产物 ID 登记。
+   *
+   * <p>生产端需要在主事务提交<b>之后</b>才能登记（SQLite 写锁下不能开第二个事务），而引用行在提交前就要写入产物 ID，因此 ID 必须由生产端先用 {@link
+   * ArtifactIds#newArtifactId()} 生成。ID 已存在时按存储键 / 主键冲突处理，不覆盖既有登记。
+   *
+   * @param publishArtifact 登记请求
+   * @param artifactId 预分配的产物 ID
+   * @return 已登记的产物
+   * @throws ArtifactStorageException 文件不在受管位置、身份不符或无法读取
+   * @throws ArtifactConflictException 产物 ID 或存储键已被占用
+   */
+  TemporaryArtifact register(PublishArtifact publishArtifact, String artifactId);
+
   /** 仅用于显示状态，不能作为读文件凭证。未登记 ID 返回 {@link ArtifactAvailability#UNAVAILABLE}。 */
   ArtifactAvailability availability(String artifactId);
 

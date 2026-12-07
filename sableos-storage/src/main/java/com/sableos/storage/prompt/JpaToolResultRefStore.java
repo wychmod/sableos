@@ -16,6 +16,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * {@link ToolResultRefStore} 的 JPA 实现（019 Phase 1）。
@@ -132,12 +134,13 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
             ? STORAGE_INLINE
             : command.storageKind();
     String artifactId = command.artifactId();
+    com.sableos.core.prompt.ToolResultCachePublisher.Prepared prepared = null;
     if (STORAGE_INLINE.equals(storageKind)) {
-      // 019 生产端接线：超过阈值且装配了发布口时，正文外置为 TOOL_RESULT_CACHE 产物再登记。
-      Optional<String> published = publishExternal(entity.getRefId(), command, original);
-      if (published.isPresent()) {
+      // 019 生产端接线：超过阈值时先把正文写到受管根（不写库），登记推迟到主事务提交后。
+      prepared = prepareExternal(entity.getRefId(), command, original);
+      if (prepared != null) {
         storageKind = STORAGE_ARTIFACT;
-        artifactId = published.get();
+        artifactId = prepared.artifactId();
       }
     }
     entity.setStorageKind(storageKind);
@@ -154,14 +157,16 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
     entity.insertAsNew();
     try {
       repository.saveAndFlush(entity);
-      return toRef(entity);
     } catch (RuntimeException conflict) {
       // 并发登记同一条结果：唯一约束挡住第二次插入，回查已存在的行复用同一 refId。
+      cachePublisher.discard(prepared);
       return repository
           .findBySessionIdAndMessageIndex(command.sessionId(), command.messageIndex())
           .map(JpaToolResultRefStore::toRef)
           .orElseThrow(() -> conflict);
     }
+    scheduleRegistration(prepared);
+    return toRef(entity);
   }
 
   @Override
@@ -232,23 +237,58 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
   }
 
   /**
-   * 把超阈值正文发布为外置缓存。
+   * 把超阈值正文写成受管文件（不写数据库）。
    *
-   * <p>发布失败一律退回内联缓存：派生缓存是加速手段，不能让 019 的主链路因它失败。
+   * <p>失败一律退回内联缓存：派生缓存是加速手段，不能让 019 的主链路因它失败。
    */
-  private Optional<String> publishExternal(
+  private com.sableos.core.prompt.ToolResultCachePublisher.Prepared prepareExternal(
       String refId, CreateToolResultRefCommand command, String original) {
     if (cachePublisher == com.sableos.core.prompt.ToolResultCachePublisher.NONE
         || original.length() < ARTIFACT_CACHE_MIN_CHARS) {
-      return Optional.empty();
+      return null;
     }
     try {
-      return cachePublisher.publish(
+      return cachePublisher.prepare(
           new com.sableos.core.prompt.ToolResultCachePublisher.PublishRequest(
               refId, command.sessionId(), command.runId(), original));
     } catch (RuntimeException publishFailure) {
-      return Optional.empty();
+      return null;
     }
+  }
+
+  /**
+   * 提交后登记外置产物；回滚则删掉刚写的文件。
+   *
+   * <p>不能在当前事务里登记：SQLite {@code IMMEDIATE} 写锁下开第二个事务会等到 {@code busy_timeout} 后失败。
+   */
+  private void scheduleRegistration(
+      com.sableos.core.prompt.ToolResultCachePublisher.Prepared prepared) {
+    if (prepared == null) {
+      return;
+    }
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      if (!cachePublisher.register(prepared)) {
+        cachePublisher.discard(prepared);
+      }
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            if (!cachePublisher.register(prepared)) {
+              // 登记失败：文件不进清理范围，立刻删掉，避免受管根里留孤儿。
+              cachePublisher.discard(prepared);
+            }
+          }
+
+          @Override
+          public void afterCompletion(int status) {
+            if (status != TransactionSynchronization.STATUS_COMMITTED) {
+              cachePublisher.discard(prepared);
+            }
+          }
+        });
   }
 
   /** 派生缓存（且未过期）优先；外置缓存次之；否则回退原始会话历史；都不可得返回 null。 */

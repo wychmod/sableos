@@ -318,7 +318,15 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
     try {
       return restoreFromSnapshot(run, record, operator, rollbackTraceId, expected);
     } finally {
-      snapshotRegistry.release(artifactId, reference);
+      // 释放失败只记日志：回退已经发生，不能让收尾异常丢掉结果或中断整批（含审计）。
+      try {
+        snapshotRegistry.release(artifactId, reference);
+      } catch (RuntimeException releaseFailure) {
+        LOG.warn(
+            "释放写前快照保护引用失败: artifactId={} type={}",
+            safe(artifactId),
+            releaseFailure.getClass().getSimpleName());
+      }
     }
   }
 
@@ -384,6 +392,11 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
     }
     return restore(
         run, record, operator, rollbackTraceId, expected, actual, snapshot.get(), deleteTarget);
+  }
+
+  /** CRLF 净化（保持 replaceAll 字面形态，findsecbugs 只认这种写法）。 */
+  private static String safe(String value) {
+    return (value == null) ? null : value.replaceAll("[\r\n]", "_");
   }
 
   private static boolean snapshotMatchesPreVersion(FileChangeRecord record, byte[] snapshotBytes) {

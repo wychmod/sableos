@@ -20,6 +20,10 @@ import com.sableos.core.artifact.DefaultArtifactCleanupServiceImpl;
 import com.sableos.core.artifact.DefaultTemporaryArtifactRegistry;
 import com.sableos.core.artifact.ReferenceKind;
 import com.sableos.core.artifact.TemporaryArtifact;
+import com.sableos.core.prompt.ToolResultRef;
+import com.sableos.core.prompt.ToolResultRefContent;
+import com.sableos.core.prompt.ToolResultRefStatus;
+import com.sableos.core.prompt.ToolResultRefStore;
 import com.sableos.core.run.RunMode;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.run.RunStatus;
@@ -106,6 +110,7 @@ class ArtifactRetentionIT {
   @Autowired private ArtifactContentReader artifactContentReader;
   @Autowired private ToolResultRefRepository toolResultRefRepository;
   @Autowired private RunStore runStore;
+  @Autowired private ToolResultRefStore toolResultRefStore;
   @Autowired private TestGate gate;
 
   private static final AtomicReference<String> FIRST = new AtomicReference<>();
@@ -717,6 +722,47 @@ class ArtifactRetentionIT {
                 new ArtifactReference(ReferenceKind.READ, "after-" + systemTag(), "admin-034")))
         .isEqualTo(ArtifactAvailability.UNAVAILABLE);
     assertThat(artifactStore.countReferences(unknown.artifactId())).isZero();
+  }
+
+  @Test
+  @DisplayName("019 外置缓存：超阈值结果在事务提交后登记为 TOOL_RESULT_CACHE，且可按引用读回")
+  void externalizesLargeToolResultAfterCommit() {
+    String session = "session-034-cache-" + systemTag();
+    String runId = "run-cache-" + systemTag() + "-" + RUNTIME_TAG.incrementAndGet();
+    insertActiveRun(runId);
+    String content = "sableos-034-external-cache-".repeat(300);
+    String refId = "tref_034_" + systemTag().replace('-', '_');
+
+    ToolResultRef ref =
+        toolResultRefStore.getOrCreate(
+            new ToolResultRefStore.CreateToolResultRefCommand(
+                refId,
+                session,
+                runId,
+                null,
+                "call-cache-1",
+                1,
+                "weather",
+                content,
+                1800,
+                "snippet",
+                Instant.now().plus(Duration.ofDays(1))));
+
+    // 超阈值必须外置：若登记被 SQLite 写锁挡住而悄悄退回内联，这里会立即失败。
+    assertThat(ref.storageKind()).isEqualTo("ARTIFACT_CACHE");
+    assertThat(ref.artifactId()).isNotBlank();
+    TemporaryArtifact artifact = artifactStore.find(ref.artifactId()).orElseThrow();
+    assertThat(artifact.category()).isEqualTo(ArtifactCategory.TOOL_RESULT_CACHE);
+    assertThat(artifact.sourceObjectId()).isEqualTo(refId);
+    assertThat(artifact.sourceRunId()).isEqualTo(runId);
+    assertThat(artifactFileStore.locate(ArtifactCategory.TOOL_RESULT_CACHE, artifact.storageKey()))
+        .isPresent();
+
+    ToolResultRefContent read =
+        toolResultRefStore.readContent(session, refId, 0, 10_000).orElseThrow();
+    assertThat(read.effectiveStatus()).isEqualTo(ToolResultRefStatus.AVAILABLE);
+    assertThat(read.content()).isEqualTo(content);
+    assertThat(read.totalChars()).isEqualTo(content.length());
   }
 
   // ---------- 夹具 ----------

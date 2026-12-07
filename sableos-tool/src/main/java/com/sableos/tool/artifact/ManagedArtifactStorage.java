@@ -83,9 +83,7 @@ public final class ManagedArtifactStorage implements ArtifactFileStore {
     // 与删除同口径：发布也是写入，必须先过现行沙箱。
     enforce(ActionType.FILE_WRITE, target);
     try {
-      Files.createDirectories(parent);
-      // 父目录链真实化后仍须在类别受管根内（防「根内软链指向根外」）。
-      requireInsideRoot(category, parent.toRealPath());
+      prepareParent(category, parent);
       if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)
           && !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
         // 目标已被换成软链或目录：绝不跟随写入，避免写到受管根外。
@@ -113,10 +111,81 @@ public final class ManagedArtifactStorage implements ArtifactFileStore {
   @Override
   public java.util.Optional<FileFingerprint> locate(ArtifactCategory category, String storageKey) {
     Path target = resolve(category, storageKey);
-    if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+    Path parent = target.getParent();
+    if (parent == null) {
+      throw new ArtifactStorageException("产物路径缺少父目录");
+    }
+    Path realParent;
+    try {
+      realParent = parent.toRealPath();
+    } catch (java.nio.file.NoSuchFileException missingParent) {
+      // 父目录确实不存在才算缺失；但先要证明类别受管根还在（根被删 / 改名 / 未挂载时不能当缺失）。
+      requireRootReal(category);
+      return java.util.Optional.empty();
+    } catch (IOException unverifiable) {
+      throw new ArtifactStorageException("受管路径不可核实", unverifiable);
+    }
+    // 父链真实化后仍须在根内：父目录被换成指向根外的软链时按「无法核实」处理，不判缺失。
+    requireInsideRoot(category, realParent);
+    Path candidate = realParent.resolve(target.getFileName());
+    if (!Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
       return java.util.Optional.empty();
     }
     return java.util.Optional.of(inspect(category, storageKey));
+  }
+
+  /**
+   * 逐段核实 / 创建父目录，保证不会在类别受管根之外建目录。
+   *
+   * <p>先核实再创建：已存在的段必须能真实化且仍在根内，否则立刻拒绝；不存在的段由已核实的父目录向下创建。
+   */
+  private void prepareParent(ArtifactCategory category, Path parent) {
+    Path realRoot = ensureRootReal(category);
+    Path current = realRoot;
+    for (Path segment : roots.get(category).relativize(parent)) {
+      Path next = current.resolve(segment);
+      if (Files.exists(next, LinkOption.NOFOLLOW_LINKS)) {
+        try {
+          current = next.toRealPath();
+        } catch (IOException unverifiable) {
+          throw new ArtifactStorageException("受管路径不可核实", unverifiable);
+        }
+        requireInsideRoot(category, current);
+      } else {
+        try {
+          Files.createDirectory(next);
+        } catch (IOException createFailed) {
+          throw new ArtifactStorageException("创建受管目录失败", createFailed);
+        }
+        current = next;
+      }
+    }
+  }
+
+  /** 确保持有受管根（首次发布时创建），返回其真实路径。 */
+  private Path ensureRootReal(ArtifactCategory category) {
+    Path root = roots.get(category);
+    try {
+      return root.toRealPath();
+    } catch (java.nio.file.NoSuchFileException missingRoot) {
+      try {
+        Files.createDirectories(root);
+        return root.toRealPath();
+      } catch (IOException createFailed) {
+        throw new ArtifactStorageException("类别受管根不可核实", createFailed);
+      }
+    } catch (IOException unverifiable) {
+      throw new ArtifactStorageException("类别受管根不可核实", unverifiable);
+    }
+  }
+
+  /** 类别受管根必须已存在且可真实化；否则无法核实，按失败处理。 */
+  private Path requireRootReal(ArtifactCategory category) {
+    try {
+      return roots.get(category).toRealPath();
+    } catch (IOException missingRoot) {
+      throw new ArtifactStorageException("类别受管根不可核实", missingRoot);
+    }
   }
 
   @Override
