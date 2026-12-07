@@ -3,6 +3,10 @@ package com.sableos.core.delegation;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.filechange.CreateTaskWorkspaceCommand;
+import com.sableos.core.filechange.TaskWorkspace;
+import com.sableos.core.filechange.TaskWorkspaceService;
+import com.sableos.core.filechange.TaskWorkspaceType;
 import com.sableos.core.interaction.InteractionService;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
@@ -20,6 +24,7 @@ import com.sableos.core.run.RuntimeContextSnapshot;
 import com.sableos.core.security.AccessAuthorizer;
 import com.sableos.core.security.Principal;
 import com.sableos.core.security.PrincipalContext;
+import com.sableos.core.security.PrincipalType;
 import com.sableos.core.security.RunAction;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.session.MessageRole;
@@ -66,6 +71,9 @@ import org.slf4j.LoggerFactory;
  *       InheritableThreadLocal}、禁第二个 {@code TaskDecorator}。
  *   <li><b>授权交集</b>：子运行 {@code ToolGrant} 只含 {@link DelegationGrant#effectiveTools()}，运行期仍逐次过 021
  *       {@code ToolAuthorizationService}。
+ *   <li><b>写入门禁（{@code parallel-write-enabled}）</b>：关闭时工单恒为只读，不分配任务工作区；开启时每张工单在落单前先分配 025 任务工作区，把
+ *       {@code workspaceId} 写进 {@link DelegationGrant} 与 {@code WorkOrder}，并在子线程以 {@link
+ *       RuntimeContextSnapshot} 安装该工作区。含写工具却拿不到工作区即拒绝， 绝不让写工具在无目录隔离的情况下执行。
  * </ul>
  */
 public final class DefaultDelegationServiceImpl
@@ -99,8 +107,48 @@ public final class DefaultDelegationServiceImpl
   private final InteractionService interactionService;
   private final SensitiveDataSanitizer sanitizer;
   private final Clock clock;
+  private final TaskWorkspaceService taskWorkspaceService;
   private final ConcurrentMap<String, ChildLink> activeChildren = new ConcurrentHashMap<>();
 
+  /**
+   * 无 025 任务工作区的装配（工单恒为只读；{@code parallel-write-enabled=true} 时任何写工具交集都会被拒）。
+   *
+   * <p>保留这个重载是为了让只读部署与既有测试不必构造工作区服务——生产装配一律使用带 {@link TaskWorkspaceService} 的 14 参构造。
+   */
+  public DefaultDelegationServiceImpl(
+      ProfileRegistry profileRegistry,
+      SessionManager sessionManager,
+      AgentService agentService,
+      RunCoordinator runCoordinator,
+      WorkOrderStore workOrderStore,
+      ToolCatalog toolCatalog,
+      DelegationSettings settings,
+      DelegationQuotaManager quotaManager,
+      RunAuditReader auditReader,
+      AccessAuthorizer authorizer,
+      InteractionService interactionService,
+      SensitiveDataSanitizer sanitizer,
+      Clock clock) {
+    this(
+        profileRegistry,
+        sessionManager,
+        agentService,
+        runCoordinator,
+        workOrderStore,
+        toolCatalog,
+        settings,
+        quotaManager,
+        auditReader,
+        authorizer,
+        interactionService,
+        sanitizer,
+        clock,
+        null);
+  }
+
+  /**
+   * @param taskWorkspaceService 025 任务工作区服务；{@code null} 表示本次装配不具备工作区能力（写入门禁开启时写工单一律被拒）
+   */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
@@ -119,7 +167,8 @@ public final class DefaultDelegationServiceImpl
       AccessAuthorizer authorizer,
       InteractionService interactionService,
       SensitiveDataSanitizer sanitizer,
-      Clock clock) {
+      Clock clock,
+      TaskWorkspaceService taskWorkspaceService) {
     this.profileRegistry = profileRegistry;
     this.sessionManager = sessionManager;
     this.agentService = agentService;
@@ -133,6 +182,7 @@ public final class DefaultDelegationServiceImpl
     this.interactionService = interactionService;
     this.sanitizer = sanitizer;
     this.clock = clock;
+    this.taskWorkspaceService = taskWorkspaceService;
   }
 
   // ---------------------------------------------------------------- 派发
@@ -152,31 +202,46 @@ public final class DefaultDelegationServiceImpl
     DispatchPlan plan = plan(request, parent, parentContext);
     Optional<WorkOrder> existing = findByKey(parentRunId, plan.idempotencyKey());
     if (existing.isPresent()) {
+      // 重放必须零副作用：命中既有工单时不再查父会话、不再分配新的任务工作区。
       return replay(existing.get(), plan.fingerprint());
     }
 
-    DelegationQuotaManager.requireWorkOrderQuota(workOrderStore, parent, parentRunId, settings);
     Session parentSession =
         sessionManager
             .get(parentContext.sessionId())
             .orElseThrow(() -> new IllegalStateException("父会话不存在：" + parentContext.sessionId()));
+    DelegationQuotaManager.requireWorkOrderQuota(workOrderStore, parent, parentRunId, settings);
     long remainingBudgetMs = runCoordinator.remainingActiveBudgetMs(parentRunId);
+    String workOrderId = WorkOrderIds.newWorkOrderId();
+    String childRunId = RunIds.newRunId();
+    // 写工单在落单前先拿到任务工作区：工作区行的 workOrderId / runId 必须与工单行一致，
+    // 否则子运行期 ToolExecutor 按 runId 找不到它。
+    TaskWorkspace workspace =
+        allocateWorkspace(plan, parentSession, parentContext, workOrderId, childRunId);
+    DispatchPlan boundPlan = withWorkspace(plan, workspace);
     WorkOrder candidate =
         buildCandidate(
             request,
             parent,
-            plan,
+            boundPlan,
             parentSession,
             parentRunId,
             ancestors.size() + 1,
-            remainingBudgetMs);
+            remainingBudgetMs,
+            workOrderId,
+            childRunId);
 
     WorkOrderStore.CreateResult created = workOrderStore.createOrGetExisting(candidate);
     if (!created.created()) {
+      if (workspace != null) {
+        // 并发同键派发：本方的任务工作区没有对应工单行，若留在库里会变成无人清理的孤儿目录。
+        // 025 的清理门禁只管「谁都不能删运行中的目录」，管不到「行已落库但从未被语义使用」。
+        discardWorkspace(workspace);
+      }
       return replay(created.workOrder(), plan.fingerprint());
     }
     return runWithPermit(
-        created.workOrder(), parentSession, plan, parentContext, request, remainingBudgetMs);
+        created.workOrder(), parentSession, boundPlan, parentContext, request, remainingBudgetMs);
   }
 
   private RunContext requireParentContext() {
@@ -193,7 +258,11 @@ public final class DefaultDelegationServiceImpl
     return parentContext;
   }
 
-  /** 解析目标 Agent、交互能力、三方交集授权与幂等键。 */
+  /**
+   * 解析目标 Agent、交互能力、三方交集授权与幂等键。
+   *
+   * <p>「工作区能力是否可用」只看服务装配（不查父会话），这样幂等重放路径不必先查会话就能算出同一个指纹；真正的属主在 {@link #allocateWorkspace} 落单前解析一次。
+   */
   private DispatchPlan plan(WorkOrderRequest request, Profile parent, RunContext parentContext) {
     String targetName =
         (request.targetProfileName() == null || request.targetProfileName().isBlank())
@@ -204,15 +273,16 @@ public final class DefaultDelegationServiceImpl
         DelegationPolicy.requireTarget(parent, request.targetProfileName(), target, settings);
     boolean interactive =
         parentContext.interactiveEnabled() && parent.delegation().allowInteraction();
+    boolean workspaceAvailable = taskWorkspaceService != null;
     DelegationGrant grant =
         DelegationPolicy.resolveGrant(
-            parent, target, rule, request, toolCatalog, interactive, settings);
+            parent, target, rule, request, toolCatalog, interactive, settings, workspaceAvailable);
     String fingerprint = fingerprint(request, targetName);
     String idempotencyKey =
         (request.idempotencyKey() == null || request.idempotencyKey().isBlank())
             ? "auto-" + fingerprint
             : request.idempotencyKey().trim();
-    return new DispatchPlan(target, grant, interactive, fingerprint, idempotencyKey);
+    return new DispatchPlan(target, grant, interactive, fingerprint, idempotencyKey, null);
   }
 
   /** 申请并发槽位并执行；槽位不足时把已落库工单收敛为失败终态（零子运行、零额外执行）。 */
@@ -232,7 +302,8 @@ public final class DefaultDelegationServiceImpl
           parentContext,
           plan.grant(),
           plan.interactive(),
-          request);
+          request,
+          plan.workspace());
     } catch (DelegationConflictException conflict) {
       workOrderStore.transitionToTerminal(
           workOrder.workOrderId(),
@@ -248,13 +319,41 @@ public final class DefaultDelegationServiceImpl
     }
   }
 
-  /** 派发计划：目标、授权快照、交互能力与幂等标识。 */
+  /** 派发计划：目标、授权快照、交互能力、幂等标识与（可选）任务工作区。 */
   private record DispatchPlan(
       Profile target,
       DelegationGrant grant,
       boolean interactive,
       String fingerprint,
-      String idempotencyKey) {}
+      String idempotencyKey,
+      TaskWorkspace workspace) {}
+
+  /** 把已分配的工作区绑进授权快照（只读工单传 null，原样返回）。 */
+  private DispatchPlan withWorkspace(DispatchPlan plan, TaskWorkspace workspace) {
+    if (workspace == null) {
+      return plan;
+    }
+    DelegationGrant grant = plan.grant();
+    DelegationGrant bound =
+        new DelegationGrant(
+            grant.parentProfileName(),
+            grant.targetProfileName(),
+            grant.parentDelegatableTools(),
+            grant.targetProfileTools(),
+            grant.requestedTools(),
+            grant.effectiveTools(),
+            grant.allowedDataFields(),
+            grant.readOnlyEnforced(),
+            grant.interactionAllowed(),
+            workspace.workspaceId());
+    return new DispatchPlan(
+        plan.target(),
+        bound,
+        plan.interactive(),
+        plan.fingerprint(),
+        plan.idempotencyKey(),
+        workspace);
+  }
 
   /** 组装待落库的工单行（CREATED）。子运行 / 子会话标识在此先确定，幂等冲突时零子运行、零额外执行。 */
   private WorkOrder buildCandidate(
@@ -264,11 +363,11 @@ public final class DefaultDelegationServiceImpl
       Session parentSession,
       String parentRunId,
       int depth,
-      long remainingBudgetMs) {
+      long remainingBudgetMs,
+      String workOrderId,
+      String childRunId) {
     Profile target = plan.target();
     DelegationGrant grant = plan.grant();
-    String workOrderId = WorkOrderIds.newWorkOrderId();
-    String childRunId = RunIds.newRunId();
     String childSessionId =
         SessionManager.childSessionId(
             parentSession.channel(), parentSession.userId(), target.name(), workOrderId);
@@ -292,7 +391,7 @@ public final class DefaultDelegationServiceImpl
         title(request.taskTitle()),
         taskInputJson(request.taskPrompt(), taskData),
         List.copyOf(new TreeSet<>(grant.effectiveTools())),
-        null,
+        plan.workspace() == null ? null : plan.workspace().workspaceId(),
         request.mode() == DelegationMode.ASYNC ? request.asyncBudgetMs() : remainingBudgetMs,
         WorkOrderStatus.CREATED,
         null,
@@ -314,7 +413,8 @@ public final class DefaultDelegationServiceImpl
       RunContext parentContext,
       DelegationGrant grant,
       boolean interactive,
-      WorkOrderRequest request) {
+      WorkOrderRequest request,
+      TaskWorkspace workspace) {
     String parentRunId = workOrder.parentRunId();
     String childRunId = workOrder.childRunId();
     Instant startedAt = clock.instant();
@@ -373,7 +473,7 @@ public final class DefaultDelegationServiceImpl
     try {
       CountDownLatch done = new CountDownLatch(1);
       AtomicReference<String> reply = new AtomicReference<>("");
-      startChild(childSession, target, childContext, request.taskPrompt(), reply, done);
+      startChild(childSession, target, childContext, request.taskPrompt(), reply, done, workspace);
       childActiveMs = awaitChild(parentRunId, childRunId, parentContext, done, link);
       return finish(workOrder, childSession, reply.get(), childActiveMs);
     } finally {
@@ -391,14 +491,16 @@ public final class DefaultDelegationServiceImpl
       RunContext childContext,
       String taskPrompt,
       AtomicReference<String> reply,
-      CountDownLatch done) {
+      CountDownLatch done,
+      TaskWorkspace workspace) {
     RuntimeContextSnapshot snapshot =
         new RuntimeContextSnapshot(
             TraceContext.snapshot(),
             target,
             target.name(),
             PrincipalContext.currentOrNull(),
-            childContext);
+            childContext,
+            workspace);
     Thread.ofVirtual()
         .name(CHILD_THREAD_PREFIX + childSession.id())
         .start(
@@ -685,6 +787,98 @@ public final class DefaultDelegationServiceImpl
     return workOrderStore
         .findById(workOrderId)
         .orElseThrow(() -> new WorkOrderNotFoundException(workOrderId));
+  }
+
+  // ---------------------------------------------------------------- 025 任务工作区
+
+  /**
+   * 为工单分配（或复用）025 任务工作区。
+   *
+   * <p>门禁关闭时工单只读，不分配工作区（{@code workspaceId} 保持 null）。门禁开启时每张工单都分配，工作区标识复用工单标识；
+   * 若服务未装配或无法确定属主：只读工单退化为「无工作区」（没有写工具，不收紧沙箱边界），含写工具的工单直接以 {@link
+   * DelegationRejectionReason#WRITE_REQUIRES_TASK_WORKSPACE} 拒绝——绝不让写工具在无隔离的目录里执行。
+   *
+   * <p>目录型工作区一律用 {@code DIRECTORY}：Git worktree 需要运维显式配置源仓库白名单，默认空列表即全部拒绝， 本方法不做放宽。
+   */
+  private TaskWorkspace allocateWorkspace(
+      DispatchPlan plan,
+      Session parentSession,
+      RunContext parentContext,
+      String workOrderId,
+      String childRunId) {
+    if (!settings.parallelWriteEnabled()) {
+      return null;
+    }
+    boolean hasWriteTools = !plan.grant().readOnlyEnforced();
+    if (taskWorkspaceService == null) {
+      if (!hasWriteTools) {
+        return null;
+      }
+      throw new DelegationConflictException(
+          DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE,
+          "写工单必须绑定 025 任务工作区（TaskWorkspaceService 未装配），已拒绝派发");
+    }
+    Principal owner = workspaceOwner(parentSession, parentContext);
+    if (owner == null) {
+      if (!hasWriteTools) {
+        return null;
+      }
+      throw new DelegationConflictException(
+          DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE,
+          "写工单必须绑定 025 任务工作区，但父会话 / 父运行都没有可信属主，无法确定工作区所有权");
+    }
+    // 工作区标识直接复用工单标识（一对一）：WorkOrderIds 产出固定 35 字符的 [a-z0-9_] 串，
+    // 天然满足 025 的 workspaceId 契约；不做截断——截断后的碰撞会静默指向别人的目录。
+    return taskWorkspaceService.createOrBind(
+        new CreateTaskWorkspaceCommand(
+            workOrderId,
+            workOrderId,
+            childRunId,
+            parentSession.id(),
+            TaskWorkspaceType.DIRECTORY,
+            null,
+            null),
+        owner);
+  }
+
+  /**
+   * 工作区属主：优先父会话属主（子会话继承它），其次父运行属主；都为空时返回 null（由调用方 fail-closed）。
+   *
+   * <p>属主只用于 025 的删除保护与「清理前先看引用」，不参与任何执行授权。
+   */
+  private Principal workspaceOwner(Session parentSession, RunContext parentContext) {
+    String ownerId = parentSession == null ? null : parentSession.ownerPrincipalId();
+    if (ownerId == null || ownerId.isBlank()) {
+      ownerId =
+          runCoordinator.find(parentContext.runId()).map(RunRecord::ownerPrincipalId).orElse(null);
+    }
+    if (ownerId == null || ownerId.isBlank()) {
+      return null;
+    }
+    return new Principal(ownerId, PrincipalType.USER, Set.of(), Set.of());
+  }
+
+  /**
+   * 丢弃「工单行没落成」的多余工作区。
+   *
+   * <p>此时工作区尚未被任何运行引用（runId 是本方刚生成、从未受理），首选按 025 规则物理清理；清理被拦（例如部署侧调整了引用口径） 时退回「不自动删除」，目录留给既有的
+   * {@code TaskWorkspaceService} 清理入口——两种情况都不掩盖原派发结果。
+   */
+  private void discardWorkspace(TaskWorkspace workspace) {
+    try {
+      Principal owner =
+          new Principal(
+              workspace.ownerPrincipalId() == null ? "system" : workspace.ownerPrincipalId(),
+              PrincipalType.ADMIN,
+              Set.of(),
+              Set.of());
+      taskWorkspaceService.cleanup(workspace.workspaceId(), true, owner);
+    } catch (RuntimeException error) {
+      LOG.info(
+          "放弃的无主任务工作区未清理（按 025 规则保留，走既有清理入口）：workspace={} reason={}",
+          safe(workspace.workspaceId()),
+          safe(error.getMessage()));
+    }
   }
 
   // ---------------------------------------------------------------- 辅助

@@ -109,7 +109,8 @@ class DelegationPolicyTest {
             null);
 
     DelegationGrant grant =
-        DelegationPolicy.resolveGrant(parent, parent, null, request, catalog, false, settings);
+        DelegationPolicy.resolveGrant(
+            parent, parent, null, request, catalog, false, settings, true);
 
     assertThat(grant.effectiveTools()).containsExactly("read_file");
     assertThat(grant.readOnlyEnforced()).isTrue();
@@ -133,11 +134,12 @@ class DelegationPolicyTest {
             null);
 
     DelegationGrant interactive =
-        DelegationPolicy.resolveGrant(parent, parent, null, request, catalog, true, settings);
+        DelegationPolicy.resolveGrant(parent, parent, null, request, catalog, true, settings, true);
     assertThat(interactive.effectiveTools()).contains("ask_user", "read_file");
 
     DelegationGrant unattended =
-        DelegationPolicy.resolveGrant(parent, parent, null, request, catalog, false, settings);
+        DelegationPolicy.resolveGrant(
+            parent, parent, null, request, catalog, false, settings, true);
     assertThat(unattended.effectiveTools()).containsExactly("read_file");
   }
 
@@ -151,10 +153,101 @@ class DelegationPolicyTest {
     assertThatThrownBy(
             () ->
                 DelegationPolicy.resolveGrant(
-                    parent, parent, null, request, catalog, false, settings))
+                    parent, parent, null, request, catalog, false, settings, true))
         .isInstanceOf(DelegationConflictException.class)
         .extracting(error -> ((DelegationConflictException) error).reason())
         .isEqualTo(DelegationRejectionReason.NO_EFFECTIVE_TOOLS);
+  }
+
+  @Test
+  @DisplayName("写入门禁关闭：即便调用方声称有工作区，写工具仍被只读硬过滤剔除")
+  void writeGateOffKeepsReadOnlyFilterEvenWithWorkspace() {
+    Profile parent = profile(true, Set.of("read_file", "write_file"));
+    WorkOrderRequest request =
+        new WorkOrderRequest(
+            "k",
+            null,
+            DelegationMode.SYNC,
+            "t",
+            "p",
+            Map.of(),
+            Set.of("read_file", "write_file"),
+            null);
+
+    DelegationGrant grant =
+        DelegationPolicy.resolveGrant(
+            parent, parent, null, request, catalog, false, settings, true);
+
+    assertThat(grant.effectiveTools()).containsExactly("read_file");
+    assertThat(grant.readOnlyEnforced()).isTrue();
+  }
+
+  @Test
+  @DisplayName("写入门禁开启但没有任务工作区：含写工具的交集以 WRITE_REQUIRES_TASK_WORKSPACE 拒绝")
+  void writeGateOnWithoutWorkspaceRejected() {
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, false, false, 60_000L, true);
+    Profile parent = profile(true, Set.of("read_file", "write_file"));
+    WorkOrderRequest request =
+        new WorkOrderRequest(
+            "k",
+            null,
+            DelegationMode.SYNC,
+            "t",
+            "p",
+            Map.of(),
+            Set.of("read_file", "write_file"),
+            null);
+
+    assertThatThrownBy(
+            () ->
+                DelegationPolicy.resolveGrant(
+                    parent, parent, null, request, catalog, false, writeOn, false))
+        .isInstanceOf(DelegationConflictException.class)
+        .extracting(error -> ((DelegationConflictException) error).reason())
+        .isEqualTo(DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE);
+  }
+
+  @Test
+  @DisplayName("写入门禁开启且有任务工作区：写工具进入交集，readOnlyEnforced=false")
+  void writeGateOnWithWorkspaceAllowsWrite() {
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, false, false, 60_000L, true);
+    Profile parent = profile(true, Set.of("read_file", "write_file"));
+    WorkOrderRequest request =
+        new WorkOrderRequest(
+            "k",
+            null,
+            DelegationMode.SYNC,
+            "t",
+            "p",
+            Map.of(),
+            Set.of("read_file", "write_file"),
+            null);
+
+    DelegationGrant grant =
+        DelegationPolicy.resolveGrant(parent, parent, null, request, catalog, false, writeOn, true);
+
+    assertThat(grant.effectiveTools()).containsExactlyInAnyOrder("read_file", "write_file");
+    assertThat(grant.readOnlyEnforced()).isFalse();
+  }
+
+  @Test
+  @DisplayName("写入门禁开启但只请求只读工具：没有工作区也能派发，仍保持只读标记")
+  void writeGateOnReadOnlyRequestNeedsNoWorkspace() {
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, false, false, 60_000L, true);
+    Profile parent = profile(true, Set.of("read_file", "write_file"));
+    WorkOrderRequest request =
+        new WorkOrderRequest(
+            "k", null, DelegationMode.SYNC, "t", "p", Map.of(), Set.of("read_file"), null);
+
+    DelegationGrant grant =
+        DelegationPolicy.resolveGrant(
+            parent, parent, null, request, catalog, false, writeOn, false);
+
+    assertThat(grant.effectiveTools()).containsExactly("read_file");
+    assertThat(grant.readOnlyEnforced()).isTrue();
   }
 
   @Test

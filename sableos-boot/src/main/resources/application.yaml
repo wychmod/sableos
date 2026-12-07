@@ -139,6 +139,24 @@ sableos:
       - APPROVER
       - ADMIN
 
+  # --- 受控子 Agent 委派（023）---
+  # 三项条件门禁默认关闭；开启前必须满足对应前置（跨 Agent 需 AGENT.md 的 allowed_targets，
+  # 并行写入需 025 TaskWorkspace 已装配——写工单会先分配任务目录，拿不到即拒绝）。
+  # 关闭时工单恒为只读硬过滤，与 023 v1 验收口径一致。
+  delegation:
+    enabled: true
+    # v1 硬限 1 层子工单
+    max-depth: 1
+    max-work-orders-per-run: 8
+    max-concurrent-per-parent: 2
+    max-concurrent-global: 16
+    summary-max-chars: 1024
+    cross-agent-enabled: false
+    async-enabled: false
+    default-async-budget-ms: 60000
+    # 写工具门禁：false 时工单只读；true 时写工单必须绑定 025 任务工作区
+    parallel-write-enabled: false
+
   # --- 生命周期 Hook（029）---
   # 三个节点（PRE_TOOL / POST_TOOL / RUN_END）的超时、并发与试跑外发策略。
   # 规则本身由 /api/v1/hooks 管理并持久化在 hook_rules，此处只提供引擎级默认上限。

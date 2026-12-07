@@ -7,7 +7,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * 023：受控子 Agent 委派的运行参数（{@code sableos.delegation.*}）。
  *
  * <p>三项条件门禁默认关闭：{@code cross-agent-enabled} / {@code async-enabled} / {@code
- * parallel-write-enabled}（后者须 025 {@code TaskWorkspace} 就绪）。
+ * parallel-write-enabled}。{@code parallel-write-enabled=true} 时写工具才可能进入工单交集，且每张工单都会分配 025 任务工作区并绑定到
+ * 子运行；含写工具的工单在 {@code TaskWorkspaceService} 未装配或无法确定属主时直接拒绝（原因码 {@code
+ * WRITE_REQUIRES_TASK_WORKSPACE}）。
  */
 @ConfigurationProperties(prefix = "sableos.delegation")
 public class DelegationProperties {
@@ -39,7 +41,7 @@ public class DelegationProperties {
   /** 异步工单独立预算的默认上限（毫秒）。 */
   private long defaultAsyncBudgetMs = 60_000L;
 
-  /** 条件门禁：并行写入（须 025 TaskWorkspace 就绪）。 */
+  /** 条件门禁：允许写工具进入工单交集。开启后每张写工单分配并绑定 025 任务工作区，拿不到即拒绝。 */
   private boolean parallelWriteEnabled = false;
 
   /** 映射为 core 侧不可变设置。 */
