@@ -13,7 +13,7 @@
 | 前置 017 / 018 / 021 / 022 | 均已验收并在本项回归（会话拼接、运行终态、工具授权、等待与答复归属） |
 | 迁移号 | **V12**（`db/migration/{sqlite,postgresql}/V12__work_orders.sql` 双轨），未改动 V1–V11 |
 | 交付范围 | v1 基线：同一业务 Agent 的**只读同步委派**，`depth = 1` |
-| 条件门禁 | `cross-agent-enabled=false` / `async-enabled=false` / `parallel-write-enabled=false`（默认关闭，见下） |
+| 条件门禁 | `cross-agent-enabled=false` / `async-enabled=false` / `parallel-write-enabled=false`（默认关闭，见下；并行写入门禁于 2026-12-08 修正为真门禁） |
 
 ## H1 设计保真
 
@@ -67,14 +67,15 @@
 | --- | --- | --- | --- |
 | `cross-agent-enabled` | `false` | 父 Agent `AGENT.md` 显式登记 `allowed_targets` 且显式开启 | 未启用。`TC-023-02` 断言未开启时跨 Agent 委派被拒（零子会话 / 零子运行）；门禁开启但目标未获授权仍被拒 |
 | `async-enabled` | `false` | 开启后单张工单仍须显式给正数 `asyncBudgetMs` | 未启用。`DelegationPolicyTest` 断言未开启即拒、开启后无预算即拒 |
-| `parallel-write-enabled` | `false` | 硬前置 025 `TaskWorkspace` 验收通过 | 未启用。v1 有效工具集硬过滤为 `readOnly && sideEffectClass == READ_ONLY`（交互场景额外允许 `ask_user`） |
+| `parallel-write-enabled` | `false` | 硬前置 025 `TaskWorkspace` **已装配**；开启后写工单必须能拿到任务工作区 | 未启用。**2026-12-08 修正**：该开关此前只有定义、没有读取分支（死配置），现已成为真门禁——关闭时有效工具集硬过滤为 `readOnly && sideEffectClass == READ_ONLY` 且不分配工作区；开启时 `WRITE` 类工具可进入交集，每张含写工具的工单分配 / 复用 025 `TaskWorkspace` 并把 `workspaceId` 写进 `DelegationGrant` 与 `WorkOrder`，子线程经 `RuntimeContextSnapshot` 安装；含写工具却拿不到工作区时以 `WRITE_REQUIRES_TASK_WORKSPACE` 拒绝（fail-closed，零子会话）。`EXTERNAL_NOTIFY` / `UNKNOWN` 在任何状态下都剔除。用例见 `DelegationPolicyTest#writeGate*` |
 
 ## H6 验收与留证
 
 | 用例 | 测试类 / 方法 | 结果 |
 | --- | --- | --- |
 | **TC-023-01** 两张只读工单及重放 | `DefaultDelegationServiceTest#tc023_01_twoWorkOrdersAndReplay`（仅 2 个子会话 / 2 次子运行、重放 `deduplicated=true`、父会话历史未被污染、审计按子 `runId` 零串账）；`DefaultDelegationServiceTest#idempotencyKeyWithDifferentParametersRejected`（同键异参 → 409 级冲突，零额外执行） | 通过 |
-| **TC-023-02** 授权交集与跨 Agent | `DefaultDelegationServiceTest#tc023_02_grantIntersectionAndCrossAgentGate`（请求含 `write_file` 时生效集仅 `grep`/`read_file`；跨 Agent 门禁关闭即拒）；`DefaultDelegationServiceTest#tc023_02_unauthorizedTargetRejectedWhenGateOpen`；`DelegationPolicyTest#resolveGrantIntersection` / `#askUserOnlyWhenInteractive` / `#emptyIntersectionRejected` / `#taskDataFilteredByAllowedFields` | 通过 |
+| **TC-023-02** 授权交集与跨 Agent | `DefaultDelegationServiceTest#tc023_02_grantIntersectionAndCrossAgentGate`（请求含 `write_file` 时生效集仅 `grep`/`read_file`；跨 Agent 门禁关闭即拒）；`DefaultDelegationServiceTest#tc023_02_unauthorizedTargetRejectedWhenGateOpen`；`DefaultDelegationServiceTest#tc023_02_crossAgentSuccessPath`（2026-12-08 补：门禁全开后的成功委派，子会话 / 子运行各 1、`grantedTools` 为交集、任务数据按 `allowedDataFields` 过滤、审计按子 `runId` 归档）；`DelegationPolicyTest#resolveGrantIntersection` / `#askUserOnlyWhenInteractive` / `#emptyIntersectionRejected` / `#taskDataFilteredByAllowedFields` | 通过 |
+| 并行写入门禁（2026-12-08 补） | `DefaultDelegationServiceTest#writeGateOffKeepsReadOnlyFilterAndNoWorkspace` / `#writeGateOnWithoutWorkspaceServiceRejected` / `#writeGateOnAllocatesAndBindsWorkspace` / `#writeGateOnAllocatesWorkspaceEvenForReadOnlyWorkOrder`；`DelegationPolicyTest#writeGateOffKeepsReadOnlyFilterEvenWithWorkspace` / `#writeGateOnWithoutWorkspaceRejected` / `#writeGateOnWithWorkspaceAllowsWrite` / `#writeGateOnReadOnlyRequestNeedsNoWorkspace` | 通过 |
 | **TC-023-03** 配额、预算与取消 | `DefaultDelegationServiceTest#tc023_03_quotaExceededRejectsWithoutExtraExecution`；`DefaultDelegationServiceTest#tc023_03_parentCancelCascadesToChild`（父取消 → 子 CANCELLED、工单单终态、取消后新派发被拒）；`DefaultDelegationServiceTest#tc023_03_parentCancelWhileChildWaiting`（子正处于 022 等待时父被取消 → 工单立即 CANCELLED，不挂到交互到期变 TIMED_OUT）；`DefaultDelegationServiceTest#tc023_03_depthLimitBlocksNestedDelegation`；`DelegationQuotaManagerTest#concurrencySlotRejectsWhenFull` / `#slotsRecycledAfterRelease` / `#workOrderQuotaUsesSmallerLimit`；`RunCoordinatorChildBudgetTest#childPauseSharesBudgetWithoutDoubleCounting` / `#pauseAndResumeAreIdempotent` | 通过 |
 | **TC-023-04** 父会话答复子运行 | `DefaultDelegationServiceTest#tc023_04_interactiveChildQuestionRoutedToParent`（子 WAITING_INPUT → 工单与父运行同步 WAITING_INPUT；推进 90s 不超时；决定只落子 `runId` 一次；恢复后工单 COMPLETED）；`DefaultDelegationServiceTest#tc023_04_unattendedChildFailsFastWithoutWaiting`（快速失败、零等待行）；`RunCoordinatorChildBudgetTest#waitingWhileChildPausedKeepsBudgetPaused` | 通过 |
 | 持久化与单终态 | `JpaWorkOrderStoreTest`（幂等落单、状态迁移 CAS、终态不可覆盖、按父运行列出与计数、非终态入参拒绝） | 通过 |

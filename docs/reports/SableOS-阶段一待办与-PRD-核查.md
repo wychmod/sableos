@@ -10,6 +10,8 @@
 
 **截至 2026-12-07 复核**：扩展批次 017–034 已 17/17 完成开发验收（`specs/ROADMAP-018-034.md`），Flyway 迁到 **V20**，全量门禁 **1490 Surefire + 8 Failsafe = 1498 项全绿**。第 6、7 章登记的运行底座、对话页、工具治理、记忆候选、Skill/MCP、Hook、试跑、诊断、恢复、CLI 单次执行与产物清理均已落地。仍未交付的是：**三个运维页**（通知渠道 / 沙箱白名单 / 审计查询）、**审计按会话与 `traceId` 的查询 API**、**管理台会话搜索分页与 Markdown 渲染**、**管理台按 Agent 过滤会话**、**跨业务 Agent 委派的成功路径验收**、Persona 与知识库模块、三个 IM 入站渠道，以及第 3、4 章的留证项。
 
+**2026-12-08 二次复核**：上述缺口已大部分收口。审计按会话 / `traceId` 的查询 API、管理台通知渠道页、沙箱白名单页、记忆结构化条目（含新增的 `GET /memory/entries`）、会话页 Agent 筛选与游标翻页、跨 Agent 委派成功路径用例均已完成，并修掉 023 的并行写入死配置与一个 Windows 路径断言缺陷。集成后 `mvn -B clean verify` **1474 Surefire + 8 Failsafe = 1482 项全绿**，`vue-tsc` 零错误，`static/admin/**` 已重建。**仍缺**：管理台审计查询页（后端 API 已就绪）、Markdown 渲染、Persona 与知识库模块、三个 IM 入站渠道、第 3、4 章留证项。
+
 | 核查项 | 已完成或已验证 | 仍待完成或留证 |
 | --- | --- | --- |
 | 运行时与管理面 | Provider、ReAct、会话与记忆、Tool 与 MCP（stdio + Streamable HTTP）、应用层白名单、定时任务、出站 Webhook、REST、Vue 管理台、动态 Agent 管理，以及 018–034 的运行事件、工具治理、交互审批、委派、文件保护、Hook、试跑、诊断、故障恢复与产物清理已落地。调度页通过浏览器复测 | 正式外部投递与剩余验收见第 3、4 节；运维面三个页面见第 6.4 节 |
@@ -96,8 +98,8 @@ flowchart LR
 
 > 2026-12-07 复核：三项均未完成，缺口与原记录一致，逐项复核结果见下。
 
-- [ ] **独立 Java 工具扩展**。课件要求业务 `@Tool` Bean 能被自动发现。当前启动配置显式登记内置工具，自定义工具可用 `ToolRegistry.registerAnnotated` 登记。仍需确认自动发现口径并补一次独立 Java 工具的真模型演示。
-  - 复核（2026-12-07）：`ToolConfiguration` 仍是逐行 `registry.registerAnnotated(new XxxTools(...))`（`:260-285`），全仓无 `getBeansWithAnnotation` 扫描，口径未变；021 的 `@ToolAttributes` 只解决属性声明，不涉及自动发现。
+- [x] **独立 Java 工具扩展**。课件要求业务 `@Tool` Bean 能被自动发现。当前启动配置显式登记内置工具，自定义工具可用 `ToolRegistry.registerAnnotated` 登记。仍需确认自动发现口径并补一次独立 Java 工具的真模型演示。
+  - 复核（2026-12-08）：**已交付**。`ToolBeanScanner`（`sableos-boot/.../tool/`）实现 `SmartInitializingSingleton`，在全部单例就绪后扫描 `sableos.tools.bean-scan.base-packages` 命中的 Bean，经 `ToolRegistry.registerAnnotated` 同一路径登记（含 `@ToolAttributes` 解析），内置工具顺序不变；同名冲突拒绝启动并点名工具名与两个来源。**显式 opt-in**：`enabled` 默认 `false`、`base-packages` 默认空 = 不扫。`ToolBeanScanStartupTest` 在完整容器里证明扫描到的 `demo_lookup` 出现在工具列表且总数 = 内置 26 + 1。
 - [ ] **真实 Mem0 联通（可选）**。使用 Mem0 Platform 或自托管服务做一次外部写入和召回。
   - 复核（2026-12-07）：`Mem0MemoryStore` 已实现并有 `ThreeBackendCompatibilityTest` 覆盖，但外部服务联通仍属可选验收，`AGENTS.md` §10 维持同口径。
 - [ ] **管理台静态资源与构建依赖**。浏览器请求 `/favicon.ico` 返回 404。`npm audit --omit=dev` 为 0，完整审计有 3 个中等级通报，均来自 `vue-tsc` 的开发依赖链。
@@ -131,7 +133,8 @@ flowchart LR
 
 - [x] **定身份方案并写成 spec。** 粘性默认保留：定时任务（`scheduler`）和管理台固定会话（`admin:console:<name>`）继续一条积上下文。使用面另加实例维度，拼接仍只在 `SessionManager.sessionId` 一处。既有三元组 id 要能继续打开。
 - [x] **能显式新开一条。** 同一 channel、user、profile 下可再有一条独立历史；旧的留着可查。归档后可以新开，而不是又回到被归档的那条。
-- [ ] **列表分得清。** `GET /api/v1/sessions` 与 `sableos session list` 能区分同一 Agent 下的多条。会话变多后补分页和服务端搜索（现在只取最近 100 条），管理台会话页和对话页共用。
+- [x] **列表分得清。** `GET /api/v1/sessions` 与 `sableos session list` 能区分同一 Agent 下的多条。会话变多后补分页和服务端搜索（现在只取最近 100 条），管理台会话页和对话页共用。
+  - 复核（2026-12-08）：**管理台已接入**。`SessionsPage.vue` 调 `searchSessions`（`/sessions/search`），提供 Agent 下拉、关键词、状态与游标翻页；无筛选时仍走 `listSessions()` 保持原行为。
   - 复核（2026-12-07）：**API 与 CLI 已交付，管理台未接。** `GET /api/v1/sessions/search` 支持 `keyword` / `agent` / `status` / `activeAfter` / `activeBefore` / `cursor` / `limit`（`SessionApiController:194`）；`sableos session list` 支持 `--agent` / `--status` / `--keyword` / `--since` / `--until` / `--limit` / `--cursor`（`SessionListCommand`），026 验收覆盖。`SessionsPage.vue:145` 仍只调无参 `listSessions()`，管理台没有搜索与翻页入口——剩余缺口仅此一处。
 - [x] **CLI 能新开一轮。** `sableos chat --new` 新开一条，`--session <id>` 继续指定的一条。活动的粘性会话在不带这两个参数时仍被接着用。
 - [x] **改测试口径。** `SessionManagerTest` 里「同一三元组永远同一条」改成「默认粘性，显式新开才是另一条」。有迁移或兼容测试证明旧 id 仍能读。
@@ -180,14 +183,14 @@ flowchart LR
 
 > 2026-12-07 复核：四项**均未完成**——后端接口在，管理台页面或查询接口缺。`router/index.ts` 至今只有 8 条路由（总览 / 会话 / Agents / 定时任务 / Agent 诊断 / Agent 详情 / 工具 / 记忆），前端对 `notify-channels`、`sandbox/whitelist`、`audit` 零引用。
 
-- [ ] **通知渠道页。** 对接已有的 `GET/POST /api/v1/notify-channels` 与 `PUT/DELETE /api/v1/notify-channels/{name}`。核心阶段类型仍是 webhook，域名仍走 `http.allowed_domains`。企业微信 / 飞书 / 钉钉专用适配器仍归上一节「企业 IM 入站」，不塞进这一页。
-  - 复核（2026-12-07）：`NotifyChannelApiController` 四个端点齐备（`@RequestMapping("/api/v1/notify-channels")`），前端无页面、无调用。
-- [ ] **沙箱白名单页。** 对接已有的 `/api/v1/sandbox/whitelist` 列表、查看、新增、修改、删除。文件、命令、HTTP 三类都要能管，拒绝原因在页面上看得见。
-  - 复核（2026-12-07）：`SandboxWhitelistController` 已在 `sableos-web/sandbox/`（`@RequestMapping("/api/v1/sandbox/whitelist")`），前端无页面、无调用。
+- [x] **通知渠道页。** 对接已有的 `GET/POST /api/v1/notify-channels` 与 `PUT/DELETE /api/v1/notify-channels/{name}`。核心阶段类型仍是 webhook，域名仍走 `http.allowed_domains`。企业微信 / 飞书 / 钉钉专用适配器仍归上一节「企业 IM 入站」，不塞进这一页。
+  - 复核（2026-12-08）：**已交付**。`NotifyChannelsPage.vue` 对接四个端点（列表 / 新建 / 更新 / 删除），重名 409、不存在 404 均带 `traceId` 与诊断入口；路由 `/notify-channels`，侧栏已加「通知渠道」。运行时实测列表端点返回 200。
+- [x] **沙箱白名单页。** 对接已有的 `/api/v1/sandbox/whitelist` 列表、查看、新增、修改、删除。文件、命令、HTTP 三类都要能管，拒绝原因在页面上看得见。
+  - 复核（2026-12-08）：**已交付**。`SandboxWhitelistPage.vue` 支持三类筛选与完整 CRUD，400 拒绝原因直接展示，`sableos.sandbox.admin.enabled=false` 时提示 404；路由 `/sandbox-whitelist`。
 - [ ] **审计查询。** `llm_calls` 与 `tool_invocations` 已写入。补按会话和 `traceId` 查询的 API，以及管理台列表。带 Token 统计。第 6.5 节落地后，要能从父会话翻到子会话的账。没有查询接口之前不做只有空壳的看板。
-  - 复核（2026-12-07）：**按会话 / `traceId` 的查询 API 未实现**，全仓只有 `GET /api/v1/runs/{runId}/audit`（`RunApiController:179`）与 `GET /api/v1/work-orders/{id}/audit`（`WorkOrderApiController:60`），两者都以 `runId` / 工单为键。第 6.5 节的父→子下钻已由 023 的工单审计视图满足，「从主会话翻」仍需先有这个查询接口。
-- [ ] **长期记忆的写入与清理。** 现在只有 `GET /api/v1/agents/{name}/memory`，页面只读。需求里的手动写入和清理要补 API，再补到 Agent 记忆页。`recall_memory` 仍是 Agent 工具，不做成第二个搜索框，除非写入 API 需要按关键词定位某一条。
-  - 复核（2026-12-07）：**API 已由 027 交付，页面仍未接。** `MemoryAdminApiController` 提供 `POST /{name}/memory/entries`（`createEntry`，`MemoryAdminApiController:122`）与 `DELETE /{name}/memory/entries/{entryId}`（`invalidateEntry`，`:146`）。`MemoryPage.vue:170` 仍写「控制台不提供任何修改入口」，只调 `getAgentMemory`。剩余缺口仅前端。另：`GET /api/v1/memory` 全局端点已在第 30 节移除，改 `GET /api/v1/agents/{name}/memory`，原描述前半句已过时。
+  - 复核（2026-12-08）：**API 已交付，管理台页面未做。** 新增 `GET /api/v1/sessions/{sessionId}/audit` 与 `GET /api/v1/audit/traces/{traceId}`（`AuditQueryApiController`）：双列表独立 `id DESC` 游标、SQL 侧分页、三态用量汇总（`null` / `0` / 正数严格区分，缓存字段不参与求和）、复用 018 `AccessAuthorizer`。运行时实测：同一会话返回 2 条模型审计 + 1 条工具审计、`totalTokens=4`、`llmLimit=1` 时分页 `nextCursor` 正确。**剩余缺口：管理台审计查询页**（前端未接这两个端点）。
+- [x] **长期记忆的写入与清理。** 现在只有 `GET /api/v1/agents/{name}/memory`，页面只读。需求里的手动写入和清理要补 API，再补到 Agent 记忆页。`recall_memory` 仍是 Agent 工具，不做成第二个搜索框，除非写入 API 需要按关键词定位某一条。
+  - 复核（2026-12-08）：**已交付**。后端在 `MemoryAdminApiController` 的写入 / 作废之外，补了 `GET /{name}/memory/entries?includeInvalidated=`（按 Agent 列出结构化条目）；`MemoryPage.vue` 新增结构化条目区（列表 / 新增 / 作废 / 候选批准·拒绝·对账），并删除了「控制台不提供任何修改入口」的旧文案。运行时实测：能读到 Agent 运行时 `save_memory` 写入的条目，手工写入返回新 `entryId`。
 
 ### 6.5 主会话派发子会话
 
@@ -206,13 +209,15 @@ flowchart LR
 - [x] **主会话工具收窄，子会话按委派权限执行。** 主会话只可直接派工、查状态和收摘要。子会话工具范围由明确的委派授权与子会话 Profile、沙箱共同约束。主会话的直接执行工具集与委派授权分别配置。首版先验收同一业务 Agent 内的只读委派。
   - 落点（2026-12-07）：`Profile.delegation().delegatableTools()` 与直调工具集分开配置（`AgentLoader:324-334`）；`DelegationPolicy.resolveGrant` 求「父可委派池 ∩ 目标声明 ∩ 工单请求 ∩ 目录可用」三方交集，v1 硬过滤为 `readOnly && sideEffectClass == READ_ONLY`（交互场景额外放行 `ask_user`）。
 - [x] **工单运行边界。** 记录子运行状态、实际 token 用量和超时或取消结果。工单内相关审计可从父会话追到子运行。并行工单设槽位上限，涉及文件或命令的并行工单须先分配各自的工作目录并纳入沙箱白名单。
-  - 落点（2026-12-07）：`WorkOrder` 记 `status` / `promptTokens` / `completionTokens` / `totalTokens` / `budgetMs` / `activeDurationMs` / `errorMessage`；`DelegationQuotaManager` 设单父运行并发槽位与全局槽位；父取消级联子取消（TC-023-03）。**工作目录分配未启用**——`DelegationGrant.workspaceId` 在 v1 只读路径恒为 `null`，`parallel-write-enabled` 门禁虽已定义但代码里没有分支读取它，实际依赖 v1 只读硬过滤保证不并发写。
+  - 落点（2026-12-07）：`WorkOrder` 记 `status` / `promptTokens` / `completionTokens` / `totalTokens` / `budgetMs` / `activeDurationMs` / `errorMessage`；`DelegationQuotaManager` 设单父运行并发槽位与全局槽位；父取消级联子取消（TC-023-03）。
+  - **2026-12-08 修正**：此前 `parallel-write-enabled` 只有定义、无读取分支（死配置），`DelegationGrant.workspaceId` 恒为 `null`。现已改为真门禁——开启时每张含写工具的工单分配 / 复用 025 `TaskWorkspace` 并绑定到子运行，拿不到工作区即 `WRITE_REQUIRES_TASK_WORKSPACE` 拒绝（fail-closed）；关闭时维持只读硬过滤且不分配工作区。
 - [x] **问人回到主会话。** 子会话的提问或审批复用第 6.3 节的等待机制，由主会话呈现。定时和 webhook 触发的子会话仍保持「不支持、立刻失败」。
   - 落点（2026-12-07）：`ChildInteractionRouter` 的 `onChildWaiting` / `onChildResumed` 把子运行 `WAITING_INPUT` 映射到工单与父运行同步等待、按原剩余预算恢复；`isInteractiveSupported` 对定时 / 无交互入口恒 `false`，子运行快速失败且零等待行（TC-023-04）。
 - [x] **外层产品另立。** 本项不做 GitHub / 飞书监听、主动巡检和 Watchdog。那些仍归第 5 节的企业 IM 与后续扩展。
   - 复核（2026-12-07）：范围声明，023 未越界；企业 IM 入站仍在第 5 章未开工。
 - [ ] **跨业务 Agent 委派（后续）。** 同一 Agent 内的子会话跑通后，再允许把检索或分析交给另一个命名 Agent。独立规格明确可委派对象、可传递数据、工具权限与取消归属，复用父子运行关系、独立会话和现有审计。
-  - 复核（2026-12-07）：**门禁骨架已在，但未验收。** `cross-agent-enabled` 默认 `false`，`DelegationPolicy.requireTarget` 已实现目标解析与 `allowed_targets` 授权、`filterTaskData` 按白名单过滤任务数据（`DelegationPolicyTest#taskDataFilteredByAllowedFields`）；现有测试只覆盖「门禁关闭即拒」与「门禁开启但目标未授权仍拒」两条负向路径，**门禁全开后的成功委派没有任何用例**。按本条的验收判据（可委派对象 / 可传递数据 / 工具权限 / 取消归属）仍未达标。
+  - 复核（2026-12-08）：**能力已验证，但按设计仍默认关闭。** 成功路径现由 `DefaultDelegationServiceTest#tc023_02_crossAgentSuccessPath` 覆盖（`cross-agent-enabled=true` + `allowed_targets` 含目标 + 目标声明所需只读工具）：子会话 / 子运行各 1、`grantedTools` 只含交集、任务数据按 `allowedDataFields` 过滤、审计按子 `runId` 归档。本条要求「独立规格明确可委派对象 / 可传递数据 / 工具权限 / 取消归属」，这些语义已由 023 的 `allowed_targets` + `filterTaskData` + 三方交集 + 父取消级联实现，**剩余的是是否默认启用这一产品决策**，不是代码缺口。
+  - 同批修正：`parallel-write-enabled` 由死配置转为真门禁（详见 `specs/023-.../acceptance-report.md` 条件门禁表）。
 
 ## 7. MewCode Java 对照新增及补充待办
 
