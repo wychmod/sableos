@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import MarkdownMessage from './MarkdownMessage.vue'
 import { t } from '../i18n'
 
 export interface ToolProgress {
@@ -52,7 +53,9 @@ const statusLabel = computed(() => {
         {{ cancelling ? t('正在取消') : t('取消') }}
       </button>
     </header>
-    <p v-if="text" class="run-progress__text">{{ text }}</p>
+    <div v-if="text" class="run-progress__text">
+      <MarkdownMessage :text="text" />
+    </div>
     <ul v-if="tools.length > 0" class="run-progress__tools">
       <li v-for="tool in tools" :key="tool.toolCallId">
         <span class="mono">{{ tool.toolName }}</span>
@@ -84,7 +87,6 @@ const statusLabel = computed(() => {
 }
 
 .run-progress__text {
-  white-space: pre-wrap;
   margin: 8px 0 0;
 }
 

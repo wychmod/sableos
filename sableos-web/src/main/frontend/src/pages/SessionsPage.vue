@@ -7,6 +7,7 @@ import CopyButton from '../components/CopyButton.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ErrorState from '../components/ErrorState.vue'
 import InteractionDrawer from '../components/InteractionDrawer.vue'
+import MarkdownMessage from '../components/MarkdownMessage.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
@@ -988,8 +989,15 @@ onMounted(async () => {
 
                 <div class="message-body">
                   <template v-if="message.role !== 'TOOL'">
+                    <!-- 只有助手回复走 Markdown；用户消息保持纯文本 -->
+                    <div
+                      v-if="message.role === 'ASSISTANT' && message.content !== null && message.content !== ''"
+                      class="message-text message-text--markdown"
+                    >
+                      <MarkdownMessage :text="message.content" />
+                    </div>
                     <p
-                      v-if="message.content !== null && message.content !== ''"
+                      v-else-if="message.role !== 'ASSISTANT' && message.content !== null && message.content !== ''"
                       class="message-text"
                     >
                       {{ message.content }}
@@ -1576,6 +1584,11 @@ onMounted(async () => {
 
 .message-row--assistant .message-text {
   color: #ededed;
+}
+
+/* Markdown 渲染的助手回复：块级结构自己控制白空格，不再整体 pre-wrap */
+.message-text--markdown {
+  white-space: normal;
 }
 
 .message-placeholder {
