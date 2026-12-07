@@ -53,29 +53,41 @@ class InteractionRestartReconciliationIT {
   /**
    * 起一个独立上下文。
    *
-   * <p>数据库必须显式指定：{@code workspace.root} 只是占位符的取值来源，{@code spring.datasource.url} 并不会由它推导，
-   * 不覆盖就会落到进程当前目录的 {@code .sableos/sableos.db}，导致所有用例共享同一份库。
+   * <p><b>为什么用额外的配置文件而不是 {@code SpringApplicationBuilder.properties()} 或系统属性</b>：
+   *
+   * <ul>
+   *   <li>{@code properties()} 属默认属性，优先级低于 {@code application.yaml} 里的 {@code
+   *       spring.datasource.url}，覆盖不生效，所有用例会共用进程目录下的 {@code .sableos/sableos.db}；
+   *   <li>系统属性虽然优先级够，但会泄漏给同 JVM 的其它测试类（实测把 {@code sableos.security.mode} 与 mock provider 带进了 {@code
+   *       MockAgentE2ETest} / {@code WebSmokeIT}，导致 401）。
+   * </ul>
+   *
+   * <p>{@code spring.config.additional-location} 只作用于本次启动，天然隔离。
    */
   private void start(String workspaceDir) throws java.io.IOException {
     Path workspace = tempDir.resolve(workspaceDir);
     // SQLite 不会自动建目录：目录不存在时驱动直接报 "unable to open database file"。
     java.nio.file.Files.createDirectories(workspace.resolve("agents"));
-    String dbUrl = "jdbc:sqlite:" + workspace.resolve("sableos.db");
-    // 用系统属性而不是 SpringApplicationBuilder.properties()：默认属性优先级低于 application.yaml
-    // 里的 spring.datasource.url，覆盖不生效会让所有用例共用进程目录下的 .sableos/sableos.db。
-    System.setProperty("spring.datasource.url", dbUrl);
-    System.setProperty("workspace.root", workspace.toString());
-    System.setProperty("file.allowed-paths[0]", workspace.toString());
-    System.setProperty("sableos.providers[0].name", "mock");
-    System.setProperty("sableos.providers[0].type", "mock");
-    System.setProperty("sableos.security.mode", "unauthenticated-local");
-    try {
-      context =
-          new SpringApplicationBuilder(SableOsRuntime.class).web(WebApplicationType.NONE).run();
-    } finally {
-      System.clearProperty("spring.datasource.url");
-      System.clearProperty("file.allowed-paths[0]");
-    }
+    Path config = workspace.resolve("application-test.properties");
+    java.nio.file.Files.writeString(
+        config,
+        String.join(
+            "\n",
+            "spring.datasource.url=jdbc:sqlite:"
+                + workspace.resolve("sableos.db").toString().replace('\\', '/'),
+            "workspace.root=" + workspace.toString().replace('\\', '/'),
+            "file.allowed-paths[0]=" + workspace.toString().replace('\\', '/'),
+            "sableos.providers[0].name=mock",
+            "sableos.providers[0].type=mock",
+            "sableos.security.mode=unauthenticated-local",
+            ""));
+    context =
+        new SpringApplicationBuilder(SableOsRuntime.class)
+            .web(WebApplicationType.NONE)
+            .properties(
+                "spring.config.additional-location=optional:file:"
+                    + config.toString().replace('\\', '/'))
+            .run();
   }
 
   private static RunRecord run(String runId, String sessionId, RunStatus status, Instant now) {
