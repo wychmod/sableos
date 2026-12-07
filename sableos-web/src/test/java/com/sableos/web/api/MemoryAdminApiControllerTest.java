@@ -203,6 +203,52 @@ class MemoryAdminApiControllerTest {
   }
 
   @Test
+  @DisplayName("列出记忆条目：认证后返回条目视图，默认排除已作废")
+  void listEntries_ok() throws Exception {
+    when(confirmationService.listEntries(any(), eq("alpha"), eq(false)))
+        .thenReturn(List.of(entry("101", false), entry("102", false)));
+
+    mvc.perform(get("/api/v1/agents/alpha/memory/entries"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(0))
+        .andExpect(jsonPath("$.message").value("ok"))
+        .andExpect(jsonPath("$.timestamp").exists())
+        .andExpect(jsonPath("$.data.length()").value(2))
+        .andExpect(jsonPath("$.data[0].entryId").value("101"))
+        .andExpect(jsonPath("$.data[0].scope").value("ARCHIVAL"))
+        .andExpect(jsonPath("$.data[0].expired").value(false));
+  }
+
+  @Test
+  @DisplayName("列出记忆条目：includeInvalidated=true 透传到服务层")
+  void listEntriesIncludeInvalidated() throws Exception {
+    when(confirmationService.listEntries(any(), eq("alpha"), eq(true)))
+        .thenReturn(List.of(entry("101", true)));
+
+    mvc.perform(get("/api/v1/agents/alpha/memory/entries").param("includeInvalidated", "true"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.length()").value(1));
+  }
+
+  @Test
+  @DisplayName("列出记忆条目：未认证 401")
+  void listEntriesUnauthenticated_401() throws Exception {
+    when(confirmationService.listEntries(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+        .thenThrow(new UnauthenticatedException("Authentication required"));
+
+    mvc.perform(get("/api/v1/agents/alpha/memory/entries")).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  @DisplayName("列出记忆条目：非管理员 403")
+  void listEntriesForbidden_403() throws Exception {
+    when(confirmationService.listEntries(any(), any(), org.mockito.ArgumentMatchers.anyBoolean()))
+        .thenThrow(new ForbiddenException("Access denied"));
+
+    mvc.perform(get("/api/v1/agents/alpha/memory/entries")).andExpect(status().isForbidden());
+  }
+
+  @Test
   @DisplayName("拒绝候选返回 REJECTED")
   void reject_ok() throws Exception {
     when(confirmationService.reject(any(), any()))
@@ -253,6 +299,27 @@ class MemoryAdminApiControllerTest {
     mvc.perform(post("/api/v1/agents/alpha/memory/candidates/mc_1/reconcile"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.status").value("APPROVED"));
+  }
+
+  private static MemoryEntryRecord entry(String entryId, boolean invalidated) {
+    return new MemoryEntryRecord(
+        entryId,
+        "alpha",
+        MemoryFactScope.ARCHIVAL,
+        "默认发布窗口为每周四",
+        NOW,
+        new MemoryFactMetadata(
+            null,
+            null,
+            null,
+            null,
+            MemoryCategory.CONVENTION,
+            null,
+            null,
+            null,
+            invalidated ? NOW : null,
+            invalidated ? "admin-1" : null),
+        null);
   }
 
   private static MemoryCandidate candidate() {
