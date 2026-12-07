@@ -31,7 +31,7 @@ public final class RegistrySnapshotArtifactRegistry implements SnapshotArtifactR
     Path snapshot = Path.of(publish.storagePath()).toAbsolutePath().normalize();
     if (!snapshot.startsWith(snapshotsRoot)) {
       LOG.warn("写前快照不在受管根内，跳过 034 登记");
-      return publish.artifactId();
+      return null;
     }
     String storageKey = snapshotsRoot.relativize(snapshot).toString().replace('\\', '/');
     try {
@@ -50,7 +50,8 @@ public final class RegistrySnapshotArtifactRegistry implements SnapshotArtifactR
           "写前快照未登记到临时产物治理: runId={} reason={}",
           safe(publish.runId()),
           registrationFailure.getClass().getSimpleName());
-      return publish.artifactId();
+      // 返回 null 明确「未登记」：登记失败的快照不进入清理范围，回退按 025 原语义直读文件。
+      return null;
     }
   }
 

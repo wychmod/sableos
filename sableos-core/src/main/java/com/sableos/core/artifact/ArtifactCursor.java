@@ -23,17 +23,20 @@ public record ArtifactCursor(ArtifactCategory category, Instant publishedAt, Str
   /** 未过滤类别的占位符。 */
   private static final String ANY_CATEGORY = "-";
 
-  /** 游标字段个数：前缀 / 类别 / 时刻 / ID。 */
-  private static final int FIELD_COUNT = 4;
+  /** 游标字段个数：前缀 / 类别 / 秒 / 纳秒 / ID。 */
+  private static final int FIELD_COUNT = 5;
 
   /** 类别字段下标。 */
   private static final int CATEGORY_INDEX = 1;
 
-  /** 发布时刻字段下标。 */
-  private static final int PUBLISHED_AT_INDEX = 2;
+  /** 发布时刻「秒」字段下标。 */
+  private static final int EPOCH_SECOND_INDEX = 2;
+
+  /** 发布时刻「纳秒」字段下标。 */
+  private static final int EPOCH_NANO_INDEX = 3;
 
   /** 产物 ID 字段下标。 */
-  private static final int ARTIFACT_ID_INDEX = 3;
+  private static final int ARTIFACT_ID_INDEX = 4;
 
   /** 编码为 URL 安全游标。 */
   public String encode() {
@@ -42,7 +45,10 @@ public record ArtifactCursor(ArtifactCategory category, Instant publishedAt, Str
             + FIELD_SEPARATOR
             + (category == null ? ANY_CATEGORY : category.name())
             + FIELD_SEPARATOR
-            + publishedAt.toEpochMilli()
+            // 不用 epochMilli：PostgreSQL 的 timestamptz 保留微秒，截断会漏掉同一毫秒内的行。
+            + publishedAt.getEpochSecond()
+            + FIELD_SEPARATOR
+            + publishedAt.getNano()
             + FIELD_SEPARATOR
             + artifactId;
     return Base64.getUrlEncoder()
@@ -82,8 +88,10 @@ public record ArtifactCursor(ArtifactCategory category, Instant publishedAt, Str
     }
     Instant publishedAt;
     try {
-      publishedAt = Instant.ofEpochMilli(Long.parseLong(parts[PUBLISHED_AT_INDEX]));
-    } catch (NumberFormatException e) {
+      publishedAt =
+          Instant.ofEpochSecond(
+              Long.parseLong(parts[EPOCH_SECOND_INDEX]), Long.parseLong(parts[EPOCH_NANO_INDEX]));
+    } catch (NumberFormatException | java.time.DateTimeException e) {
       throw new IllegalArgumentException("无效的分页游标");
     }
     if (parts[ARTIFACT_ID_INDEX].isBlank()) {

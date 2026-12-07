@@ -61,13 +61,18 @@ public interface TemporaryArtifactRepository
   List<TemporaryArtifactEntity> page(
       String workspaceKey, Instant publishedBefore, String artifactIdBefore, Pageable pageable);
 
-  /** 保护引用申请前推进版本：拿到本行的写资格，后续资格申请才会看到新版本。 */
+  /**
+   * 保护引用申请前推进版本：拿到本行的写资格，后续资格申请才会看到新版本。
+   *
+   * <p>除 {@code ACTIVE} 外也接受 {@code FAILED}：删除失败但原文件完好（{@code FAILED / PRESENT}）时数据模型 §3
+   * 仍允许授予读取与回退引用。
+   */
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Transactional(rollbackFor = Exception.class)
   @Query(
       "update TemporaryArtifactEntity a set a.version = a.version + 1, a.updatedAt = :now "
           + "where a.workspaceKey = :workspaceKey and a.artifactId = :artifactId "
-          + "and a.version = :expectedVersion and a.status = 'ACTIVE'")
+          + "and a.version = :expectedVersion and a.status in ('ACTIVE', 'FAILED')")
   int bumpVersion(String workspaceKey, String artifactId, long expectedVersion, Instant now);
 
   /** 删除资格 CAS：只有版本与状态同时成立才写入唯一令牌。 */
@@ -101,4 +106,18 @@ public interface TemporaryArtifactRepository
       String workspaceKey, String artifactId, Instant retainUntil, String reasonCode, Instant now);
 
   List<TemporaryArtifactEntity> findByWorkspaceKeyAndStatus(String workspaceKey, String status);
+
+  /**
+   * 仍处于删除资格的登记，但排除本进程实例自己受理的批次。
+   *
+   * <p>启动对账只处理「旧实例遗留」；把本进程活动资格一起对账会夺走仍在执行的删除。
+   */
+  @Query(
+      "select a from TemporaryArtifactEntity a "
+          + "where a.workspaceKey = :workspaceKey and a.status = 'CLAIMING_DELETE' "
+          + "and (a.cleanupRunId is null or a.cleanupRunId not in ("
+          + "  select r.cleanupRunId from ArtifactCleanupRunEntity r "
+          + "  where r.workspaceKey = :workspaceKey and r.runtimeInstanceId = :runtimeInstanceId))")
+  List<TemporaryArtifactEntity> findClaimingExcludingInstance(
+      String workspaceKey, String runtimeInstanceId);
 }

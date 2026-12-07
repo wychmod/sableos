@@ -49,9 +49,13 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
+  /** 外置缓存的正文长度下限：低于此值仍走内联，避免为小结果付文件与登记的代价。 */
+  public static final int ARTIFACT_CACHE_MIN_CHARS = 4_096;
+
   private final ToolResultRefRepository repository;
   private final SessionHistoryReader historyReader;
   private final com.sableos.core.artifact.ArtifactContentReader artifactReader;
+  private final com.sableos.core.prompt.ToolResultCachePublisher cachePublisher;
 
   /**
    * @param repository 引用表仓储
@@ -71,12 +75,30 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
       ToolResultRefRepository repository,
       SessionHistoryReader historyReader,
       com.sableos.core.artifact.ArtifactContentReader artifactReader) {
+    this(repository, historyReader, artifactReader, null);
+  }
+
+  /**
+   * @param repository 引用表仓储
+   * @param historyReader 原始会话历史读取
+   * @param artifactReader 034 外置派生缓存读取口（可为 null）
+   * @param cachePublisher 034 外置派生缓存发布口（可为 null：全部走内联缓存）
+   */
+  public JpaToolResultRefStore(
+      ToolResultRefRepository repository,
+      SessionHistoryReader historyReader,
+      com.sableos.core.artifact.ArtifactContentReader artifactReader,
+      com.sableos.core.prompt.ToolResultCachePublisher cachePublisher) {
     this.repository = repository;
     this.historyReader = historyReader;
     this.artifactReader =
         artifactReader == null
             ? com.sableos.core.artifact.ArtifactContentReader.NONE
             : artifactReader;
+    this.cachePublisher =
+        cachePublisher == null
+            ? com.sableos.core.prompt.ToolResultCachePublisher.NONE
+            : cachePublisher;
   }
 
   @Override
@@ -109,10 +131,19 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
         command.storageKind() == null || command.storageKind().isBlank()
             ? STORAGE_INLINE
             : command.storageKind();
+    String artifactId = command.artifactId();
+    if (STORAGE_INLINE.equals(storageKind)) {
+      // 019 生产端接线：超过阈值且装配了发布口时，正文外置为 TOOL_RESULT_CACHE 产物再登记。
+      Optional<String> published = publishExternal(entity.getRefId(), command, original);
+      if (published.isPresent()) {
+        storageKind = STORAGE_ARTIFACT;
+        artifactId = published.get();
+      }
+    }
     entity.setStorageKind(storageKind);
     if (STORAGE_ARTIFACT.equals(storageKind)) {
       // 外置派生缓存：正文只在受管文件里，派生缓存列留空，回查走 034 读取门禁。
-      entity.setArtifactId(command.artifactId());
+      entity.setArtifactId(artifactId);
       entity.setCachedContent(null);
     } else {
       entity.setCachedContent(original);
@@ -152,7 +183,9 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
   }
 
   @Override
-  @Transactional(readOnly = true)
+  // 读取外置缓存会申请并释放 READ 保护引用（写引用表），因此不能声明 readOnly：
+  // PostgreSQL 的只读事务会直接拒绝 INSERT，端点会退化成 500。
+  @Transactional(rollbackFor = Exception.class)
   public Optional<ToolResultRefContent> readContent(
       String sessionId, String refId, int offsetChars, int maxChars) {
     if (sessionId == null || sessionId.isBlank() || refId == null || refId.isBlank()) {
@@ -196,6 +229,26 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
       return 0;
     }
     return repository.markCacheExpiredByArtifactId(artifactId);
+  }
+
+  /**
+   * 把超阈值正文发布为外置缓存。
+   *
+   * <p>发布失败一律退回内联缓存：派生缓存是加速手段，不能让 019 的主链路因它失败。
+   */
+  private Optional<String> publishExternal(
+      String refId, CreateToolResultRefCommand command, String original) {
+    if (cachePublisher == com.sableos.core.prompt.ToolResultCachePublisher.NONE
+        || original.length() < ARTIFACT_CACHE_MIN_CHARS) {
+      return Optional.empty();
+    }
+    try {
+      return cachePublisher.publish(
+          new com.sableos.core.prompt.ToolResultCachePublisher.PublishRequest(
+              refId, command.sessionId(), command.runId(), original));
+    } catch (RuntimeException publishFailure) {
+      return Optional.empty();
+    }
   }
 
   /** 派生缓存（且未过期）优先；外置缓存次之；否则回退原始会话历史；都不可得返回 null。 */

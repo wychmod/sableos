@@ -2,6 +2,7 @@ package com.sableos.storage.artifact;
 
 import com.sableos.core.artifact.ArtifactAvailability;
 import com.sableos.core.artifact.ArtifactCategory;
+import com.sableos.core.artifact.ArtifactConcurrentSubmitException;
 import com.sableos.core.artifact.ArtifactConflictException;
 import com.sableos.core.artifact.ArtifactDerivedStateListener;
 import com.sableos.core.artifact.ArtifactIds;
@@ -25,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -203,11 +203,9 @@ public class JpaArtifactStore implements ArtifactStore {
         return new ProtectResult(ArtifactAvailability.AVAILABLE, true);
       }
       if (artifacts.bumpVersion(workspaceKey, artifactId, entity.getVersion(), now) == 1) {
-        try {
-          references.saveAndFlush(referenceEntity(artifactId, reference));
-        } catch (DataIntegrityViolationException duplicate) {
-          // 并发申请同一引用：主键挡住第二次，视为已持有。
-        }
+        // 已持有引用在上面直接返回：拿到本轮 CAS 后另一并发申请不可能再插入同一主键，
+        // 因此这里不做「吞掉唯一约束异常」的处理——吞掉会让事务变成 rollback-only，提交时反而 500。
+        references.saveAndFlush(referenceEntity(artifactId, reference));
         return new ProtectResult(ArtifactAvailability.AVAILABLE, true);
       }
     }
@@ -265,10 +263,9 @@ public class JpaArtifactStore implements ArtifactStore {
       if (!isConstraintViolation(duplicate)) {
         throw duplicate;
       }
-      return runs.findByWorkspaceKeyAndExecutedByAndIdempotencyKey(
-              workspaceKey, actor, idempotencyKey)
-          .map(this::toRunRecord)
-          .orElseThrow(() -> new ArtifactConflictException("幂等键冲突"));
+      // 约束冲突已把本事务标成回滚态（PostgreSQL 下后续查询会直接失败）：
+      // 抛出专用异常，由调用方在新事务里重读原批次，绝不在这里回查。
+      throw new ArtifactConcurrentSubmitException("同一幂等键并发提交", duplicate);
     }
     Map<String, TemporaryArtifactEntity> byId = new LinkedHashMap<>();
     for (TemporaryArtifactEntity entity : selected) {
@@ -453,9 +450,7 @@ public class JpaArtifactStore implements ArtifactStore {
     runs.findByWorkspaceKeyAndCleanupRunId(workspaceKey, cleanupRunId)
         .ifPresent(
             run -> {
-              if (CleanupRunStatus.valueOf(run.getStatus()).isTerminal()) {
-                return;
-              }
+              // 不因批次已终态而跳过：启动对账可能在其后补记逐项结果，批次状态必须按流水重算。
               List<ArtifactCleanupItemEntity> rows =
                   items.findByIdWorkspaceKeyAndIdCleanupRunIdOrderByIdArtifactIdAsc(
                       workspaceKey, cleanupRunId);
@@ -490,13 +485,32 @@ public class JpaArtifactStore implements ArtifactStore {
 
   @Override
   @Transactional(readOnly = true)
-  public List<String> findUnfinishedRunIds() {
+  public List<String> findUnfinishedRunIds(String runtimeInstanceId) {
     return runs
         .findByWorkspaceKeyAndStatusInOrderByRequestedAtAsc(
             workspaceKey, List.of(CleanupRunStatus.QUEUED.name(), CleanupRunStatus.RUNNING.name()))
         .stream()
+        // 本进程自己受理的批次不参与启动对账：否则会把活动资格当成崩溃遗留夺走。
+        .filter(
+            run ->
+                runtimeInstanceId == null || !runtimeInstanceId.equals(run.getRuntimeInstanceId()))
         .map(ArtifactCleanupRunEntity::getCleanupRunId)
         .toList();
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public void abandonRun(String cleanupRunId) {
+    if (cleanupRunId == null || cleanupRunId.isBlank()) {
+      return;
+    }
+    runs.findByWorkspaceKeyAndCleanupRunId(workspaceKey, cleanupRunId)
+        .filter(run -> CleanupRunStatus.QUEUED.name().equals(run.getStatus()))
+        .ifPresent(
+            run -> {
+              items.deleteByIdWorkspaceKeyAndIdCleanupRunId(workspaceKey, cleanupRunId);
+              runs.delete(run);
+            });
   }
 
   @Override
@@ -505,26 +519,39 @@ public class JpaArtifactStore implements ArtifactStore {
     List<ArtifactCleanupItemEntity> rows =
         items.findByIdWorkspaceKeyAndIdCleanupRunIdOrderByIdArtifactIdAsc(
             workspaceKey, cleanupRunId);
+    int interrupted = 0;
     for (ArtifactCleanupItemEntity row : rows) {
       if (CleanupItemState.PENDING.name().equals(row.getState())) {
         row.setState(CleanupItemState.RETAINED.name());
         row.setReasonCode(com.sableos.core.artifact.ArtifactReasonCodes.RESTART_INTERRUPTED);
         row.setFinalizedAt(now);
         items.save(row);
+        interrupted++;
       }
     }
     items.flush();
     finishRun(cleanupRunId, now);
+    if (interrupted > 0) {
+      // 有未执行项被保留：批次按「中断」结算，不冒充正常完成。
+      runs.findByWorkspaceKeyAndCleanupRunId(workspaceKey, cleanupRunId)
+          .ifPresent(
+              run -> {
+                run.setStatus(CleanupRunStatus.PARTIAL_FAILED.name());
+                run.setFinishedAt(now);
+                runs.saveAndFlush(run);
+              });
+    }
   }
 
   @Override
   @Transactional(readOnly = true)
-  public List<TemporaryArtifact> findClaiming() {
-    return artifacts
-        .findByWorkspaceKeyAndStatus(workspaceKey, ArtifactStatus.CLAIMING_DELETE.name())
-        .stream()
-        .map(JpaArtifactStore::toRecord)
-        .toList();
+  public List<TemporaryArtifact> findClaiming(String runtimeInstanceId) {
+    List<TemporaryArtifactEntity> rows =
+        runtimeInstanceId == null
+            ? artifacts.findByWorkspaceKeyAndStatus(
+                workspaceKey, ArtifactStatus.CLAIMING_DELETE.name())
+            : artifacts.findClaimingExcludingInstance(workspaceKey, runtimeInstanceId);
+    return rows.stream().map(JpaArtifactStore::toRecord).toList();
   }
 
   @Override
@@ -587,7 +614,8 @@ public class JpaArtifactStore implements ArtifactStore {
                 row.setFinalizedAt(now);
                 items.saveAndFlush(row);
               });
-      finishRun(cleanupRunId, now);
+      // 不在这里复算批次状态：中断批次由 reconcileInterruptedRun 结算，
+      // 补记「文件其实已删」不能把「因崩溃中断」洗成 COMPLETED。
     }
   }
 

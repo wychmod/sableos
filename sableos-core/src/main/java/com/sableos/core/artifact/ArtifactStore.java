@@ -79,14 +79,25 @@ public interface ArtifactStore {
   /** 按逐项流水收敛批次状态。 */
   void finishRun(String cleanupRunId, Instant now);
 
-  /** 未收敛批次（{@code QUEUED} / {@code RUNNING}），供启动对账。 */
-  List<String> findUnfinishedRunIds();
+  /**
+   * 未收敛批次（{@code QUEUED} / {@code RUNNING}），供启动对账。
+   *
+   * <p>只返回<b>非本进程实例</b>受理的批次：本进程活动中的资格与批次不能被自己的启动对账夺走。
+   */
+  List<String> findUnfinishedRunIds(String runtimeInstanceId);
+
+  /**
+   * 撤销一个尚未执行的批次（执行器拒绝时用）：删逐项流水与批次行，释放幂等键。
+   *
+   * <p>只允许撤销仍为 {@code QUEUED} 且无已结算项的批次；不触碰任何产物登记与文件。
+   */
+  void abandonRun(String cleanupRunId);
 
   /** 旧实例遗留批次按中断结算：未执行项保留并记 {@code RESTART_INTERRUPTED}。 */
   void reconcileInterruptedRun(String cleanupRunId, Instant now);
 
-  /** 仍处于删除资格的登记，供启动对账。 */
-  List<TemporaryArtifact> findClaiming();
+  /** 仍处于删除资格的登记，供启动对账；排除本进程实例自己受理的批次。 */
+  List<TemporaryArtifact> findClaiming(String runtimeInstanceId);
 
   /** 启动对账时按核实结果补记登记与资格。 */
   void reconcileClaim(String artifactId, ReconcileOutcome outcome, Instant now);

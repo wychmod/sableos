@@ -13,4 +13,7 @@ public interface ArtifactCleanupItemRepository
 
   Optional<ArtifactCleanupItemEntity> findByIdWorkspaceKeyAndIdCleanupRunIdAndIdArtifactId(
       String workspaceKey, String cleanupRunId, String artifactId);
+
+  /** 撤销未执行批次时清逐项流水。 */
+  void deleteByIdWorkspaceKeyAndIdCleanupRunId(String workspaceKey, String cleanupRunId);
 }

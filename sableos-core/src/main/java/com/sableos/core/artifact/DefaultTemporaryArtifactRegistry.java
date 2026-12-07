@@ -10,7 +10,8 @@ import java.util.Optional;
 /**
  * {@link TemporaryArtifactRegistry} 的默认实现（034 / FR-001、FR-003、FR-006）。
  *
- * <p>登记顺序固定：先核实受管文件身份，再落登记行与来源运行引用；ID 只在事务提交后返回。读取一律经保护引用门禁，`close()` 释放。
+ * <p>登记顺序固定：先核实受管文件身份，再落登记行（不写保护引用）；ID 只在事务提交后返回。活跃来源运行由 {@link ArtifactSourceRunLookup}
+ * 实时判定，读取引用一律经 {@code protect} 门禁、{@code close()} 释放。
  */
 public final class DefaultTemporaryArtifactRegistry implements TemporaryArtifactRegistry {
 
@@ -65,10 +66,9 @@ public final class DefaultTemporaryArtifactRegistry implements TemporaryArtifact
             0L,
             null,
             null);
-    List<ArtifactReference> references =
-        List.of(
-            new ArtifactReference(ReferenceKind.ACTIVE_RUN, publishArtifact.sourceRunId(), null));
-    return store.insert(draft, references);
+    // 登记不写 ACTIVE_RUN 保护引用：活跃来源运行由 ArtifactSourceRunLookup 在每次资格判定时实时核实。
+    // 若在登记时落一条永久引用，清理资格将永远被它挡住（产物恒 RETAINED）。
+    return store.insert(draft, List.of());
   }
 
   @Override

@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -138,16 +139,35 @@ public final class DefaultArtifactCleanupServiceImpl implements ArtifactCleanupS
       return new CleanupSubmitResult(toView(record), true);
     }
     Instant now = policy.now();
-    ArtifactStore.CleanupRunRecord created =
-        store.createRun(
-            idempotencyKey,
-            digest,
-            admin.id(),
-            selection.sortedIds(),
-            TraceContext.traceId(),
-            runtimeInstanceId,
-            now);
-    executor.execute(() -> execute(created.cleanupRunId(), admin));
+    ArtifactStore.CleanupRunRecord created;
+    try {
+      created =
+          store.createRun(
+              idempotencyKey,
+              digest,
+              admin.id(),
+              selection.sortedIds(),
+              TraceContext.traceId(),
+              runtimeInstanceId,
+              now);
+    } catch (ArtifactConcurrentSubmitException raced) {
+      // 并发同键：上一次插入已提交，新事务里重读后走重放路径（摘要不同则是冲突）。
+      ArtifactStore.CleanupRunRecord record =
+          store
+              .findRunByIdempotency(admin.id(), idempotencyKey)
+              .orElseThrow(() -> new ArtifactConflictException("同一幂等键正在被另一请求受理，请重试"));
+      if (!digest.equals(record.selectionDigest())) {
+        throw new ArtifactConflictException("同一幂等键不能改选清理范围");
+      }
+      return new CleanupSubmitResult(toView(record), true);
+    }
+    try {
+      executor.execute(() -> execute(created.cleanupRunId(), admin));
+    } catch (RejectedExecutionException rejected) {
+      // 执行器已饱和或停机：撤销刚受理的批次，释放幂等键，按契约返回「服务暂不可用」。
+      store.abandonRun(created.cleanupRunId());
+      throw new ArtifactQueueUnavailableException("清理执行器暂不可用，请稍后重试", rejected);
+    }
     return new CleanupSubmitResult(toView(created), false);
   }
 
@@ -169,26 +189,12 @@ public final class DefaultArtifactCleanupServiceImpl implements ArtifactCleanupS
    */
   public int reconcileOnStartup() {
     Instant now = policy.now();
-    List<String> unfinished = store.findUnfinishedRunIds();
+    List<String> unfinished = store.findUnfinishedRunIds(runtimeInstanceId);
     for (String runId : unfinished) {
       store.reconcileInterruptedRun(runId, now);
     }
-    for (TemporaryArtifact artifact : store.findClaiming()) {
-      ArtifactStore.ReconcileOutcome outcome;
-      try {
-        ArtifactFileStore.FileFingerprint current = safeInspect(artifact);
-        if (current == null) {
-          outcome = ArtifactStore.ReconcileOutcome.ABSENT;
-        } else if (current.sizeBytes() == artifact.sizeBytes()
-            && Objects.equals(current.sha256(), artifact.contentSha256())) {
-          outcome = ArtifactStore.ReconcileOutcome.INTACT;
-        } else {
-          outcome = ArtifactStore.ReconcileOutcome.UNKNOWN;
-        }
-      } catch (ArtifactStorageException unverifiable) {
-        outcome = ArtifactStore.ReconcileOutcome.UNKNOWN;
-      }
-      store.reconcileClaim(artifact.artifactId(), outcome, now);
+    for (TemporaryArtifact artifact : store.findClaiming(runtimeInstanceId)) {
+      store.reconcileClaim(artifact.artifactId(), inspectForReconcile(artifact), now);
     }
     if (!unfinished.isEmpty()) {
       LOG.info("临时产物清理批次启动对账完成: interrupted={}", unfinished.size());
@@ -300,12 +306,28 @@ public final class DefaultArtifactCleanupServiceImpl implements ArtifactCleanupS
         policy.now());
   }
 
-  private ArtifactFileStore.FileFingerprint safeInspect(TemporaryArtifact artifact) {
+  /**
+   * 启动对账的核实：只有「文件确实不存在」才算 {@code ABSENT}。
+   *
+   * <p>沙箱拒绝、路径越界、身份不符等<b>无法核实</b>的情形一律 {@code UNKNOWN}——把不可核实当成缺失会误标已删除并永久清掉生产端派生状态。
+   */
+  private ArtifactStore.ReconcileOutcome inspectForReconcile(TemporaryArtifact artifact) {
+    Optional<ArtifactFileStore.FileFingerprint> current;
     try {
-      return fileStore.inspect(artifact.category(), artifact.storageKey());
-    } catch (ArtifactStorageException missing) {
-      return null;
+      current = fileStore.locate(artifact.category(), artifact.storageKey());
+    } catch (ArtifactStorageException unverifiable) {
+      return ArtifactStore.ReconcileOutcome.UNKNOWN;
+    } catch (RuntimeException unverifiable) {
+      return ArtifactStore.ReconcileOutcome.UNKNOWN;
     }
+    if (current.isEmpty()) {
+      return ArtifactStore.ReconcileOutcome.ABSENT;
+    }
+    ArtifactFileStore.FileFingerprint fingerprint = current.get();
+    boolean intact =
+        fingerprint.sizeBytes() == artifact.sizeBytes()
+            && Objects.equals(fingerprint.sha256(), artifact.contentSha256());
+    return intact ? ArtifactStore.ReconcileOutcome.INTACT : ArtifactStore.ReconcileOutcome.UNKNOWN;
   }
 
   private boolean isActive(String runId) {

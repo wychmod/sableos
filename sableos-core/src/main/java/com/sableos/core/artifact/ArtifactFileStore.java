@@ -18,6 +18,14 @@ public interface ArtifactFileStore {
   FileFingerprint inspect(ArtifactCategory category, String storageKey);
 
   /**
+   * 仅用于启动对账的核实：把「确实不存在」与「无法核实」分开。
+   *
+   * <p>文件不存在返回空；存在但沙箱拒绝、路径越界、类型不符或不可读一律抛 {@link ArtifactStorageException}。对账不能把不可核实
+   * 当成缺失——那会把仍在的文件误标成已删除并永久清掉生产端派生状态。
+   */
+  java.util.Optional<FileFingerprint> locate(ArtifactCategory category, String storageKey);
+
+  /**
    * 打开受管文件；删除资格生效期间不得调用。
    *
    * @throws ArtifactStorageException 文件缺失、大小不符或沙箱拒绝读取

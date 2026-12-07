@@ -43,6 +43,9 @@ public final class ManagedArtifactStorage implements ArtifactFileStore {
   /** 目录回溯片段。 */
   private static final String PARENT_SEGMENT = "..";
 
+  /** 单个受管文件的读取上限（防御性上界；超出按无法核实处理，不整读进内存）。 */
+  private static final long MAX_ARTIFACT_BYTES = 64L * 1024L * 1024L;
+
   private final Path workspaceRoot;
   private final Map<ArtifactCategory, Path> roots;
   private final Sandbox sandbox;
@@ -69,19 +72,32 @@ public final class ManagedArtifactStorage implements ArtifactFileStore {
 
   @Override
   public FileFingerprint publish(ArtifactCategory category, String storageKey, byte[] content) {
+    if (content != null && content.length > MAX_ARTIFACT_BYTES) {
+      throw new ArtifactStorageException("产物超过单文件上限");
+    }
     Path target = resolve(category, storageKey);
     Path parent = target.getParent();
     if (parent == null) {
       throw new ArtifactStorageException("产物路径缺少父目录");
     }
+    // 与删除同口径：发布也是写入，必须先过现行沙箱。
+    enforce(ActionType.FILE_WRITE, target);
     try {
       Files.createDirectories(parent);
+      // 父目录链真实化后仍须在类别受管根内（防「根内软链指向根外」）。
+      requireInsideRoot(category, parent.toRealPath());
+      if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+          && !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+        // 目标已被换成软链或目录：绝不跟随写入，避免写到受管根外。
+        throw new ArtifactStorageException("产物路径已被占用且不是普通文件");
+      }
       try (FileChannel channel =
           FileChannel.open(
               target,
               StandardOpenOption.CREATE,
               StandardOpenOption.WRITE,
-              StandardOpenOption.TRUNCATE_EXISTING)) {
+              StandardOpenOption.TRUNCATE_EXISTING,
+              LinkOption.NOFOLLOW_LINKS)) {
         ByteBuffer buffer = ByteBuffer.wrap(content == null ? new byte[0] : content);
         while (buffer.hasRemaining()) {
           channel.write(buffer);
@@ -95,12 +111,25 @@ public final class ManagedArtifactStorage implements ArtifactFileStore {
   }
 
   @Override
+  public java.util.Optional<FileFingerprint> locate(ArtifactCategory category, String storageKey) {
+    Path target = resolve(category, storageKey);
+    if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(inspect(category, storageKey));
+  }
+
+  @Override
   public FileFingerprint inspect(ArtifactCategory category, String storageKey) {
     Path target = resolve(category, storageKey);
     Path real = requireRegularFile(target);
     requireInsideRoot(category, real);
     byte[] content;
     try {
+      long size = Files.size(real);
+      if (size > MAX_ARTIFACT_BYTES) {
+        throw new ArtifactStorageException("产物超过单文件上限");
+      }
       content = Files.readAllBytes(real);
     } catch (IOException e) {
       throw new ArtifactStorageException("读取受管产物失败", e);
@@ -159,6 +188,9 @@ public final class ManagedArtifactStorage implements ArtifactFileStore {
       long size = Files.size(real);
       if (size != expectedSizeBytes) {
         return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.OBJECT_IDENTITY_MISMATCH);
+      }
+      if (size > MAX_ARTIFACT_BYTES) {
+        return new DeleteOutcome(DeleteResult.FAILED, ArtifactReasonCodes.STORAGE_UNVERIFIED);
       }
       String sha = ArtifactIds.sha256Hex(Files.readAllBytes(real));
       if (expectedSha256 != null && !sameHash(expectedSha256, sha)) {
