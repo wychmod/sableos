@@ -530,6 +530,95 @@ export interface ApproveCandidatePayload {
   expiresAt?: string | null
 }
 
+// ---------------------------------------------------------------- 6.4：审计查询（按会话 / 按 traceId）
+// 字段与 sableos-web 的 SessionAuditView / TraceAuditView / LlmCallAuditSliceView /
+// ToolAuditSliceView / AuditUsageView / LlmCallAuditView / ToolInvocationAuditView 一一对应。
+// createdAt 在后端由 Instant 转字符串，Instant 为空时会输出 null，故按可空处理。
+
+/** 一条模型调用审计（LlmCallAuditView）。runId 为空时 runAssociationAvailable 为 false。 */
+export interface LlmCallAuditView {
+  id: number
+  runId: string | null
+  runAssociationAvailable: boolean
+  attemptIndex: number | null
+  provider: string
+  model: string
+  promptTokens: number | null
+  completionTokens: number | null
+  totalTokens: number | null
+  success: boolean
+  errorMessage: string | null
+  durationMs: number
+  createdAt: string | null
+}
+
+/** 一条工具调用审计（ToolInvocationAuditView）；不含未脱敏的原文。 */
+export interface ToolInvocationAuditView {
+  id: number
+  runId: string | null
+  runAssociationAvailable: boolean
+  toolCallId: string | null
+  executionMode: string | null
+  toolName: string
+  success: boolean
+  errorMessage: string | null
+  durationMs: number
+  createdAt: string | null
+}
+
+/** 模型审计分页切片（LlmCallAuditSliceView）；nextCursor 仅 hasMore 为真时非空。 */
+export interface LlmCallAuditSlice {
+  items: LlmCallAuditView[]
+  hasMore: boolean
+  nextCursor: number | null
+}
+
+/** 工具审计分页切片（ToolAuditSliceView）；nextCursor 仅 hasMore 为真时非空。 */
+export interface ToolInvocationAuditSlice {
+  items: ToolInvocationAuditView[]
+  hasMore: boolean
+  nextCursor: number | null
+}
+
+/**
+ * 一页模型审计的 Token 用量汇总（AuditUsageView）。
+ *
+ * <p>三态口径：null = 本页没有任何可用的上游用量；0 = 明确为零；正数 = 求和结果。
+ * 缓存读写是输入 Token 的分解子口径，已包含在 promptTokens 内，页面上不得再相加。
+ */
+export interface AuditUsageView {
+  promptTokens: number | null
+  completionTokens: number | null
+  totalTokens: number | null
+  cacheReadTokens: number | null
+  cacheWriteTokens: number | null
+  llmCallCount: number
+}
+
+/** GET /api/v1/sessions/{sessionId}/audit 的 data 载荷（SessionAuditView）。 */
+export interface SessionAuditView {
+  sessionId: string
+  llmCalls: LlmCallAuditSlice
+  toolInvocations: ToolInvocationAuditSlice
+  usage: AuditUsageView
+}
+
+/** GET /api/v1/audit/traces/{traceId} 的 data 载荷（TraceAuditView）。 */
+export interface TraceAuditView {
+  traceId: string
+  llmCalls: LlmCallAuditSlice
+  toolInvocations: ToolInvocationAuditSlice
+  usage: AuditUsageView
+}
+
+/** 审计查询的分页参数：两张表各有一套游标，互不影响。 */
+export interface AuditQueryOptions {
+  llmLimit?: number
+  llmBefore?: number | null
+  toolLimit?: number
+  toolBefore?: number | null
+}
+
 /** 030：GET /api/v1/agents/{name}/preflights/{runId} 的 data 载荷。 */
 export interface PreflightReportView {
   runId: string

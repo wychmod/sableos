@@ -3,7 +3,7 @@
 SableOS 的控制面前端：只读为主 + 会话 / 定时任务轻交互的管理台。所有业务数据都来自后端 REST 端点（核心 11 个 v1 端点 + 第 30 节的 14 个 Agent 管理端点 + 第 28 节的 v2 定时任务管理面），前端不内置 mock 数据，也不提供后端尚未实现的能力入口。
 
 - 技术栈：Vue 3 + Vite + TypeScript（`strict`）+ vue-router
-- 页面：总览、会话、Agents、定时任务、工具、记忆、通知渠道、沙箱白名单
+- 页面：总览、会话、Agents、定时任务、工具、记忆、通知渠道、沙箱白名单、审计查询
 - 构建基址：`/admin/`
 - 产物目录：`sableos-web/src/main/resources/static/admin/`
 
@@ -49,8 +49,8 @@ src/
   api/          client.ts（统一信封解析 / 超时 / ApiError / v2 base）、endpoints.ts（核心 v1 + 定时任务 v2）
   components/   布局、图标、状态徽标、骨架屏、对话框、诊断抽屉等共享组件
   composables/  Agent 清单、系统状态、全局刷新、Toast / 诊断状态
-  pages/        8 个路由页面
-  router/       vue-router 8 条路由
+  pages/        11 个路由页面
+  router/       vue-router 11 条路由
   styles/       设计 token 与全局样式（颜色、字号、间距、动效、表单、状态）
   types/        后端契约的 TypeScript 类型
   utils/        时间格式化、剪贴板
@@ -100,6 +100,8 @@ src/
 | POST | `/agents/{name}/memory/candidates/{id}/reconcile` | 待对账候选收敛 | 记忆·结构化条目 |
 | POST | `/agents/{name}/memory/entries` | 授权写入长期记忆条目 | 记忆·结构化条目 |
 | DELETE | `/agents/{name}/memory/entries/{entryId}` | 授权作废长期记忆条目 | 记忆·结构化条目 |
+| GET | `/sessions/{sessionId}/audit` | 按会话分页查模型 / 工具审计（`llmLimit` / `llmBefore` / `toolLimit` / `toolBefore`，各 1..200，缺省 50），附 Token 用量汇总 | 审计查询 |
+| GET | `/audit/traces/{traceId}` | 按 traceId 分页查模型 / 工具审计，参数同上；结果按主体可见性过滤 | 审计查询 |
 | GET | `/health` | 存活检查 | 全局 / 总览 |
 | GET | `/info` | 系统信息与 Provider 连通状态 | 全局 / 总览 |
 
@@ -112,7 +114,7 @@ src/
 | POST | `/schedules/{scheduleId}/run` | 立即执行一次 | 定时任务 |
 | PUT | `/schedules/{scheduleId}` | 启用 / 停用 | 定时任务 |
 
-通知渠道、沙箱白名单与记忆条目均已进入管理台（见上表）；审计查询仍缺后端端点，页面未接入。
+通知渠道、沙箱白名单、记忆条目与审计查询均已进入管理台（见上表）。审计查询页按会话 / traceId 两种模式查询，两张表各自独立游标翻页，用量汇总区分 `null`（不可用）与 `0`。
 
 约定与实现细节：
 
@@ -130,7 +132,6 @@ src/
 - 长期记忆的编辑正文与按关键词检索（条目列表、授权写入、授权作废均已接入 `GET/POST /agents/{name}/memory/entries` 与候选审核链路）
 - Agent 的新增、修改、删除、文件上传（Agents 页已有增删改与文件编辑，此处仅指上传）
 - 通过 API 增删改定时任务的 cron 定义（定义仍写在 `AGENT.md`；页面只管理运行状态与执行）
-- 审计查询页（后端尚无 `GET /sessions/{id}/audit` 与 `GET /audit/traces/{traceId}`，不放假入口）
 - 登录、注册、API Key、JWT、RBAC、多租户
 - Prometheus 指标、Token 统计
 - Webhook 触发、工具调用历史、LLM 调用历史
