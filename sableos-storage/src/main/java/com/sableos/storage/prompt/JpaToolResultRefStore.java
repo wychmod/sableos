@@ -38,6 +38,12 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
   private static final String STATUS_EXPIRED = "EXPIRED";
   private static final String STATUS_UNAVAILABLE = "UNAVAILABLE";
 
+  /** 缓存形态：正文随引用行内联保存。 */
+  private static final String STORAGE_INLINE = "INLINE_CACHE";
+
+  /** 缓存形态：正文外置到 034 受管产物。 */
+  private static final String STORAGE_ARTIFACT = "ARTIFACT_CACHE";
+
   private static final String REASON_CACHE_EXPIRED = "工具结果引用缓存已过期且原始记录已按保留策略清理";
   private static final String REASON_UNAVAILABLE = "原始工具返回记录不可访问或已不存在";
 
@@ -45,6 +51,7 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
 
   private final ToolResultRefRepository repository;
   private final SessionHistoryReader historyReader;
+  private final com.sableos.core.artifact.ArtifactContentReader artifactReader;
 
   /**
    * @param repository 引用表仓储
@@ -52,8 +59,24 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
    */
   public JpaToolResultRefStore(
       ToolResultRefRepository repository, SessionHistoryReader historyReader) {
+    this(repository, historyReader, null);
+  }
+
+  /**
+   * @param repository 引用表仓储
+   * @param historyReader 原始会话历史读取（由 {@code JpaSessionManager} 或轻量实现提供）
+   * @param artifactReader 034 外置派生缓存读取口（可为 null，表示只支持内联缓存）
+   */
+  public JpaToolResultRefStore(
+      ToolResultRefRepository repository,
+      SessionHistoryReader historyReader,
+      com.sableos.core.artifact.ArtifactContentReader artifactReader) {
     this.repository = repository;
     this.historyReader = historyReader;
+    this.artifactReader =
+        artifactReader == null
+            ? com.sableos.core.artifact.ArtifactContentReader.NONE
+            : artifactReader;
   }
 
   @Override
@@ -82,8 +105,18 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
     entity.setOriginalTokensEst(Math.max(0, command.originalTokensEst()));
     entity.setSnippetText(command.snippetText() == null ? "" : command.snippetText());
     entity.setContentSha256(sha256(original));
-    entity.setStorageKind("INLINE_CACHE");
-    entity.setCachedContent(original);
+    String storageKind =
+        command.storageKind() == null || command.storageKind().isBlank()
+            ? STORAGE_INLINE
+            : command.storageKind();
+    entity.setStorageKind(storageKind);
+    if (STORAGE_ARTIFACT.equals(storageKind)) {
+      // 外置派生缓存：正文只在受管文件里，派生缓存列留空，回查走 034 读取门禁。
+      entity.setArtifactId(command.artifactId());
+      entity.setCachedContent(null);
+    } else {
+      entity.setCachedContent(original);
+    }
     entity.setStatus(STATUS_AVAILABLE);
     entity.setCreatedAt(Instant.now());
     entity.setExpiresAt(command.expiresAt());
@@ -165,15 +198,41 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
     return repository.markCacheExpiredByArtifactId(artifactId);
   }
 
-  /** 派生缓存（且未过期）优先；否则回退原始会话历史；都不可得返回 null。 */
+  /** 派生缓存（且未过期）优先；外置缓存次之；否则回退原始会话历史；都不可得返回 null。 */
   private String resolveOriginal(ToolResultRefEntity entity) {
     if (STATUS_AVAILABLE.equals(entity.getStatus())
         && entity.getCachedContent() != null
         && !expired(entity)) {
       return entity.getCachedContent();
     }
+    String external = readExternal(entity);
+    if (external != null) {
+      return external;
+    }
     return historyReader
         .readMessageContent(entity.getSessionId(), entity.getMessageIndex())
+        .filter(content -> !content.isEmpty())
+        .orElse(null);
+  }
+
+  /**
+   * 读取 034 外置派生缓存。
+   *
+   * <p>只在引用仍按可用状态登记时读取：已标 {@code CACHE_EXPIRED} 的引用直接回退原始记录，避免清理后又「复活」一份缓存。
+   */
+  private String readExternal(ToolResultRefEntity entity) {
+    if (entity.getArtifactId() == null
+        || entity.getArtifactId().isBlank()
+        || !STATUS_AVAILABLE.equals(entity.getStatus())) {
+      return null;
+    }
+    return artifactReader
+        .read(
+            entity.getArtifactId(),
+            new com.sableos.core.artifact.ArtifactReference(
+                com.sableos.core.artifact.ReferenceKind.READ,
+                entity.getRefId(),
+                entity.getSessionId()))
         .filter(content -> !content.isEmpty())
         .orElse(null);
   }
