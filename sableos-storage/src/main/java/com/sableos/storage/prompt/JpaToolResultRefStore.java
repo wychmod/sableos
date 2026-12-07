@@ -16,6 +16,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * {@link ToolResultRefStore} 的 JPA 实现（019 Phase 1）。
@@ -38,13 +40,24 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
   private static final String STATUS_EXPIRED = "EXPIRED";
   private static final String STATUS_UNAVAILABLE = "UNAVAILABLE";
 
+  /** 缓存形态：正文随引用行内联保存。 */
+  private static final String STORAGE_INLINE = "INLINE_CACHE";
+
+  /** 缓存形态：正文外置到 034 受管产物。 */
+  private static final String STORAGE_ARTIFACT = "ARTIFACT_CACHE";
+
   private static final String REASON_CACHE_EXPIRED = "工具结果引用缓存已过期且原始记录已按保留策略清理";
   private static final String REASON_UNAVAILABLE = "原始工具返回记录不可访问或已不存在";
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
+  /** 外置缓存的正文长度下限：低于此值仍走内联，避免为小结果付文件与登记的代价。 */
+  public static final int ARTIFACT_CACHE_MIN_CHARS = 4_096;
+
   private final ToolResultRefRepository repository;
   private final SessionHistoryReader historyReader;
+  private final com.sableos.core.artifact.ArtifactContentReader artifactReader;
+  private final com.sableos.core.prompt.ToolResultCachePublisher cachePublisher;
 
   /**
    * @param repository 引用表仓储
@@ -52,8 +65,42 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
    */
   public JpaToolResultRefStore(
       ToolResultRefRepository repository, SessionHistoryReader historyReader) {
+    this(repository, historyReader, null);
+  }
+
+  /**
+   * @param repository 引用表仓储
+   * @param historyReader 原始会话历史读取（由 {@code JpaSessionManager} 或轻量实现提供）
+   * @param artifactReader 034 外置派生缓存读取口（可为 null，表示只支持内联缓存）
+   */
+  public JpaToolResultRefStore(
+      ToolResultRefRepository repository,
+      SessionHistoryReader historyReader,
+      com.sableos.core.artifact.ArtifactContentReader artifactReader) {
+    this(repository, historyReader, artifactReader, null);
+  }
+
+  /**
+   * @param repository 引用表仓储
+   * @param historyReader 原始会话历史读取
+   * @param artifactReader 034 外置派生缓存读取口（可为 null）
+   * @param cachePublisher 034 外置派生缓存发布口（可为 null：全部走内联缓存）
+   */
+  public JpaToolResultRefStore(
+      ToolResultRefRepository repository,
+      SessionHistoryReader historyReader,
+      com.sableos.core.artifact.ArtifactContentReader artifactReader,
+      com.sableos.core.prompt.ToolResultCachePublisher cachePublisher) {
     this.repository = repository;
     this.historyReader = historyReader;
+    this.artifactReader =
+        artifactReader == null
+            ? com.sableos.core.artifact.ArtifactContentReader.NONE
+            : artifactReader;
+    this.cachePublisher =
+        cachePublisher == null
+            ? com.sableos.core.prompt.ToolResultCachePublisher.NONE
+            : cachePublisher;
   }
 
   @Override
@@ -82,22 +129,44 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
     entity.setOriginalTokensEst(Math.max(0, command.originalTokensEst()));
     entity.setSnippetText(command.snippetText() == null ? "" : command.snippetText());
     entity.setContentSha256(sha256(original));
-    entity.setStorageKind("INLINE_CACHE");
-    entity.setCachedContent(original);
+    String storageKind =
+        command.storageKind() == null || command.storageKind().isBlank()
+            ? STORAGE_INLINE
+            : command.storageKind();
+    String artifactId = command.artifactId();
+    com.sableos.core.prompt.ToolResultCachePublisher.Prepared prepared = null;
+    if (STORAGE_INLINE.equals(storageKind)) {
+      // 019 生产端接线：超过阈值时先把正文写到受管根（不写库），登记推迟到主事务提交后。
+      prepared = prepareExternal(entity.getRefId(), command, original);
+      if (prepared != null) {
+        storageKind = STORAGE_ARTIFACT;
+        artifactId = prepared.artifactId();
+      }
+    }
+    entity.setStorageKind(storageKind);
+    if (STORAGE_ARTIFACT.equals(storageKind)) {
+      // 外置派生缓存：正文只在受管文件里，派生缓存列留空，回查走 034 读取门禁。
+      entity.setArtifactId(artifactId);
+      entity.setCachedContent(null);
+    } else {
+      entity.setCachedContent(original);
+    }
     entity.setStatus(STATUS_AVAILABLE);
     entity.setCreatedAt(Instant.now());
     entity.setExpiresAt(command.expiresAt());
     entity.insertAsNew();
     try {
       repository.saveAndFlush(entity);
-      return toRef(entity);
     } catch (RuntimeException conflict) {
       // 并发登记同一条结果：唯一约束挡住第二次插入，回查已存在的行复用同一 refId。
+      // 这里不删刚写的文件：同一 refId 共用同一存储键，删除会破坏赢家已登记的产物。
       return repository
           .findBySessionIdAndMessageIndex(command.sessionId(), command.messageIndex())
           .map(JpaToolResultRefStore::toRef)
           .orElseThrow(() -> conflict);
     }
+    scheduleRegistration(prepared);
+    return toRef(entity);
   }
 
   @Override
@@ -119,7 +188,9 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
   }
 
   @Override
-  @Transactional(readOnly = true)
+  // 读取外置缓存会申请并释放 READ 保护引用（写引用表），因此不能声明 readOnly：
+  // PostgreSQL 的只读事务会直接拒绝 INSERT，端点会退化成 500。
+  @Transactional(rollbackFor = Exception.class)
   public Optional<ToolResultRefContent> readContent(
       String sessionId, String refId, int offsetChars, int maxChars) {
     if (sessionId == null || sessionId.isBlank() || refId == null || refId.isBlank()) {
@@ -165,15 +236,101 @@ public class JpaToolResultRefStore implements ToolResultRefStore {
     return repository.markCacheExpiredByArtifactId(artifactId);
   }
 
-  /** 派生缓存（且未过期）优先；否则回退原始会话历史；都不可得返回 null。 */
+  /**
+   * 把超阈值正文写成受管文件（不写数据库）。
+   *
+   * <p>失败一律退回内联缓存：派生缓存是加速手段，不能让 019 的主链路因它失败。
+   */
+  private com.sableos.core.prompt.ToolResultCachePublisher.Prepared prepareExternal(
+      String refId, CreateToolResultRefCommand command, String original) {
+    if (cachePublisher == com.sableos.core.prompt.ToolResultCachePublisher.NONE
+        || original.length() < ARTIFACT_CACHE_MIN_CHARS) {
+      return null;
+    }
+    try {
+      return cachePublisher.prepare(
+          new com.sableos.core.prompt.ToolResultCachePublisher.PublishRequest(
+              refId, command.sessionId(), command.runId(), original));
+    } catch (RuntimeException publishFailure) {
+      return null;
+    }
+  }
+
+  /**
+   * 提交后登记外置产物；回滚则删掉刚写的文件。
+   *
+   * <p>不能在当前事务里登记：SQLite {@code IMMEDIATE} 写锁下开第二个事务会等到 {@code busy_timeout} 后失败。
+   */
+  private void scheduleRegistration(
+      com.sableos.core.prompt.ToolResultCachePublisher.Prepared prepared) {
+    if (prepared == null) {
+      return;
+    }
+    if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+      registerOrDiscard(prepared);
+      return;
+    }
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            registerOrDiscard(prepared);
+          }
+
+          @Override
+          public void afterCompletion(int status) {
+            if (status != TransactionSynchronization.STATUS_COMMITTED) {
+              // 引用行没提交：本次写的文件确定无人引用，删掉避免孤儿。
+              cachePublisher.discard(prepared);
+            }
+          }
+        });
+  }
+
+  /** 只有「确定未登记」才删文件：存储键被既有登记占用时文件归属他人，不能删。 */
+  private void registerOrDiscard(
+      com.sableos.core.prompt.ToolResultCachePublisher.Prepared prepared) {
+    if (cachePublisher.register(prepared)
+        == com.sableos.core.prompt.ToolResultCachePublisher.RegistrationOutcome.FAILED) {
+      cachePublisher.discard(prepared);
+    }
+  }
+
+  /** 派生缓存（且未过期）优先；外置缓存次之；否则回退原始会话历史；都不可得返回 null。 */
   private String resolveOriginal(ToolResultRefEntity entity) {
     if (STATUS_AVAILABLE.equals(entity.getStatus())
         && entity.getCachedContent() != null
         && !expired(entity)) {
       return entity.getCachedContent();
     }
+    String external = readExternal(entity);
+    if (external != null) {
+      return external;
+    }
     return historyReader
         .readMessageContent(entity.getSessionId(), entity.getMessageIndex())
+        .filter(content -> !content.isEmpty())
+        .orElse(null);
+  }
+
+  /**
+   * 读取 034 外置派生缓存。
+   *
+   * <p>只在引用仍按可用状态登记时读取：已标 {@code CACHE_EXPIRED} 的引用直接回退原始记录，避免清理后又「复活」一份缓存。
+   */
+  private String readExternal(ToolResultRefEntity entity) {
+    if (entity.getArtifactId() == null
+        || entity.getArtifactId().isBlank()
+        || !STATUS_AVAILABLE.equals(entity.getStatus())) {
+      return null;
+    }
+    return artifactReader
+        .read(
+            entity.getArtifactId(),
+            new com.sableos.core.artifact.ArtifactReference(
+                com.sableos.core.artifact.ReferenceKind.READ,
+                entity.getRefId(),
+                entity.getSessionId()))
         .filter(content -> !content.isEmpty())
         .orElse(null);
   }

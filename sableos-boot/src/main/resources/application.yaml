@@ -350,6 +350,17 @@ sableos:
         max-overlap-chars: 128
         min-overlap-chars: 4
 
+  # --- 临时产物保留与清理（034）---
+  # 三类派生文件各自一条保留期，起算点都是发布时刻，达到到期时刻即满足时间条件。
+  # 清理由管理员显式提交（/api/v1/artifacts/cleanup-runs），本配置只决定「何时算过期」，绝不自动删除。
+  # workspace-key 留空时按 workspace.root 推导；该值不接受 HTTP 请求提供。
+  artifacts:
+    workspace-key: ${SABLEOS_ARTIFACTS_WORKSPACE_KEY:}
+    retention:
+      tool-result-cache: 7d
+      task-snapshot: 30d
+      preflight-artifact: 7d
+
   # --- Provider 清单（核心能力一；契约见 specs/001-lesson16-provider/contracts/provider-config.md）---
   # 空清单 = 无 provider 可路由（未登记名调用抛点名异常），零 key 可正常启动；凭证一律环境变量占位。
   providers: []

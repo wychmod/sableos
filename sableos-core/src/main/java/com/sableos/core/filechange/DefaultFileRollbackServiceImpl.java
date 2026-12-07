@@ -43,6 +43,7 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
   private static final String DETAIL_UNCONFIRMED = "该变更归属未确认，不在自动回退覆盖范围内";
   private static final String DETAIL_NOT_APPLICABLE = "该变更未留存可回退快照";
   private static final String DETAIL_ALREADY = "该变更此前已回退，本次零写入";
+  private static final String DETAIL_SNAPSHOT_LOCKED = "写前快照正在清理，暂不可回退";
   private static final String INELIGIBLE_EXTERNAL = "FILE_MODIFIED_EXTERNALLY";
   private static final String INELIGIBLE_SNAPSHOT = "SNAPSHOT_MISSING";
   private static final String INELIGIBLE_STATUS = "ROLLBACK_STATUS_NOT_ACTIVE";
@@ -52,6 +53,7 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
   private final FileChangeStore changeStore;
   private final ProtectedFileCommitter committer;
   private final FileSnapshotManager snapshotManager;
+  private final SnapshotArtifactRegistry snapshotRegistry;
   private final RunStore runStore;
   private final AccessAuthorizer accessAuthorizer;
   private final FileChangeAuditSink auditSink;
@@ -65,6 +67,7 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
       FileChangeStore changeStore,
       ProtectedFileCommitter committer,
       FileSnapshotManager snapshotManager,
+      SnapshotArtifactRegistry snapshotRegistry,
       RunStore runStore,
       AccessAuthorizer accessAuthorizer,
       FileChangeAuditSink auditSink,
@@ -73,6 +76,8 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
     this.changeStore = Objects.requireNonNull(changeStore, "changeStore 不能为空");
     this.committer = Objects.requireNonNull(committer, "committer 不能为空");
     this.snapshotManager = Objects.requireNonNull(snapshotManager, "snapshotManager 不能为空");
+    this.snapshotRegistry =
+        snapshotRegistry == null ? new NoOpSnapshotArtifactRegistry() : snapshotRegistry;
     this.runStore = Objects.requireNonNull(runStore, "runStore 不能为空");
     this.accessAuthorizer = Objects.requireNonNull(accessAuthorizer, "accessAuthorizer 不能为空");
     this.auditSink = auditSink == null ? new NoOpFileChangePorts.AuditSink() : auditSink;
@@ -278,6 +283,59 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
       Principal operator,
       String rollbackTraceId,
       String expected) {
+    String artifactId = record.snapshotArtifactId();
+    if (!record.preVersion().exists() || artifactId == null || artifactId.isBlank()) {
+      // 删除型回退不读快照；未登记的快照不进入 034 清理范围，沿用 025 原有语义。
+      return restoreFromSnapshot(run, record, operator, rollbackTraceId, expected);
+    }
+    SnapshotArtifactRegistry.SnapshotReference reference =
+        new SnapshotArtifactRegistry.SnapshotReference("ROLLBACK", rollbackTraceId, operator.id());
+    SnapshotArtifactRegistry.SnapshotAcquisition acquisition;
+    try {
+      acquisition = snapshotRegistry.acquire(artifactId, reference);
+    } catch (RuntimeException unavailable) {
+      // 无法核实即视为不可用：宁可拒绝回退，也不在清理进行中读到半删的快照。
+      acquisition =
+          new SnapshotArtifactRegistry.SnapshotAcquisition(
+              false, com.sableos.core.artifact.ArtifactReasonCodes.STORAGE_UNVERIFIED);
+    }
+    if (!acquisition.available()) {
+      markOutcome(
+          record,
+          RollbackStatus.SNAPSHOT_EXPIRED,
+          DETAIL_SNAPSHOT_LOCKED + "(" + acquisition.reasonCode() + ")",
+          null,
+          operator,
+          rollbackTraceId);
+      return item(
+          record,
+          RollbackItemOutcome.SNAPSHOT_EXPIRED,
+          expected,
+          null,
+          null,
+          DETAIL_SNAPSHOT_LOCKED);
+    }
+    try {
+      return restoreFromSnapshot(run, record, operator, rollbackTraceId, expected);
+    } finally {
+      // 释放失败只记日志：回退已经发生，不能让收尾异常丢掉结果或中断整批（含审计）。
+      try {
+        snapshotRegistry.release(artifactId, reference);
+      } catch (RuntimeException releaseFailure) {
+        LOG.warn(
+            "释放写前快照保护引用失败: artifactId={} type={}",
+            safe(artifactId),
+            releaseFailure.getClass().getSimpleName());
+      }
+    }
+  }
+
+  private RollbackItemResult restoreFromSnapshot(
+      RunRecord run,
+      FileChangeRecord record,
+      Principal operator,
+      String rollbackTraceId,
+      String expected) {
     boolean deleteTarget = !record.preVersion().exists();
     Optional<byte[]> snapshot =
         deleteTarget ? Optional.of(new byte[0]) : snapshotManager.read(record.snapshotPath());
@@ -334,6 +392,11 @@ public final class DefaultFileRollbackServiceImpl implements FileRollbackService
     }
     return restore(
         run, record, operator, rollbackTraceId, expected, actual, snapshot.get(), deleteTarget);
+  }
+
+  /** CRLF 净化（保持 replaceAll 字面形态，findsecbugs 只认这种写法）。 */
+  private static String safe(String value) {
+    return (value == null) ? null : value.replaceAll("[\r\n]", "_");
   }
 
   private static boolean snapshotMatchesPreVersion(FileChangeRecord record, byte[] snapshotBytes) {

@@ -170,6 +170,30 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
+  /** 404 — 临时产物或清理批次不在当前工作区（034）。 */
+  @ExceptionHandler(com.sableos.core.artifact.ArtifactNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleArtifactNotFound(
+      com.sableos.core.artifact.ArtifactNotFoundException ex) {
+    LOG.warn("Artifact not found: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.NOT_FOUND, ex.getMessage());
+  }
+
+  /** 503 — 清理执行器暂不可用（034）：批次已撤销、幂等键未预留，可用同一键重试。 */
+  @ExceptionHandler(com.sableos.core.artifact.ArtifactQueueUnavailableException.class)
+  public ResponseEntity<ApiResponse<Void>> handleArtifactQueueUnavailable(
+      com.sableos.core.artifact.ArtifactQueueUnavailableException ex) {
+    LOG.warn("Artifact cleanup queue unavailable: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+  }
+
+  /** 409 — 同幂等键改选清理范围或存储键重复登记（034）。 */
+  @ExceptionHandler(com.sableos.core.artifact.ArtifactConflictException.class)
+  public ResponseEntity<ApiResponse<Void>> handleArtifactConflict(
+      com.sableos.core.artifact.ArtifactConflictException ex) {
+    LOG.warn("Artifact conflict: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
   /** 404 — 受控子工单不存在（023）。message 固定话术，不回显调用方输入。 */
   @ExceptionHandler(com.sableos.core.delegation.WorkOrderNotFoundException.class)
   public ResponseEntity<ApiResponse<Void>> handleWorkOrderNotFound(
