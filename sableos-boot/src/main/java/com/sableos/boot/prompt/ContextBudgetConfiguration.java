@@ -49,8 +49,12 @@ public class ContextBudgetConfiguration {
    */
   @Bean
   public ToolResultRefStore toolResultRefStore(
-      ToolResultRefRepository repository, JpaSessionManager sessionManager) {
-    return new JpaToolResultRefStore(repository, sessionManager);
+      ToolResultRefRepository repository,
+      JpaSessionManager sessionManager,
+      ObjectProvider<com.sableos.core.artifact.ArtifactContentReader> artifactReaderProvider) {
+    // 034 外置派生缓存读取口缺席时（轻量装配）退回纯内联语义，019 行为不变。
+    return new JpaToolResultRefStore(
+        repository, sessionManager, artifactReaderProvider.getIfAvailable());
   }
 
   @Bean
