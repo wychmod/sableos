@@ -21,8 +21,11 @@ import java.util.Set;
  * effective = 父可委派池 ∩ 目标 Profile 声明 ∩ 本次工单请求 ∩ 目录可用 − {delegate_task, query_work_order}
  * </pre>
  *
- * 随后按 v1 只读硬过滤：仅保留 {@code readOnly && sideEffectClass == READ_ONLY} 的工具； 有人值守且父方允许交互时额外保留 {@code
- * ask_user}。任何写 / 外发 / 未知副作用工具一律剔除。
+ * 随后按门禁状态收敛：{@code parallel-write-enabled=false} 时施加 v1 只读硬过滤，仅保留 {@code readOnly &&
+ * sideEffectClass == READ_ONLY} 的工具；{@code =true} 时额外放行 {@code sideEffectClass == WRITE}
+ * 的工具，<b>但必须已有 025 任务工作区</b>（{@code workspaceId != null}），否则以 {@link
+ * DelegationRejectionReason#WRITE_REQUIRES_TASK_WORKSPACE} 拒绝。 有人值守且父方允许交互时两种状态下都额外保留 {@code
+ * ask_user}；外发 / 未知副作用工具一律剔除。
  */
 public final class DelegationPolicy {
 
@@ -132,7 +135,23 @@ public final class DelegationPolicy {
     return rule;
   }
 
-  /** 三方交集 + v1 只读硬过滤。 */
+  /**
+   * 三方交集 + 写入门禁收敛。
+   *
+   * <p>门禁语义（{@code sableos.delegation.parallel-write-enabled}）：
+   *
+   * <ul>
+   *   <li><b>关闭</b>（默认）：施加 v1 只读硬过滤，只保留 {@code readOnly && sideEffectClass == READ_ONLY}；
+   *   <li><b>开启且本次派发已有 025 任务工作区</b>：额外放行 {@code sideEffectClass == WRITE} 的工具，并令 {@code
+   *       readOnlyEnforced=false}；
+   *   <li><b>开启但拿不到任务工作区</b>：一旦交集里出现写工具，立即以 {@link
+   *       DelegationRejectionReason#WRITE_REQUIRES_TASK_WORKSPACE} 拒绝（零子会话、零子运行）。只读请求不受影响。
+   * </ul>
+   *
+   * <p>{@code EXTERNAL_NOTIFY} / {@code UNKNOWN} 在任何门禁状态下都剔除。
+   *
+   * @param workspaceAvailable 本次派发是否已具备 025 任务工作区（服务已装配且可确定属主）；false 时写工具不得进入交集
+   */
   public static DelegationGrant resolveGrant(
       Profile parent,
       Profile target,
@@ -140,7 +159,8 @@ public final class DelegationPolicy {
       WorkOrderRequest request,
       ToolCatalog catalog,
       boolean interactionAllowed,
-      DelegationSettings settings) {
+      DelegationSettings settings,
+      boolean workspaceAvailable) {
     Set<String> parentDelegatable =
         rule == null ? parent.delegation().delegatableTools() : rule.allowedTools();
     Set<String> targetDeclared = new LinkedHashSet<>(target.allDeclaredTools());
@@ -148,7 +168,11 @@ public final class DelegationPolicy {
         request.requestedTools().isEmpty()
             ? new LinkedHashSet<>(parentDelegatable)
             : new LinkedHashSet<>(request.requestedTools());
+    boolean writeGate = settings != null && settings.parallelWriteEnabled();
+    boolean writesPermitted = writeGate && workspaceAvailable;
     Set<String> effective = new LinkedHashSet<>();
+    boolean writeIncluded = false;
+    int blockedWrites = 0;
     for (String name : requested) {
       if (Profile.TOOL_DELEGATE_TASK.equals(name) || Profile.TOOL_QUERY_WORK_ORDER.equals(name)) {
         continue;
@@ -167,7 +191,22 @@ public final class DelegationPolicy {
       if (tool.executionAttributes().readOnly()
           && tool.executionAttributes().sideEffectClass() == SideEffectClass.READ_ONLY) {
         effective.add(name);
+        continue;
       }
+      if (writeGate && tool.executionAttributes().sideEffectClass() == SideEffectClass.WRITE) {
+        if (writesPermitted) {
+          effective.add(name);
+          writeIncluded = true;
+        } else {
+          blockedWrites++;
+        }
+      }
+    }
+    if (blockedWrites > 0) {
+      throw new DelegationConflictException(
+          DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE,
+          "已开启并行写入门禁（sableos.delegation.parallel-write-enabled=true），"
+              + "但本次派发没有可用的 025 任务工作区（服务未装配或无法确定属主），写工具已拒绝");
     }
     if (effective.isEmpty()) {
       throw new DelegationConflictException(
@@ -184,7 +223,7 @@ public final class DelegationPolicy {
         requested,
         effective,
         allowedFields,
-        true,
+        !writeIncluded,
         interactionAllowed,
         null);
   }

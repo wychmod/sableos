@@ -9,6 +9,13 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.filechange.InMemoryTaskWorkspaceStore;
+import com.sableos.core.filechange.TaskWorkspace;
+import com.sableos.core.filechange.TaskWorkspaceContext;
+import com.sableos.core.filechange.TaskWorkspaceService;
+import com.sableos.core.filechange.TaskWorkspaceStatus;
+import com.sableos.core.filechange.TaskWorkspaceStore;
+import com.sableos.core.filechange.TaskWorkspaceType;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.profile.ProfileRegistry;
@@ -20,6 +27,7 @@ import com.sableos.core.run.RunEventBus;
 import com.sableos.core.run.RunMode;
 import com.sableos.core.run.RunStatus;
 import com.sableos.core.security.AccessAuthorizer;
+import com.sableos.core.security.DefaultAccessAuthorizer;
 import com.sableos.core.security.Principal;
 import com.sableos.core.security.PrincipalType;
 import com.sableos.core.security.SensitiveDataSanitizer;
@@ -29,6 +37,7 @@ import com.sableos.core.tool.SableTool;
 import com.sableos.core.tool.ToolCatalog;
 import com.sableos.core.tool.ToolExecutionAttributes;
 import com.sableos.core.tool.ToolResult;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -82,6 +91,8 @@ class DefaultDelegationServiceTest {
   private DelegationService service;
   private volatile ChildBehavior behavior = ChildBehavior.completeImmediately("子任务完成");
   private volatile RunContext lastChildContext;
+
+  @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir;
 
   @BeforeEach
   void setUp() {
@@ -274,6 +285,392 @@ class DefaultDelegationServiceTest {
           .extracting(error -> ((DelegationConflictException) error).reason())
           .isEqualTo(DelegationRejectionReason.TARGET_AGENT_NOT_ALLOWED);
       assertThat(createdChildSessions).isEmpty();
+    }
+  }
+
+  @Test
+  @DisplayName("TC-023-02 跨 Agent 成功路径：门禁全开 + 目标已授权 + 目标声明只读工具时派发成功")
+  void tc023_02_crossAgentSuccessPath() {
+    registry.register(
+        crossAgentParent(PROFILE, Set.of("read_file", "grep"), OTHER_PROFILE, Set.of("topic")));
+    DelegationSettings crossAgent =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, true, false, 60_000L, false);
+    DelegationService openGate = service(crossAgent, null);
+
+    AtomicReference<String> seenWorkspace = new AtomicReference<>("none");
+    behavior =
+        (test, runId, context) -> {
+          seenWorkspace.set(String.valueOf(TaskWorkspaceContext.current()));
+          test.coordinator.complete(runId);
+          return "跨 Agent 完成";
+        };
+
+    try (RunContext.Scope ignored = openParentRun("run-parent-cross-ok");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome =
+          openGate.dispatch(
+              new WorkOrderRequest(
+                  "key-cross-ok",
+                  OTHER_PROFILE,
+                  DelegationMode.SYNC,
+                  "跨 Agent 检索",
+                  "只读检索",
+                  Map.of("topic", "A", "secret", "B"),
+                  Set.of("read_file", "write_file"),
+                  null));
+
+      assertThat(outcome.deduplicated()).isFalse();
+      assertThat(outcome.workOrder().status()).isEqualTo(WorkOrderStatus.COMPLETED);
+      assertThat(outcome.workOrder().targetProfileName()).isEqualTo(OTHER_PROFILE);
+      // 子会话 / 子运行各 1，且分属目标 Agent。
+      assertThat(createdChildSessions).hasSize(1);
+      assertThat(createdChildSessions.get(0)).contains(OTHER_PROFILE);
+      assertThat(childProcessCalls.get()).isEqualTo(1);
+      assertThat(coordinator.find(outcome.workOrder().childRunId())).isPresent();
+      // grantedTools 只含交集（write_file 不在目标授权规则里，且门禁关闭时也不该出现）。
+      assertThat(outcome.workOrder().grantedTools()).containsExactly("read_file");
+      // filterTaskData：只看白名单字段，secret 绝不透传。
+      JsonNode input = readJson(outcome.workOrder().taskInputJson());
+      assertThat(input.path("data").has("topic")).isTrue();
+      assertThat(input.path("data").has("secret")).isFalse();
+      // 审计按子 runId 归档。
+      WorkOrderAuditView audit = openGate.readAudit(principal(), outcome.workOrder().workOrderId());
+      assertThat(audit.childRun().runId()).isEqualTo(outcome.workOrder().childRunId());
+      assertThat(audit.auditSnapshot().llmCalls())
+          .allMatch(call -> outcome.workOrder().childRunId().equals(call.runId()));
+      // 门禁关闭时即便有目标授权，工单也不分配工作区。
+      assertThat(outcome.workOrder().workspaceId()).isNull();
+      assertThat(seenWorkspace.get()).isEqualTo("null");
+    }
+  }
+
+  // ---------------------------------------------------------------- 写入门禁 + 025 工作区
+
+  @Test
+  @DisplayName("写入门禁关闭：写工具仍被只读硬过滤剔除，工单不分配工作区")
+  void writeGateOffKeepsReadOnlyFilterAndNoWorkspace() {
+    registry.register(agentProfile(PROFILE, Set.of("read_file", "write_file")));
+    InMemoryTaskWorkspaceStore store = new InMemoryTaskWorkspaceStore();
+    DelegationService readOnlyService =
+        service(
+            DelegationSettings.defaults(),
+            realWorkspaceService(store, tempDir.resolve("ws-readonly")));
+
+    try (RunContext.Scope ignored = openParentRun("run-parent-write-off");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome =
+          readOnlyService.dispatch(
+              new WorkOrderRequest(
+                  "key-write-off",
+                  null,
+                  DelegationMode.SYNC,
+                  "写工单",
+                  "写入",
+                  Map.of(),
+                  Set.of("read_file", "write_file"),
+                  null));
+
+      assertThat(outcome.workOrder().grantedTools()).containsExactly("read_file");
+      assertThat(outcome.workOrder().workspaceId()).isNull();
+      // 只读工单不分配工作区：内存存储里不应出现任何行。
+      assertThat(store.findActiveByRunId(outcome.workOrder().childRunId())).isEmpty();
+    }
+  }
+
+  @Test
+  @DisplayName("写入门禁开启但没有 025 服务：写工单以 WRITE_REQUIRES_TASK_WORKSPACE 拒绝，零子会话")
+  void writeGateOnWithoutWorkspaceServiceRejected() {
+    registry.register(agentProfile(PROFILE, Set.of("read_file", "write_file")));
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, false, false, 60_000L, true);
+    DelegationService writeService = service(writeOn, null);
+
+    try (RunContext.Scope ignored = openParentRun("run-parent-write-null");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      assertThatThrownBy(
+              () ->
+                  writeService.dispatch(
+                      new WorkOrderRequest(
+                          "key-write-null",
+                          null,
+                          DelegationMode.SYNC,
+                          "写工单",
+                          "写入",
+                          Map.of(),
+                          Set.of("read_file", "write_file"),
+                          null)))
+          .isInstanceOf(DelegationConflictException.class)
+          .extracting(error -> ((DelegationConflictException) error).reason())
+          .isEqualTo(DelegationRejectionReason.WRITE_REQUIRES_TASK_WORKSPACE);
+      assertThat(createdChildSessions).isEmpty();
+      assertThat(childProcessCalls.get()).isZero();
+      assertThat(workOrders.findByParentRunId("run-parent-write-null")).isEmpty();
+    }
+  }
+
+  @Test
+  @DisplayName("写入门禁开启且已有工作区：写工具进入工单，工作区写进工单并绑定到子运行线程")
+  void writeGateOnAllocatesAndBindsWorkspace() {
+    registry.register(agentProfile(PROFILE, Set.of("read_file", "write_file")));
+    InMemoryTaskWorkspaceStore store = new InMemoryTaskWorkspaceStore();
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, false, false, 60_000L, true);
+    DelegationService writeService =
+        service(writeOn, realWorkspaceService(store, tempDir.resolve("ws-write")));
+    AtomicReference<String> childWorkspace = new AtomicReference<>("none");
+    behavior =
+        (test, runId, context) -> {
+          TaskWorkspace current = TaskWorkspaceContext.current();
+          childWorkspace.set(current == null ? "null" : current.workspaceId());
+          test.coordinator.complete(runId);
+          return "写入完成";
+        };
+
+    try (RunContext.Scope ignored = openParentRun("run-parent-write-on");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome =
+          writeService.dispatch(
+              new WorkOrderRequest(
+                  "key-write-on",
+                  null,
+                  DelegationMode.SYNC,
+                  "写工单",
+                  "写入",
+                  Map.of(),
+                  Set.of("read_file", "write_file"),
+                  null));
+
+      String workspaceId = outcome.workOrder().workspaceId();
+      assertThat(workspaceId).isNotBlank();
+      assertThat(outcome.workOrder().grantedTools()).containsExactly("read_file", "write_file");
+      TaskWorkspace row = store.findById(workspaceId).orElseThrow();
+      assertThat(row.workOrderId()).isEqualTo(outcome.workOrder().workOrderId());
+      assertThat(row.runId()).isEqualTo(outcome.workOrder().childRunId());
+      // 工作区记录父会话（执行期间它就是这个任务的会话载体）；runId 才是 ToolExecutor 的绑定键。
+      assertThat(row.sessionId()).isEqualTo(PARENT_SESSION_ID);
+      assertThat(row.status()).isEqualTo(TaskWorkspaceStatus.ACTIVE);
+      assertThat(row.type()).isEqualTo(TaskWorkspaceType.DIRECTORY);
+      // 子线程必须看到同一工作区：否则子运行期 ToolExecutor 的目录隔离只是纸面约定。
+      assertThat(childWorkspace.get()).isEqualTo(workspaceId);
+      // 终态后不自动删除：工单终态不等于目录可回收。
+      assertThat(store.findById(workspaceId).orElseThrow().status())
+          .isEqualTo(TaskWorkspaceStatus.ACTIVE);
+    }
+  }
+
+  @Test
+  @DisplayName("写入门禁开启时只读工单同样获得隔离目录（门禁语义 = 每张工单一个任务工作区）")
+  void writeGateOnAllocatesWorkspaceEvenForReadOnlyWorkOrder() {
+    registry.register(agentProfile(PROFILE, Set.of("read_file", "write_file")));
+    InMemoryTaskWorkspaceStore store = new InMemoryTaskWorkspaceStore();
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, false, false, 60_000L, true);
+    DelegationService writeService =
+        service(writeOn, realWorkspaceService(store, tempDir.resolve("ws-readonly-gate")));
+    AtomicReference<String> childWorkspace = new AtomicReference<>("none");
+    behavior =
+        (test, runId, context) -> {
+          TaskWorkspace current = TaskWorkspaceContext.current();
+          childWorkspace.set(current == null ? "null" : current.workspaceId());
+          test.coordinator.complete(runId);
+          return "检索完成";
+        };
+
+    try (RunContext.Scope ignored = openParentRun("run-parent-readonly-gate");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome =
+          writeService.dispatch(
+              new WorkOrderRequest(
+                  "key-readonly-gate",
+                  null,
+                  DelegationMode.SYNC,
+                  "只读工单",
+                  "检索",
+                  Map.of(),
+                  Set.of("read_file"),
+                  null));
+
+      assertThat(outcome.workOrder().grantedTools()).containsExactly("read_file");
+      assertThat(outcome.workOrder().workspaceId()).isNotBlank();
+      assertThat(childWorkspace.get()).isEqualTo(outcome.workOrder().workspaceId());
+      // 无写工具 → 仍施加只读硬过滤。
+      assertThat(store.findById(outcome.workOrder().workspaceId()).orElseThrow().status())
+          .isEqualTo(TaskWorkspaceStatus.ACTIVE);
+    }
+  }
+
+  @Test
+  @DisplayName("并发同键派发落败方：已分配但工单行没落成的任务工作区必须被回收，不留孤儿目录")
+  void losingConcurrentDispatchDiscardsItsWorkspace() {
+    registry.register(agentProfile(PROFILE, Set.of("read_file", "write_file")));
+    RecordingWorkspaceStore store = new RecordingWorkspaceStore();
+    Path root = tempDir.resolve("ws-race");
+    DelegationSettings writeOn =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, false, false, 60_000L, true);
+    WorkOrderRequest request =
+        new WorkOrderRequest(
+            "key-write-race",
+            null,
+            DelegationMode.SYNC,
+            "写工单",
+            "写入",
+            Map.of(),
+            Set.of("read_file", "write_file"),
+            null);
+
+    DelegationService racing = service(writeOn, realWorkspaceService(store, root));
+    WorkOrder winner;
+    try (RunContext.Scope ignored = openParentRun("run-parent-race-a");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      winner = racing.dispatch(request).workOrder();
+    }
+
+    // 模拟并发落败：查重看不到对方刚提交的工单，落单时才发现同键行已存在。
+    WorkOrderStore racingStore = new LoserStore(workOrders, winner);
+    DelegationService loser =
+        new DefaultDelegationServiceImpl(
+            registry,
+            sessionManager,
+            agentService,
+            coordinator,
+            racingStore,
+            catalog,
+            writeOn,
+            new DelegationQuotaManager(2, 16),
+            auditReader(),
+            authorizer(),
+            null,
+            new SensitiveDataSanitizer(List.of()),
+            clock,
+            realWorkspaceService(store, root));
+
+    try (RunContext.Scope ignored = openParentRun("run-parent-race-b");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome = loser.dispatch(request);
+
+      assertThat(outcome.deduplicated()).isTrue();
+      assertThat(outcome.workOrder().workOrderId()).isEqualTo(winner.workOrderId());
+      // 本方新分配的工作区没有对应工单行：必须走清理，不能留着变成无人认领的 ACTIVE 目录。
+      assertThat(store.allocated).hasSize(2);
+      TaskWorkspace orphan =
+          store.allocated.stream()
+              .filter(row -> !row.workspaceId().equals(winner.workspaceId()))
+              .findFirst()
+              .orElseThrow();
+      assertThat(store.findById(orphan.workspaceId()).orElseThrow().status())
+          .isEqualTo(TaskWorkspaceStatus.CLEANED);
+      assertThat(store.findById(winner.workspaceId()).orElseThrow().status())
+          .isEqualTo(TaskWorkspaceStatus.ACTIVE);
+      assertThat(createdChildSessions).hasSize(1);
+    }
+  }
+
+  /** 记录所有 {@code insert} 的工作区存储（用于断言「分配了但没落单」的那一行确实被回收）。 */
+  private static final class RecordingWorkspaceStore implements TaskWorkspaceStore {
+    private final InMemoryTaskWorkspaceStore delegate = new InMemoryTaskWorkspaceStore();
+    private final List<TaskWorkspace> allocated = new CopyOnWriteArrayList<>();
+
+    @Override
+    public void insert(TaskWorkspace workspace) {
+      allocated.add(workspace);
+      delegate.insert(workspace);
+    }
+
+    @Override
+    public Optional<TaskWorkspace> findById(String workspaceId) {
+      return delegate.findById(workspaceId);
+    }
+
+    @Override
+    public Optional<TaskWorkspace> findActiveByRootPath(String normalizedRootPath) {
+      return delegate.findActiveByRootPath(normalizedRootPath);
+    }
+
+    @Override
+    public Optional<TaskWorkspace> findActiveByRunId(String runId) {
+      return delegate.findActiveByRunId(runId);
+    }
+
+    @Override
+    public void updateStatus(
+        String workspaceId,
+        TaskWorkspaceStatus status,
+        String cleanupReason,
+        String cleanedBy,
+        Instant cleanedAt) {
+      delegate.updateStatus(workspaceId, status, cleanupReason, cleanedBy, cleanedAt);
+    }
+  }
+
+  /** 让 {@code findByParentRunId} 暂时看不到同键工单、落单时才返回既有行的存储替身（复现并发同键竞态）。 */
+  private record LoserStore(WorkOrderStore delegate, WorkOrder existing) implements WorkOrderStore {
+
+    @Override
+    public CreateResult createOrGetExisting(WorkOrder candidate) {
+      return new CreateResult(existing, false);
+    }
+
+    @Override
+    public java.util.Optional<WorkOrder> findById(String workOrderId) {
+      return delegate.findById(workOrderId);
+    }
+
+    @Override
+    public java.util.Optional<WorkOrder> findByChildRunId(String childRunId) {
+      return delegate.findByChildRunId(childRunId);
+    }
+
+    @Override
+    public List<WorkOrder> findByParentRunId(String parentRunId) {
+      return List.of();
+    }
+
+    @Override
+    public int countByParentRunId(String parentRunId) {
+      return 0;
+    }
+
+    @Override
+    public int countActiveByParentRunId(String parentRunId) {
+      return 0;
+    }
+
+    @Override
+    public boolean markRunning(String workOrderId, Instant startedAt, Instant updatedAt) {
+      return delegate.markRunning(workOrderId, startedAt, updatedAt);
+    }
+
+    @Override
+    public boolean markWaitingInput(String workOrderId, long activeDurationMs, Instant updatedAt) {
+      return delegate.markWaitingInput(workOrderId, activeDurationMs, updatedAt);
+    }
+
+    @Override
+    public boolean resumeRunning(String workOrderId, Instant updatedAt) {
+      return delegate.resumeRunning(workOrderId, updatedAt);
+    }
+
+    @Override
+    public boolean transitionToTerminal(
+        String workOrderId,
+        WorkOrderStatus terminalStatus,
+        String resultSummary,
+        String errorMessage,
+        long activeDurationMs,
+        Integer promptTokens,
+        Integer completionTokens,
+        Integer totalTokens,
+        Instant finishedAt) {
+      return delegate.transitionToTerminal(
+          workOrderId,
+          terminalStatus,
+          resultSummary,
+          errorMessage,
+          activeDurationMs,
+          promptTokens,
+          completionTokens,
+          totalTokens,
+          finishedAt);
     }
   }
 
@@ -588,6 +985,74 @@ class DefaultDelegationServiceTest {
     AccessAuthorizer authorizer = mock(AccessAuthorizer.class);
     when(authorizer.requireAuthenticated(any())).thenAnswer(call -> call.getArgument(0));
     return authorizer;
+  }
+
+  /** 用给定设置（与可选工作区服务）重建一份委派服务，其余协作者沿用测试夹具。 */
+  private DelegationService service(DelegationSettings custom, TaskWorkspaceService workspaces) {
+    return new DefaultDelegationServiceImpl(
+        registry,
+        sessionManager,
+        agentService,
+        coordinator,
+        workOrders,
+        catalog,
+        custom,
+        new DelegationQuotaManager(custom.maxConcurrentPerParent(), custom.maxConcurrentGlobal()),
+        auditReader(),
+        authorizer(),
+        null,
+        new SensitiveDataSanitizer(List.of()),
+        clock,
+        workspaces);
+  }
+
+  /** 真实 025 服务（内存存储 + 临时目录），用于验证工作区接线而不伪造实现。 */
+  private TaskWorkspaceService realWorkspaceService(TaskWorkspaceStore store, Path root) {
+    return new com.sableos.core.filechange.DefaultTaskWorkspaceServiceImpl(
+        store,
+        (workspaceId, excludeRunId) -> List.of(),
+        new DefaultAccessAuthorizer(false),
+        root,
+        com.sableos.core.filechange.GitWorktreeOptions.disabled(),
+        Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+  }
+
+  private static JsonNode readJson(String json) {
+    try {
+      return new com.fasterxml.jackson.databind.ObjectMapper().readTree(json);
+    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+      throw new IllegalArgumentException("测试输入不是合法 JSON", e);
+    }
+  }
+
+  private static Profile crossAgentParent(
+      String name, Set<String> delegatable, String targetName, Set<String> allowedDataFields) {
+    return new Profile(
+        name,
+        "测试 Agent",
+        null,
+        new Profile.ProviderRef("mock", "mock-model", null),
+        List.of(
+            "read_file",
+            "write_file",
+            "grep",
+            "ask_user",
+            Profile.TOOL_DELEGATE_TASK,
+            Profile.TOOL_QUERY_WORK_ORDER),
+        List.of(),
+        List.of(),
+        List.of(),
+        List.of(),
+        new Profile.Settings(5, 20),
+        Profile.ToolDiscoveryConfig.DISABLED,
+        new Profile.DelegationConfig(
+            true,
+            null,
+            true,
+            delegatable,
+            List.of(
+                new Profile.DelegationTargetRule(
+                    targetName, Set.of("read_file"), allowedDataFields))));
   }
 
   private static Profile agentProfile(String name, Set<String> delegatable) {

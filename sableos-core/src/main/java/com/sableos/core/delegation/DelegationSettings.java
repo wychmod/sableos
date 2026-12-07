@@ -12,7 +12,8 @@ package com.sableos.core.delegation;
  * @param crossAgentEnabled 条件门禁：跨业务 Agent 委派
  * @param asyncEnabled 条件门禁：异步工单
  * @param defaultAsyncBudgetMs 异步工单独立预算的默认上限（毫秒）
- * @param parallelWriteEnabled 条件门禁：并行写入（须 025 TaskWorkspace 就绪）
+ * @param parallelWriteEnabled 条件门禁：允许写工具进入工单交集，并为每张工单分配 025 任务工作区。关闭时工单恒为只读硬过滤且不分配工作区；
+ *     开启后含写工具的工单拿不到工作区即拒绝（{@code WRITE_REQUIRES_TASK_WORKSPACE}）
  */
 public record DelegationSettings(
     boolean enabled,
