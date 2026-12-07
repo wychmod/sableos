@@ -170,6 +170,22 @@ public class GlobalExceptionHandler {
     return error(HttpStatus.CONFLICT, ex.getMessage());
   }
 
+  /** 404 — 临时产物或清理批次不在当前工作区（034）。 */
+  @ExceptionHandler(com.sableos.core.artifact.ArtifactNotFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleArtifactNotFound(
+      com.sableos.core.artifact.ArtifactNotFoundException ex) {
+    LOG.warn("Artifact not found: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.NOT_FOUND, ex.getMessage());
+  }
+
+  /** 409 — 同幂等键改选清理范围或存储键重复登记（034）。 */
+  @ExceptionHandler(com.sableos.core.artifact.ArtifactConflictException.class)
+  public ResponseEntity<ApiResponse<Void>> handleArtifactConflict(
+      com.sableos.core.artifact.ArtifactConflictException ex) {
+    LOG.warn("Artifact conflict: {}", sanitize(ex.getMessage()));
+    return error(HttpStatus.CONFLICT, ex.getMessage());
+  }
+
   /** 404 — 受控子工单不存在（023）。message 固定话术，不回显调用方输入。 */
   @ExceptionHandler(com.sableos.core.delegation.WorkOrderNotFoundException.class)
   public ResponseEntity<ApiResponse<Void>> handleWorkOrderNotFound(
