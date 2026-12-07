@@ -52,7 +52,8 @@ import org.springframework.web.context.WebApplicationContext;
   FileSandboxProperties.class,
   ShellSandboxProperties.class,
   HttpSandboxProperties.class,
-  ToolParallelProperties.class
+  ToolParallelProperties.class,
+  ToolBeanScanProperties.class
 })
 public class ToolConfiguration {
 
@@ -285,5 +286,34 @@ public class ToolConfiguration {
     registry.registerAnnotated(memoryTools);
     mcpClientService.connectAll(registry);
     return registry;
+  }
+
+  /**
+   * 业务 {@code @Tool} Bean 自动发现（P3 独立 Java 工具扩展）。
+   *
+   * <p><b>默认零行为</b>：{@code sableos.tools.bean-scan.enabled} 默认 false、{@code base-packages} 默认空，两者任一
+   * 不满足就完全不扫描——既有部署的可见工具集与顺序分毫不动（021 的按需发现依赖顺序稳定）。
+   *
+   * <p><b>追加在内置之后</b>：本 bean 是 {@link
+   * org.springframework.beans.factory.SmartInitializingSingleton}，在容器 全部单例（含 {@link
+   * #toolRegistry}）就绪后才执行，因此扫描结果只会追加，不会插到内置工具前面。
+   *
+   * <p><b>既有工具 Bean 显式排除</b>：{@code memoryTools} / {@code skillTools} 已在上面的注册表里登记过，若业务方把 {@code
+   * base-packages} 写成 {@code com.sableos} 就会被再扫一遍（同实例重复注册 → 重名启动失败）。这里按实例身份排除，
+   * 而不是按类名，避免误伤业务方自己写的同名类。
+   */
+  @Bean
+  public ToolBeanScanner toolBeanScanner(
+      org.springframework.beans.factory.ListableBeanFactory beanFactory,
+      ToolRegistry toolRegistry,
+      ToolBeanScanProperties properties,
+      MemoryTools memoryTools,
+      com.sableos.tool.builtin.SkillTools skillTools) {
+    return new ToolBeanScanner(
+        beanFactory,
+        toolRegistry,
+        properties.isEnabled(),
+        properties.getBasePackages(),
+        java.util.List.of(memoryTools, skillTools));
   }
 }
