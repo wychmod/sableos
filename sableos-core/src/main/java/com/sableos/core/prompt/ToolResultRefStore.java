@@ -72,6 +72,9 @@ public interface ToolResultRefStore {
    * @param originalTokensEst 裁剪前的估算 token 数
    * @param snippetText 注入模型的受控片段
    * @param expiresAt 派生缓存到期时间（可为 null）
+   * @param storageKind 缓存形态（{@code INLINE_CACHE} / {@code ARTIFACT_CACHE} / {@code
+   *     RAW_RECORD_ONLY}；null 按内联处理）
+   * @param artifactId 034 临时产物标识（{@code ARTIFACT_CACHE} 时必填，其余形态为 null）
    */
   record CreateToolResultRefCommand(
       String refId,
@@ -84,7 +87,38 @@ public interface ToolResultRefStore {
       String originalContent,
       int originalTokensEst,
       String snippetText,
-      Instant expiresAt) {
+      Instant expiresAt,
+      String storageKind,
+      String artifactId) {
+
+    /** 兼容 11 参调用：按内联缓存登记。 */
+    public CreateToolResultRefCommand(
+        String refId,
+        String sessionId,
+        String runId,
+        Long toolInvocationId,
+        String toolCallId,
+        int messageIndex,
+        String toolName,
+        String originalContent,
+        int originalTokensEst,
+        String snippetText,
+        Instant expiresAt) {
+      this(
+          refId,
+          sessionId,
+          runId,
+          toolInvocationId,
+          toolCallId,
+          messageIndex,
+          toolName,
+          originalContent,
+          originalTokensEst,
+          snippetText,
+          expiresAt,
+          null,
+          null);
+    }
 
     /** 兼容旧 10 参调用：由存储实现生成 refId。 */
     public CreateToolResultRefCommand(
@@ -109,7 +143,9 @@ public interface ToolResultRefStore {
           originalContent,
           originalTokensEst,
           snippetText,
-          expiresAt);
+          expiresAt,
+          null,
+          null);
     }
   }
 }
