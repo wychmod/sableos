@@ -154,6 +154,17 @@ public class ArtifactRetentionConfiguration {
     return registry::readText;
   }
 
+  /** 019 外置派生缓存发布口：超过阈值的工具结果落盘为 {@code TOOL_RESULT_CACHE} 产物后登记。 */
+  @Bean
+  public com.sableos.core.prompt.ToolResultCachePublisher artifactToolResultCachePublisher(
+      ArtifactFileStore artifactFileStore,
+      DefaultTemporaryArtifactRegistry registry,
+      ArtifactRetentionPolicy policy,
+      org.springframework.transaction.PlatformTransactionManager transactionManager) {
+    return new ArtifactToolResultCachePublisher(
+        artifactFileStore, registry, policy, transactionManager);
+  }
+
   /**
    * 生产端派生状态回写：确认缺失后把 019 的派生缓存标 {@code CACHE_EXPIRED}，原引用与原会话历史保留。
    *
