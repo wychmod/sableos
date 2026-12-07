@@ -219,7 +219,7 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 
 | 事项 | 状态与口径 |
 | --- | --- |
-| 架构/流程图 | `docs/*.md` 的 12 处引用（`TechnicalSolution.md` 11 + `sableos.md` 1）已全部可解析。`docs/images/` 另有 3 个**无引用**文件：`architecture.svg`（早期冷灰蓝，已不被任何文档引用）、`docs-agent-vs-skill.svg`、`logo-horizontal-dark.svg`——要么补引用、要么清掉。（2026-12-07 复核：仍在。） |
+| 架构/流程图 | `docs/*.md` 的 12 处引用（`TechnicalSolution.md` 11 + `sableos.md` 1）已全部可解析。**2026-12-08 修正**：此前记录「`architecture.svg` / `docs-agent-vs-skill.svg` / `logo-horizontal-dark.svg` 三个无引用」是**误判**——前两个被根目录 `README.md` 引用（`:81`、`:64`），只查了 `docs/` 没查根 README；已保留。`logo-horizontal-dark.svg` 的 `docs/images/` 副本确实无引用（源文件与预览在 `design/assets/`），已删除。 |
 | 文档修订不同步 | 目标 14 模块、v0.1.0 已交付 9 个。`AiProgrammingGuide.md` 里「第一周骨架 9 个模块」是历史口径，不是第 10 章的目标数。CLI 子命令以代码为准（12 个，见第 7 章）。三个业务 Agent 以第 31 节为准。长期记忆三档（Markdown / SQLite / Mem0）都有实现；Mem0 的外部服务联通仍是可选验收。 |
 | 022 验收留证缺口 | `specs/022-web-interaction-approval/acceptance-report.md` 已出（`mvn -B clean verify` 全绿、902 测试），但 H6 里 TC-022-02 / 03 / 06 标注「尚无独立自动化用例 / 尚无重启集成用例」；报告正文引用的 `DefaultInteractionServiceImplTest` 在仓库里不存在（实际是 `DefaultInteractionServiceTest`）。**2026-12-07 复核仍在**：`DefaultInteractionServiceTest` / `DispatchingReconciliationTest` / `ToolExecutorApprovalTest` 均未补 TC-022-02 / 03 / 06 的断言。 |
 | 管理台运维面缺口 | 后端已有、前端未接：`notify-channels`、`sandbox/whitelist`、记忆写入 / 删除（`MemoryAdminApiController`）、会话搜索分页（`/sessions/search`）四组接口在 `router/index.ts` / `pages/` 里零引用；审计只有按 `runId` / 工单的查询，**没有按会话或 `traceId` 的 API**；消息正文仍是 `pre-wrap` 纯文本，前端无 markdown 依赖。2026-12-07 复核新增登记，详见 `docs/reports/SableOS-阶段一待办与-PRD-核查.md` §6.1 / §6.3 / §6.4。 |
