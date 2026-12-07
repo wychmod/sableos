@@ -31,6 +31,8 @@ const navItems = computed<NavItem[]>(() => [
   { label: t('定时任务'), path: '/schedules', icon: 'clock' },
   { label: t('工具'), path: '/tools', icon: 'tools' },
   { label: t('记忆'), path: '/memory', icon: 'memory' },
+  { label: t('通知渠道'), path: '/notify-channels', icon: 'bell' },
+  { label: t('沙箱白名单'), path: '/sandbox-whitelist', icon: 'shield' },
 ])
 
 const route = useRoute()

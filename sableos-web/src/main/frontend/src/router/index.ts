@@ -53,6 +53,18 @@ const router = createRouter({
       meta: { title: '记忆' },
     },
     {
+      path: '/notify-channels',
+      name: 'notify-channels',
+      component: () => import('../pages/NotifyChannelsPage.vue'),
+      meta: { title: '通知渠道' },
+    },
+    {
+      path: '/sandbox-whitelist',
+      name: 'sandbox-whitelist',
+      component: () => import('../pages/SandboxWhitelistPage.vue'),
+      meta: { title: '沙箱白名单' },
+    },
+    {
       path: '/:pathMatch(.*)*',
       redirect: '/',
     },

@@ -19,6 +19,7 @@ import {
   getRunStatus,
   getSession,
   listSessions,
+  searchSessions,
   sendSessionMessage,
   streamSessionRun,
 } from '../api/endpoints'
@@ -32,6 +33,7 @@ import { formatDateTime } from '../utils/format'
 
 const MAX_HISTORY = 100
 const MAX_MESSAGE_CHARS = 32_768
+const PAGE_SIZE = 20
 const RECENT_KEY = 'sableos.admin.recentSessions.v1'
 
 const route = useRoute()
@@ -43,6 +45,16 @@ const recentIds = ref<string[]>([])
 const serverSessions = ref<SessionSummary[]>([])
 const sessionsLoading = ref(false)
 const sessionsError = shallowRef<ApiError | null>(null)
+
+// 026：服务端搜索与 Keyset 游标分页。无筛选条件时沿用 listSessions()（最近会话），
+// 一旦给出关键词 / Agent / 状态就切到 /sessions/search；游标是后端返回的不透明串。
+const searchKeyword = ref('')
+const searchAgent = ref('')
+const searchStatus = ref<'' | 'active' | 'archived'>('')
+const nextCursor = ref<string | null>(null)
+const hasMore = ref(false)
+const pageCursors = ref<string[]>([])
+const pageIndex = ref(0)
 const currentSession = shallowRef<SessionView | null>(null)
 const sessionLoading = ref(false)
 const sessionError = shallowRef<ApiError | null>(null)
@@ -138,16 +150,87 @@ function rememberSession(id: string): void {
   persistRecentIds()
 }
 
-async function loadServerSessions(silent = false): Promise<void> {
+const hasFilters = computed(
+  () =>
+    searchKeyword.value.trim().length > 0 ||
+    searchAgent.value.trim().length > 0 ||
+    searchStatus.value !== '',
+)
+
+function resetPaging(): void {
+  pageCursors.value = []
+  pageIndex.value = 0
+  nextCursor.value = null
+  hasMore.value = false
+}
+
+/**
+ * 列出会话：无筛选走既有的「最近会话」数组接口，有筛选走 /sessions/search。
+ *
+ * @param silent 静默刷新（刷新信号 / 发消息后）不显示骨架屏
+ * @param cursor 指定游标；省略按当前页游标继续
+ */
+async function loadServerSessions(silent = false, cursor?: string): Promise<void> {
   if (!silent) sessionsLoading.value = true
   sessionsError.value = null
+  const position = pageIndex.value
+  // 打开第 N 页用的游标是 pageCursors[N-1]；第一页不带游标。
+  const effectiveCursor =
+    cursor !== undefined
+      ? cursor
+      : pageIndex.value > 0
+        ? pageCursors.value[pageIndex.value - 1]
+        : undefined
   try {
-    serverSessions.value = await listSessions()
+    if (hasFilters.value) {
+      const page = await searchSessions({
+        keyword: searchKeyword.value,
+        agent: searchAgent.value,
+        status: searchStatus.value || undefined,
+        cursor: effectiveCursor,
+        limit: PAGE_SIZE,
+      })
+      // 静默刷新期间用户可能已经翻页或改了条件，过期响应直接丢弃。
+      if (position !== pageIndex.value) return
+      serverSessions.value = page.items
+      nextCursor.value = page.nextCursor
+      hasMore.value = page.hasMore
+    } else {
+      resetPaging()
+      serverSessions.value = await listSessions()
+    }
   } catch (error) {
     sessionsError.value = normalizeError(error)
   } finally {
     sessionsLoading.value = false
   }
+}
+
+async function applySearch(): Promise<void> {
+  resetPaging()
+  await loadServerSessions()
+}
+
+async function clearSearch(): Promise<void> {
+  searchKeyword.value = ''
+  searchAgent.value = ''
+  searchStatus.value = ''
+  await applySearch()
+}
+
+async function nextPage(): Promise<void> {
+  if (!hasMore.value || !nextCursor.value) return
+  // pageCursors[i] 是打开第 i+1 页所用的游标；向前翻页后旧的后续游标一律丢弃。
+  pageCursors.value = [...pageCursors.value.slice(0, pageIndex.value), nextCursor.value]
+  pageIndex.value += 1
+  await loadServerSessions(false, nextCursor.value)
+}
+
+async function previousPage(): Promise<void> {
+  if (pageIndex.value === 0) return
+  pageIndex.value -= 1
+  const cursor = pageIndex.value === 0 ? undefined : pageCursors.value[pageIndex.value - 1]
+  await loadServerSessions(false, cursor)
 }
 
 async function scrollTimelineToBottom(): Promise<void> {
@@ -559,11 +642,61 @@ onMounted(async () => {
             {{ sessionInputError }}
           </p>
 
+          <form class="session-search" @submit.prevent="applySearch">
+            <div class="form-field">
+              <label class="form-label" for="session-search-keyword">{{ t('搜索会话') }}</label>
+              <input
+                id="session-search-keyword"
+                v-model="searchKeyword"
+                class="input"
+                :placeholder="t('会话 ID / Agent / 状态 / 渠道')"
+                autocomplete="off"
+              />
+            </div>
+            <div class="form-field">
+              <label class="form-label" for="session-search-agent">{{ t('按 Agent 过滤') }}</label>
+              <select id="session-search-agent" v-model="searchAgent" class="select">
+                <option value="">{{ t('全部 Agent') }}</option>
+                <option v-for="profile in profiles" :key="profile.name" :value="profile.name">
+                  {{ profile.name }}
+                </option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label class="form-label" for="session-search-status">{{ t('状态') }}</label>
+              <select id="session-search-status" v-model="searchStatus" class="select">
+                <option value="">{{ t('全部状态') }}</option>
+                <option value="active">{{ t('active · 活跃') }}</option>
+                <option value="archived">{{ t('archived · 已归档') }}</option>
+              </select>
+            </div>
+            <div class="button-row search-actions">
+              <button type="submit" class="btn btn--primary btn--sm" :disabled="sessionsLoading">
+                <AppIcon name="search" size="13" />
+                {{ t('搜索') }}
+              </button>
+              <button
+                type="button"
+                class="btn btn--ghost btn--sm"
+                :disabled="sessionsLoading || !hasFilters"
+                @click="clearSearch"
+              >
+                {{ t('清除条件') }}
+              </button>
+            </div>
+          </form>
+
           <div class="recent-block">
             <div class="recent-block__head">
               <div>
-                <span class="eyebrow">Recent sessions</span>
-                <span class="recent-block__count">{{ t('最近 {count} 条', { count: serverSessions.length }) }}</span>
+                <span class="eyebrow">{{ hasFilters ? 'Search results' : 'Recent sessions' }}</span>
+                <span class="recent-block__count">
+                  {{
+                    hasFilters
+                      ? t('本页 {count} 条', { count: serverSessions.length })
+                      : t('最近 {count} 条', { count: serverSessions.length })
+                  }}
+                </span>
               </div>
               <button
                 type="button"
@@ -590,7 +723,11 @@ onMounted(async () => {
               </span>
             </div>
             <p v-else-if="serverSessions.length === 0" class="field-help">
-              {{ t('还没有会话，创建一条后这里会出现。') }}
+              {{
+                hasFilters
+                  ? t('没有符合条件的会话，换个关键词或清除条件再试。')
+                  : t('还没有会话，创建一条后这里会出现。')
+              }}
             </p>
             <div v-else class="recent-list">
               <button
@@ -610,6 +747,26 @@ onMounted(async () => {
                   </span>
                 </span>
                 <AppIcon name="chevron-right" size="13" />
+              </button>
+            </div>
+
+            <div v-if="hasFilters" class="pager">
+              <button
+                type="button"
+                class="btn btn--ghost btn--sm"
+                :disabled="sessionsLoading || pageIndex === 0"
+                @click="previousPage"
+              >
+                {{ t('上一页') }}
+              </button>
+              <span class="pager__position mono">{{ t('第 {page} 页', { page: pageIndex + 1 }) }}</span>
+              <button
+                type="button"
+                class="btn btn--ghost btn--sm"
+                :disabled="sessionsLoading || !hasMore"
+                @click="nextPage"
+              >
+                {{ t('下一页') }}
               </button>
             </div>
           </div>
@@ -1070,6 +1227,34 @@ onMounted(async () => {
   font-size: var(--fs-12);
   line-height: var(--lh-18);
   overflow-wrap: anywhere;
+}
+
+.session-search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.search-actions {
+  margin-top: var(--space-1);
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pager__position {
+  color: var(--text-faint);
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .recent-block {

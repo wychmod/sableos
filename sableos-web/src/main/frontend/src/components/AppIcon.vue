@@ -27,6 +27,8 @@ export type IconName =
   | 'send'
   | 'external'
   | 'language'
+  | 'bell'
+  | 'shield'
 
 const props = withDefaults(
   defineProps<{
@@ -84,6 +86,10 @@ const paths: Record<IconName, string[]> = {
     'M3.5 15h17',
     'M12 3c2.4 2.4 3.6 5.4 3.6 9s-1.2 6.6-3.6 9c-2.4-2.4-3.6-5.4-3.6-9S9.6 5.4 12 3Z',
   ],
+  // 铃铛：通知渠道
+  bell: ['M12 3a5 5 0 0 0-5 5v4l-2 3h14l-2-3V8a5 5 0 0 0-5-5Z', 'M10 19a2 2 0 0 0 4 0'],
+  // 盾牌：沙箱白名单
+  shield: ['M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6l-7-3Z', 'M9 12l2 2 4-4'],
 }
 
 /**

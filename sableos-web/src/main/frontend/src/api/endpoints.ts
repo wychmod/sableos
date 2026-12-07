@@ -4,12 +4,18 @@ import type {
   AgentDetailView,
   AgentDiagnosticsReport,
   AgentView,
+  ApproveCandidatePayload,
+  CreateMemoryEntryPayload,
   CreateSessionPayload,
   GeneratedFilesView,
   HealthView,
   InteractionRespondPayload,
   InteractionRespondView,
+  MemoryCandidateView,
+  MemoryEntryView,
   MemoryView,
+  NotifyChannelPayload,
+  NotifyChannelView,
   ProfileView,
   PreflightAcceptedView,
   PreflightReportView,
@@ -17,12 +23,18 @@ import type {
   RunInteractionView,
   ScheduleExecution,
   ScheduleView,
+  SessionPageView,
+  SessionSearchQuery,
   SessionSummary,
   SessionView,
   SystemInfo,
   ToolView,
   RunEvent,
   WaitingRunView,
+  WhitelistCreatePayload,
+  WhitelistEntryView,
+  WhitelistType,
+  WhitelistUpdatePayload,
 } from '../types/api'
 
 /** 022：流式运行的可选交互参数。 */
@@ -310,4 +322,179 @@ export function writeWorkspaceFile(path: string, content: string): Promise<null>
     body: { path, content },
     timeoutMs: 30_000,
   })
+}
+
+// ---------------------------------------------------------------- 6.4：运维面（通知渠道 / 沙箱白名单 / 会话搜索 / 记忆条目）
+
+const notifyChannelPath = (name: string) => `/notify-channels/${encodeURIComponent(name)}`
+
+/** 列出全局通知渠道注册表。 */
+export function listNotifyChannels(): Promise<NotifyChannelView[]> {
+  return request<NotifyChannelView[]>('/notify-channels', { timeoutMs: 15_000 })
+}
+
+/** 新建通知渠道；重名返回 409。 */
+export function createNotifyChannel(payload: NotifyChannelPayload): Promise<NotifyChannelView> {
+  return request<NotifyChannelView>('/notify-channels', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 15_000,
+  })
+}
+
+/** 更新通知渠道；不存在返回 404。 */
+export function updateNotifyChannel(
+  name: string,
+  payload: NotifyChannelPayload,
+): Promise<NotifyChannelView> {
+  return request<NotifyChannelView>(notifyChannelPath(name), {
+    method: 'PUT',
+    body: payload,
+    timeoutMs: 15_000,
+  })
+}
+
+/** 删除通知渠道；不存在返回 404。 */
+export function deleteNotifyChannel(name: string): Promise<null> {
+  return request<null>(notifyChannelPath(name), { method: 'DELETE', timeoutMs: 15_000 })
+}
+
+const whitelistPath = (id: number) => `/sandbox/whitelist/${id}`
+
+/** 列出白名单条目；type 缺省表示全部。 */
+export function listWhitelistEntries(type?: WhitelistType): Promise<WhitelistEntryView[]> {
+  const query = type ? `?type=${encodeURIComponent(type)}` : ''
+  return request<WhitelistEntryView[]>(`/sandbox/whitelist${query}`, { timeoutMs: 15_000 })
+}
+
+/** 单条白名单详情。 */
+export function getWhitelistEntry(id: number): Promise<WhitelistEntryView> {
+  return request<WhitelistEntryView>(whitelistPath(id), { timeoutMs: 15_000 })
+}
+
+/** 新增白名单条目；成功为 201，值非法 400，重复 409。 */
+export function createWhitelistEntry(
+  payload: WhitelistCreatePayload,
+): Promise<WhitelistEntryView> {
+  return request<WhitelistEntryView>('/sandbox/whitelist', {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 15_000,
+  })
+}
+
+/** 修改白名单条目；type 不可变，只提交值与说明。 */
+export function updateWhitelistEntry(
+  id: number,
+  payload: WhitelistUpdatePayload,
+): Promise<WhitelistEntryView> {
+  return request<WhitelistEntryView>(whitelistPath(id), {
+    method: 'PUT',
+    body: payload,
+    timeoutMs: 15_000,
+  })
+}
+
+/** 删除白名单条目。 */
+export function deleteWhitelistEntry(id: number): Promise<null> {
+  return request<null>(whitelistPath(id), { method: 'DELETE', timeoutMs: 15_000 })
+}
+
+/** 026：带筛选与 Keyset 游标的会话搜索；空筛选等价于「最近会话」。 */
+export function searchSessions(query: SessionSearchQuery = {}): Promise<SessionPageView> {
+  const params = new URLSearchParams()
+  if (query.keyword?.trim()) params.set('keyword', query.keyword.trim())
+  if (query.agent?.trim()) params.set('agent', query.agent.trim())
+  if (query.status) params.set('status', query.status)
+  if (query.cursor) params.set('cursor', query.cursor)
+  if (query.limit !== undefined) params.set('limit', String(query.limit))
+  const suffix = params.toString()
+  return request<SessionPageView>(`/sessions/search${suffix ? `?${suffix}` : ''}`, {
+    timeoutMs: 15_000,
+  })
+}
+
+const memoryEntriesPath = (name: string) => `${agentPath(name)}/memory/entries`
+
+/**
+ * 027：列出目标 Agent 的结构化长期记忆条目。
+ *
+ * <p>{@code includeInvalidated} 缺省 false，只返回未作废条目；已认证且对该 Agent 有管理权是硬前提（401 / 403）。
+ */
+export function listMemoryEntries(
+  name: string,
+  includeInvalidated = false,
+): Promise<MemoryEntryView[]> {
+  const query = includeInvalidated ? '?includeInvalidated=true' : ''
+  return request<MemoryEntryView[]>(`${memoryEntriesPath(name)}${query}`, { timeoutMs: 15_000 })
+}
+
+/**
+ * 027：授权写入一条结构化长期记忆。
+ *
+ * <p>需要已认证且对该 Agent 有管理权；未携带令牌时后端按 401 拒绝。
+ */
+export function createMemoryEntry(
+  name: string,
+  payload: CreateMemoryEntryPayload,
+): Promise<MemoryEntryView> {
+  return request<MemoryEntryView>(memoryEntriesPath(name), {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 30_000,
+  })
+}
+
+/** 027：授权作废一条结构化长期记忆；不存在 404、越权 403。 */
+export function invalidateMemoryEntry(name: string, entryId: string): Promise<null> {
+  return request<null>(`${memoryEntriesPath(name)}/${encodeURIComponent(entryId)}`, {
+    method: 'DELETE',
+    timeoutMs: 30_000,
+  })
+}
+
+/** 027：列出记忆候选；status 缺省返回全部状态。 */
+export function listMemoryCandidates(
+  name: string,
+  status?: string,
+): Promise<MemoryCandidateView[]> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : ''
+  return request<MemoryCandidateView[]>(`${agentPath(name)}/memory/candidates${query}`, {
+    timeoutMs: 15_000,
+  })
+}
+
+/** 027：批准候选，必须显式给出 scope。 */
+export function approveMemoryCandidate(
+  name: string,
+  candidateId: string,
+  payload: ApproveCandidatePayload,
+): Promise<MemoryCandidateView> {
+  return request<MemoryCandidateView>(
+    `${agentPath(name)}/memory/candidates/${encodeURIComponent(candidateId)}/approve`,
+    { method: 'POST', body: payload, timeoutMs: 60_000 },
+  )
+}
+
+/** 027：拒绝候选，零后端写入。 */
+export function rejectMemoryCandidate(
+  name: string,
+  candidateId: string,
+  reason: string | null,
+): Promise<MemoryCandidateView> {
+  return request<MemoryCandidateView>(
+    `${agentPath(name)}/memory/candidates/${encodeURIComponent(candidateId)}/reject`,
+    { method: 'POST', body: { reason }, timeoutMs: 15_000 },
+  )
+}
+
+/** 027：显式触发待对账候选的收敛。 */
+export function reconcileMemoryCandidate(
+  name: string,
+  candidateId: string,
+): Promise<MemoryCandidateView> {
+  return request<MemoryCandidateView>(
+    `${agentPath(name)}/memory/candidates/${encodeURIComponent(candidateId)}/reconcile`,
+    { method: 'POST', timeoutMs: 60_000 },
+  )
 }

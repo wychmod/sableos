@@ -78,6 +78,8 @@ export const en: Record<string, string> = {
   '定时任务': 'Schedules',
   '工具': 'Tools',
   '记忆': 'Memory',
+  '通知渠道': 'Notify channels',
+  '沙箱白名单': 'Sandbox whitelist',
   '控制台': 'Console',
   '管理台': 'Admin',
   '主导航': 'Primary navigation',
@@ -316,9 +318,8 @@ export const en: Record<string, string> = {
   '，保存后立即生效。': ', takes effect immediately after saving.',
 
   // ---------------------------------------------------------------- 记忆页
-  '查看 Agent 已写入的长期记忆全文。记忆由 Agent 在运行期自行写入，控制台不提供任何修改入口。':
-    'Read the full long-term memory written by an Agent. Memory is written at runtime; the console offers no editing.',
   '长期记忆': 'Long-term memory',
+  '全文视图': 'Full-text view',
   '读取记忆': 'Read memory',
   '长期记忆已刷新': 'Long-term memory refreshed',
   '长期记忆读取失败': 'Failed to read long-term memory',
@@ -328,8 +329,6 @@ export const en: Record<string, string> = {
   'Agent 调用 save_memory 后，内容会出现在这里。': 'Content appears here after the Agent calls save_memory.',
   '后端返回了空内容，这是正常状态，不代表读取失败。Agent 在运行期写入记忆后会出现在这里。':
     'The backend returned empty content. That is a normal state, not a read failure; memory appears here once the Agent writes it.',
-  '记忆全文由后端返回，控制台不支持编辑、清空或检索。':
-    'Memory text comes from the backend; the console cannot edit, clear or search it.',
 
   // ---------------------------------------------------------------- 诊断抽屉
   '诊断信息': 'Diagnostics',
@@ -465,4 +464,179 @@ export const en: Record<string, string> = {
   '无权查看该 Agent 的诊断': 'No permission to view this Agent’s diagnostics',
   '该 Agent 未注册或已被删除': 'This Agent is not registered or has been removed',
   '配置正在变化，请稍后重试': 'Configuration is changing - try again shortly',
+
+  // ---------------------------------------------------------------- 6.4：通知渠道页
+  '全局通知渠道注册表。核心阶段只支持 webhook，出站地址仍受沙箱 http.allowed_domains 约束。':
+    'Global notify-channel registry. Only webhook is supported in the core stage; outbound hosts are still gated by the sandbox http.allowed_domains.',
+  '{count} 个渠道': '{count} channels',
+  '{count} 条规则': '{count} rules',
+  '新建渠道': 'New channel',
+  '新建通知渠道': 'New notify channel',
+  '编辑通知渠道 {name}': 'Edit notify channel {name}',
+  '通知渠道加载中': 'Loading notify channels',
+  '通知渠道加载失败': 'Failed to load notify channels',
+  '通知渠道已刷新': 'Notify channels refreshed',
+  '通知渠道已创建': 'Notify channel created',
+  '通知渠道已更新': 'Notify channel updated',
+  '通知渠道已删除': 'Notify channel deleted',
+  '还没有通知渠道': 'No notify channels yet',
+  'Agent 在正文里按注册名引用渠道。新建后无需重启即可生效。':
+    'Agents reference channels by registered name in their body. Changes take effect without a restart.',
+  '渠道名': 'Channel name',
+  '渠道名不能为空。': 'Channel name cannot be empty.',
+  '渠道名只允许字母、数字、点、下划线与短横线，最多 128 字符。':
+    'Channel names allow letters, digits, dots, underscores and hyphens, up to 128 characters.',
+  '渠道名创建后不可修改。': 'The channel name cannot be changed after creation.',
+  '全局唯一注册名，Agent 在正文按名引用。字母、数字、点、下划线、短横线，最多 128 字符。':
+    'Globally unique name used by Agents in their body. Letters, digits, dots, underscores, hyphens; up to 128 characters.',
+  '核心阶段只支持 webhook 类型的通知渠道。': 'Only webhook notify channels are supported in the core stage.',
+  '核心阶段只支持 webhook；域名放行由沙箱的 http.allowed_domains 负责，这里不重复配置。':
+    'Only webhook in the core stage; host allow-listing belongs to the sandbox http.allowed_domains, not this form.',
+  '必须是 http 或 https 地址。': 'Must be an http or https address.',
+  'url 必须是 http 或 https 地址。': 'url must be an http or https address.',
+  '描述不能超过 1000 字符。': 'Description cannot exceed 1000 characters.',
+  '复制地址': 'Copy URL',
+  '复制值': 'Copy value',
+  '编辑': 'Edit',
+  '删除通知渠道？': 'Delete notify channel?',
+  '删除后引用该渠道的 Agent 会解析不到它，发送通知会失败。渠道名：{name}':
+    'Agents referencing this channel will fail to resolve it and notification sends will fail. Channel: {name}',
+  '更新时间': 'Updated at',
+  '配置键': 'Config key',
+  '配置值': 'Config value',
+  '配置项的键不能重复。': 'Config keys must be unique.',
+  '移除配置项': 'Remove config entry',
+  '添加配置项': 'Add config entry',
+  '可选，键值都是字符串': 'Optional; keys and values are strings',
+  '键': 'Key',
+  '值': 'Value',
+  '值不能为空。': 'Value cannot be empty.',
+  '例如：运维值班群 webhook': 'e.g. ops on-call webhook',
+
+  // ---------------------------------------------------------------- 6.4：沙箱白名单页
+  '运行期生效的沙箱放行规则。新增、修改或删除后立即刷新运行时策略，无需重启。':
+    'Sandbox rules applied at runtime. Additions, edits and deletions refresh the live policy immediately, no restart needed.',
+  '类型筛选': 'Type filter',
+  '按类型筛选': 'Filter by type',
+  '全部': 'All',
+  '全部状态': 'All statuses',
+  '全部 Agent': 'All Agents',
+  '白名单加载中': 'Loading whitelist',
+  '沙箱白名单加载失败': 'Failed to load the sandbox whitelist',
+  '沙箱白名单已刷新': 'Sandbox whitelist refreshed',
+  '白名单管理端点当前不可用（404）。它由 sableos.sandbox.admin.enabled 控制，默认开启；若显式关闭，这组接口整体不存在。':
+    'The whitelist admin endpoints are unavailable (404). They are gated by sableos.sandbox.admin.enabled (on by default); when explicitly disabled the whole group is absent.',
+  '重新检查': 'Check again',
+  '该类型下还没有规则': 'No rules of this type yet',
+  '还没有白名单规则': 'No whitelist rules yet',
+  '切换类型或新增一条规则。': 'Switch type or add a rule.',
+  '没有规则时，沙箱会拒绝所有文件、命令与 HTTP 访问。':
+    'With no rules, the sandbox denies all file, command and HTTP access.',
+  '新增条目': 'Add entry',
+  '新增白名单条目': 'Add whitelist entry',
+  '编辑白名单条目': 'Edit whitelist entry',
+  '白名单条目': 'Whitelist entry',
+  '白名单条目已新增': 'Whitelist entry added',
+  '白名单条目已更新': 'Whitelist entry updated',
+  '白名单条目已删除': 'Whitelist entry deleted',
+  '文件路径': 'File path',
+  'Shell 命令': 'Shell command',
+  'HTTP 域名': 'HTTP domain',
+  '目录或文件路径；入库时归一化并把分隔符统一为 /。':
+    'Directory or file path; normalized on write with separators unified to /.',
+  '单个可执行文件名，不含空白，大小写敏感。':
+    'A single executable name, no whitespace, case-sensitive.',
+  '主机名或 *.主机名，仅 ASCII；通配符只能是最左侧的 *. 前缀。':
+    'Hostname or *.hostname, ASCII only; the wildcard may only be a leading *.',
+  '类型创建后不可修改；要换类型请删除后重新新增。':
+    'The type cannot be changed; delete the entry and add a new one instead.',
+  '这组操作等价于放行主机资源：请只加入确实需要的路径、命令与域名。':
+    'These operations are equivalent to granting host access: only add paths, commands and domains that are truly needed.',
+  '说明': 'Note',
+  '谁申请的、为什么需要': 'Who asked for it and why',
+  '创建时间': 'Created at',
+  '查看': 'View',
+  '删除白名单条目？': 'Delete whitelist entry?',
+  '删除后，命中该规则的路径、命令或域名会立即被沙箱拒绝。值：{value}':
+    'After deletion, the path, command or domain matched by this rule is denied by the sandbox immediately. Value: {value}',
+
+  // ---------------------------------------------------------------- 6.4：记忆页结构化条目
+  '查看 Agent 写入的长期记忆全文，并管理结构化的核心 / 归档条目与待审核候选。':
+    'Read the full long-term memory an Agent has written, and manage structured core / archival entries and pending candidates.',
+  '全文只读 · 条目可管理': 'Full text read-only · entries manageable',
+  '全文按后端原样渲染，控制台不改写也不检索；条目的新增与作废在上方的结构化区域。':
+    'The full text renders verbatim from the backend; the console never rewrites or searches it. Add or invalidate entries in the structured section above.',
+  '结构化条目': 'Structured entries',
+  '结构化记忆条目': 'Structured memory entries',
+  '带来源、分类、有效期与作废状态；作废后不再注入上下文':
+    'With source, category, expiry and invalidation state; invalidated entries are no longer injected',
+  '刷新条目': 'Refresh entries',
+  '写入与作废需要认证：请先在顶栏填写 Bearer 令牌（候选请求一律 401）。':
+    'Writing and invalidating require authentication: set a Bearer token in the top bar first (candidate requests always return 401 otherwise).',
+  '还没有可管理的条目。新增一条，或先批准下面的候选。':
+    'No manageable entries yet. Add one, or approve a candidate below first.',
+  '分类': 'Category',
+  '有效期': 'Expires at',
+  '永不过期': 'Never expires',
+  '候选批准': 'Approved candidate',
+  '手工写入': 'Manual write',
+  '生效中': 'Active',
+  '已作废': 'Invalidated',
+  '作废': 'Invalidate',
+  '作废该记忆条目？': 'Invalidate this memory entry?',
+  '作废后该条目不再注入上下文，且不会自动恢复。条目 ID：{id}':
+    'An invalidated entry is no longer injected into context and is not restored automatically. Entry ID: {id}',
+  '确认作废': 'Confirm invalidation',
+  '记忆条目已写入': 'Memory entry written',
+  '记忆条目已作废': 'Memory entry invalidated',
+  '新增记忆条目': 'Add memory entry',
+  '写入条目': 'Write entry',
+  '内容': 'Content',
+  '不指定': 'Unspecified',
+  '有效期格式无效。': 'Invalid expiry format.',
+  '有效期必须晚于当前时间。': 'Expiry must be later than now.',
+  'scope 必须显式选择：CORE 永不截断，ARCHIVAL 可截断且过期或作废后不注入。':
+    'scope is explicit: CORE is never truncated; ARCHIVAL may be truncated and is skipped once expired or invalidated.',
+  '例如：所有并发锁使用 ReentrantLock，禁止在 synchronized 内做阻塞 IO':
+    'e.g. All concurrency locks use ReentrantLock; blocking IO inside synchronized is forbidden',
+  '{count} 条待审核': '{count} awaiting review',
+  '未认证，无法读取候选；填写 Bearer 令牌后可查看与审核。':
+    'Not authenticated, so candidates cannot be read; set a Bearer token to review them.',
+  '没有待审核候选。候选由运行结束后的异步提取产生，默认双层关闭。':
+    'No candidates awaiting review. Candidates come from post-run async extraction, disabled by default at both layers.',
+  '（空候选）': '(empty candidate)',
+  '疑似敏感': 'Sensitive?',
+  '复制候选 ID': 'Copy candidate ID',
+  '来源会话：{id}': 'Source session: {id}',
+  '批准后的 scope': 'Scope on approval',
+  '待审核': 'Pending review',
+  '写入中': 'Writing',
+  '已批准': 'Approved',
+  '已拒绝': 'Rejected',
+  '待对账': 'Pending reconciliation',
+  '候选已批准并写入': 'Candidate approved and written',
+  '候选已拒绝': 'Candidate rejected',
+  '对账已执行': 'Reconciliation executed',
+  '对账': 'Reconcile',
+  '含已作废条目': 'Include invalidated entries',
+  '该 Agent 还没有任何长期记忆条目。': 'This Agent has no long-term memory entries at all.',
+  '还没有生效中的条目。新增一条，或先批准下面的候选。':
+    'No active entries yet. Add one, or approve a candidate below first.',
+  '清单来自 GET /api/v1/agents/{name}/memory/entries，默认只列未作废条目。':
+    'The list comes from GET /api/v1/agents/{name}/memory/entries and hides invalidated entries by default.',
+  '条目列表端点尚未就绪（GET /api/v1/agents/{name}/memory/entries 返回 404）。后端合并后可刷新重试。':
+    'The entry listing endpoint is not available yet (GET /api/v1/agents/{name}/memory/entries returns 404). Retry once the backend change is merged.',
+
+  // ---------------------------------------------------------------- 6.4：会话搜索与分页
+  '搜索会话': 'Search sessions',
+  '会话 ID / Agent / 状态 / 渠道': 'Session ID / Agent / status / channel',
+  '按 Agent 过滤': 'Filter by Agent',
+  '搜索': 'Search',
+  '清除条件': 'Clear filters',
+  '本页 {count} 条': '{count} on this page',
+  '没有符合条件的会话，换个关键词或清除条件再试。':
+    'No sessions match. Try another keyword or clear the filters.',
+  '上一页': 'Previous',
+  '下一页': 'Next',
+  '第 {page} 页': 'Page {page}',
 }
