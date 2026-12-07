@@ -47,6 +47,18 @@ class TaskWorkspaceApiControllerTest {
 
   private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
   private static final String WORKSPACE_ID = "ws-task-a";
+
+  /**
+   * 夹具路径的唯一来源。
+   *
+   * <p><b>为什么用 {@link Path#of(String)} 归一化后断言</b>：响应里的路径由 {@code TaskWorkspaceApiController.toView}
+   * 取 {@code Path.toString()} 得到，而 Windows 上 {@code Path.of("/tmp/x")} 的 {@code toString()} 是
+   * {@code \tmp\x}。期望值走同一归一化即可在 Linux / Windows 上表达同一语义，且仍是精确相等断言， 不放宽成 {@code contains}。
+   */
+  private static final String ROOT_PATH = "/tmp/sableos/ws-task-a";
+
+  private static final String SOURCE_REPO_PATH = "/tmp/sableos/repo";
+
   private static final Principal OWNER =
       new Principal("lead", PrincipalType.USER, Set.of(), Set.of());
 
@@ -74,8 +86,8 @@ class TaskWorkspaceApiControllerTest {
         "web:lead:agent",
         "lead",
         type,
-        Path.of("/tmp/sableos/ws-task-a"),
-        type == TaskWorkspaceType.GIT_WORKTREE ? Path.of("/tmp/sableos/repo") : null,
+        Path.of(ROOT_PATH),
+        type == TaskWorkspaceType.GIT_WORKTREE ? Path.of(SOURCE_REPO_PATH) : null,
         type == TaskWorkspaceType.GIT_WORKTREE ? "HEAD" : null,
         type == TaskWorkspaceType.GIT_WORKTREE ? "sableos/task-ws-task-a" : null,
         TaskWorkspaceStatus.ACTIVE,
@@ -131,11 +143,13 @@ class TaskWorkspaceApiControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    {"type":"GIT_WORKTREE","sourceRepoPath":"/tmp/sableos/repo","baseRef":"main"}
-                    """))
+                    {"type":"GIT_WORKTREE","sourceRepoPath":"%s","baseRef":"main"}
+                    """
+                        .formatted(SOURCE_REPO_PATH)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.type").value("GIT_WORKTREE"))
-        .andExpect(jsonPath("$.data.sourceRepoPath").value("/tmp/sableos/repo"))
+        .andExpect(jsonPath("$.data.sourceRepoPath").value(Path.of(SOURCE_REPO_PATH).toString()))
+        .andExpect(jsonPath("$.data.rootPath").value(Path.of(ROOT_PATH).toString()))
         .andExpect(jsonPath("$.data.branchName").value("sableos/task-ws-task-a"));
 
     mvc.perform(
@@ -153,7 +167,9 @@ class TaskWorkspaceApiControllerTest {
         .thenReturn(Optional.of(workspace(TaskWorkspaceType.DIRECTORY)));
     mvc.perform(get("/api/v1/workspaces/tasks/{workspaceId}", WORKSPACE_ID))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.workspaceId").value(WORKSPACE_ID));
+        .andExpect(jsonPath("$.data.workspaceId").value(WORKSPACE_ID))
+        .andExpect(jsonPath("$.data.rootPath").value(Path.of(ROOT_PATH).toString()))
+        .andExpect(jsonPath("$.data.sourceRepoPath").value(Matchers.nullValue()));
 
     when(workspaceService.get(eq(WORKSPACE_ID), any())).thenReturn(Optional.empty());
     mvc.perform(get("/api/v1/workspaces/tasks/{workspaceId}", WORKSPACE_ID))
