@@ -24,6 +24,7 @@ import {
   updateAgent,
   writeWorkspaceFile,
 } from '../api/endpoints'
+import MarkdownMessage from '../components/MarkdownMessage.vue'
 import RunProgressPanel, { type ToolProgress } from '../components/RunProgressPanel.vue'
 import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
@@ -669,7 +670,13 @@ onMounted(() => {
             >
               <span class="message__role mono">{{ message.role }}</span>
               <span v-if="message.toolName" class="message__tool mono">{{ message.toolName }}</span>
-              <p class="message__content">{{ message.content || t('（无内容）') }}</p>
+              <div
+                v-if="message.role === 'ASSISTANT' && message.content"
+                class="message__content message__content--markdown"
+              >
+                <MarkdownMessage :text="message.content" />
+              </div>
+              <p v-else class="message__content">{{ message.content || t('（无内容）') }}</p>
             </li>
             <li v-if="!session.messages.length" class="message message--empty">{{ t('还没有消息，发一句试试。') }}</li>
           </ol>
@@ -944,6 +951,11 @@ onMounted(() => {
   line-height: var(--lh-20);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Markdown 渲染的助手回复：块级结构自己控制白空格，不再整体 pre-wrap */
+.message__content--markdown {
+  white-space: normal;
 }
 
 .message--empty {
