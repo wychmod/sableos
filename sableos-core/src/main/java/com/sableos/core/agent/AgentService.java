@@ -268,7 +268,8 @@ public final class AgentService {
     }
     sessionStore.save(session);
     if (queued) {
-      runCoordinator.complete(runId, finished.stopReason());
+      // 035 US3：重复失败提前收尾的明细（工具调用 ID + 脱敏摘要）随终态一起回查；其余原因由协调器丢弃。
+      runCoordinator.complete(runId, finished.stopReason(), finished.detail());
     }
     notifyMemoryExtraction(session, profile, runId);
     return reply;
@@ -347,7 +348,8 @@ public final class AgentService {
       return reply == null ? "" : reply;
     }
     sessionStore.save(session);
-    runCoordinator.complete(runId, finished.stopReason());
+    // 035 US3：重复失败提前收尾的明细（工具调用 ID + 脱敏摘要）随终态一起回查；其余原因由协调器丢弃。
+    runCoordinator.complete(runId, finished.stopReason(), finished.detail());
     notifyMemoryExtraction(session, profile, runId);
     return reply;
   }

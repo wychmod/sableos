@@ -8,6 +8,12 @@ provider:
   model: deepseek-v4.1-flash
   temperature: 0.0
 tools: [github_daily, save_memory, recall_memory, notify]
+# 035：只读工具连续重复失败提前收尾（默认关闭，按 Agent 开启）。
+# 判据 = 同一工具 + 等价参数 + 同一种失败「连续」出现达到 threshold；任一变化或一次成功即清零。
+# threshold 必须 ≥ 2。示例保持注释，启用时取消下面两行的注释即可。
+# repeated_failure:
+#   enabled: true
+#   threshold: 3
 schedules:
   - id: daily
     cron: "0 30 9 * * *"

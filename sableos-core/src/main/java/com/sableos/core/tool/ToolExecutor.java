@@ -284,6 +284,27 @@ public final class ToolExecutor {
   }
 
   /**
+   * 035 US3：本工具是否只读（重复失败提前收尾只对只读工具生效）。
+   *
+   * <p>放在本类是因为 {@link ToolCatalog} 只由执行器持有：调用方（{@code ReActLoop}）不应为了读一个属性再引一份目录，
+   * 否则「工具是否只读」会出现第二个判定来源。
+   *
+   * @param toolName 工具名
+   * @return 已注册且 {@link ToolExecutionAttributes#readOnly()} 为真才返回 true；未注册 / 属性缺席一律 false（保守）
+   */
+  public boolean isReadOnlyTool(String toolName) {
+    if (toolName == null) {
+      return false;
+    }
+    SableTool tool = toolCatalog.find(toolName);
+    if (tool == null) {
+      return false;
+    }
+    ToolExecutionAttributes attributes = tool.executionAttributes();
+    return attributes != null && attributes.readOnly();
+  }
+
+  /**
    * 执行一次模型要求的工具调用。
    *
    * @param sessionId 会话标识（审计落 {@code tool_invocations.session_id}）

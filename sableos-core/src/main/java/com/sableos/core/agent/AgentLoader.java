@@ -207,6 +207,8 @@ public class AgentLoader {
     Profile.DelegationConfig delegation = parseDelegation(frontmatter.get("delegation"), name);
     MemoryExtractionConfig memoryExtraction =
         parseMemoryExtraction(frontmatter.get("memory_extraction"), name);
+    Profile.RepeatedFailureConfig repeatedFailure =
+        parseRepeatedFailure(frontmatter.get("repeated_failure"), name);
 
     return new Profile(
         name,
@@ -221,7 +223,41 @@ public class AgentLoader {
         settings,
         toolDiscovery,
         delegation,
-        memoryExtraction);
+        memoryExtraction,
+        repeatedFailure);
+  }
+
+  /** {@code repeated_failure} 段键名（PMD 常量规则；全类只此一处拼写）。 */
+  private static final String KEY_REPEATED_FAILURE_ENABLED = "enabled";
+
+  private static final String KEY_REPEATED_FAILURE_THRESHOLD = "threshold";
+
+  /**
+   * 035 US3：解析可选 {@code repeated_failure} 段。
+   *
+   * <p>缺失即 {@link Profile.RepeatedFailureConfig#DISABLED}，对既有 {@code AGENT.md} 100% 向后兼容（FR-013
+   * 默认关闭）。 阈值越界直接抛 {@link IllegalArgumentException}（与本类既有单目录容错一致）：静默回落会让「配了 1 想收紧」变成 「按默认 3
+   * 执行」，运维看到的行为与配置不符。
+   */
+  private static Profile.RepeatedFailureConfig parseRepeatedFailure(
+      Object value, String agentName) {
+    Map<String, Object> section = asMap(value);
+    if (section == null) {
+      return Profile.RepeatedFailureConfig.DISABLED;
+    }
+    boolean enabled = Boolean.TRUE.equals(section.get(KEY_REPEATED_FAILURE_ENABLED));
+    Integer threshold = intValue(section.get(KEY_REPEATED_FAILURE_THRESHOLD));
+    if (threshold == null) {
+      threshold = Profile.RepeatedFailureConfig.DEFAULT_THRESHOLD;
+    }
+    if (threshold < Profile.RepeatedFailureConfig.MIN_THRESHOLD) {
+      throw new IllegalArgumentException(
+          "Agent "
+              + agentName
+              + " 的 repeated_failure.threshold 必须 ≥ "
+              + Profile.RepeatedFailureConfig.MIN_THRESHOLD);
+    }
+    return new Profile.RepeatedFailureConfig(enabled, threshold);
   }
 
   /** {@code memory_extraction} 段键名（PMD 常量规则；全类只此一处拼写）。 */

@@ -43,14 +43,27 @@ public final class CompositeTargetVersionResolver implements TargetVersionResolv
   }
 
   private Optional<ResolvedTarget> fallback(String toolName, String rawArgumentsJson) {
-    String canonical = canonicalJson(rawArgumentsJson);
-    String hash = sha256(toolName + "|" + canonical);
+    String hash = paramsHash(toolName, rawArgumentsJson);
     SensitiveDataSanitizer.ToolArgumentSummary summary =
         sanitizer.summarizeArguments(toolName, rawArgumentsJson);
     String preview = summary.preview() == null ? "" : summary.preview();
     return Optional.of(
         new ResolvedTarget(
             toolName, toolName, toolName, "args:" + hash, hash, preview, summary.redacted()));
+  }
+
+  /**
+   * 工具入参的规范化参数指纹（022 {@code paramsHash} 口径的唯一实现）。
+   *
+   * <p>对按键名递归排序、去多余空白后的规范 JSON 计算 {@code sha256(toolName + "|" + canonical)}。审批绑定用它判定「参数任何
+   * 键值篡改必被检出」，035 的重复失败判定也复用它来判「等价参数」——两处必须是同一算法，否则同一个调用在审批与重复失败两处 会得到不同指纹。
+   *
+   * @param toolName 工具名
+   * @param rawArgumentsJson 模型给出的原始参数 JSON（可空、可非法）
+   * @return 64 位小写十六进制摘要
+   */
+  public static String paramsHash(String toolName, String rawArgumentsJson) {
+    return sha256(toolName + "|" + canonicalJson(rawArgumentsJson));
   }
 
   public static String canonicalJson(String rawArgumentsJson) {

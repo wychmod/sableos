@@ -23,6 +23,7 @@ import java.util.Set;
  * @param toolDiscovery 按需工具发现配置（021，缺省 DISABLED，既有行为不变）
  * @param delegation 受控子 Agent 委派配置（023，缺省 DISABLED，既有行为不变）
  * @param memoryExtraction 自动记忆候选提取配置（027，缺省 DISABLED，既有行为不变）
+ * @param repeatedFailure 只读工具连续重复失败提前收尾配置（035，缺省 DISABLED，既有行为不变）
  */
 public record Profile(
     String name,
@@ -37,7 +38,8 @@ public record Profile(
     Settings settings,
     ToolDiscoveryConfig toolDiscovery,
     DelegationConfig delegation,
-    MemoryExtractionConfig memoryExtraction) {
+    MemoryExtractionConfig memoryExtraction,
+    RepeatedFailureConfig repeatedFailure) {
 
   public Profile {
     // 内联 List.copyOf：SpotBugs 经 helper 间接调用无法识别不可变包装（EI_EXPOSE_REP），勿改回抽方法
@@ -51,6 +53,7 @@ public record Profile(
     delegation = (delegation == null) ? DelegationConfig.DISABLED : delegation;
     memoryExtraction =
         (memoryExtraction == null) ? MemoryExtractionConfig.disabled() : memoryExtraction;
+    repeatedFailure = (repeatedFailure == null) ? RepeatedFailureConfig.DISABLED : repeatedFailure;
   }
 
   /** 021 前既有 10 参构造：发现、委派与记忆提取默认关闭。 */
@@ -135,6 +138,67 @@ public record Profile(
         toolDiscovery,
         delegation,
         MemoryExtractionConfig.disabled());
+  }
+
+  /** 035 前既有 13 参构造：重复失败提前收尾默认关闭。 */
+  public Profile(
+      String name,
+      String description,
+      Identity identity,
+      ProviderRef provider,
+      List<String> tools,
+      List<String> mcpServers,
+      List<String> channels,
+      List<ScheduleConfig> schedules,
+      List<String> bootstrap,
+      Settings settings,
+      ToolDiscoveryConfig toolDiscovery,
+      DelegationConfig delegation,
+      MemoryExtractionConfig memoryExtraction) {
+    this(
+        name,
+        description,
+        identity,
+        provider,
+        tools,
+        mcpServers,
+        channels,
+        schedules,
+        bootstrap,
+        settings,
+        toolDiscovery,
+        delegation,
+        memoryExtraction,
+        RepeatedFailureConfig.DISABLED);
+  }
+
+  /**
+   * 连续重复失败提前收尾配置（035 FR-009 ~ FR-013）：严格 opt-in，缺省关闭时 {@link com.sableos.core.react.ReActLoop}
+   * 的循环行为与 035 之前完全一致。
+   *
+   * <p>判据是「同一只读工具 + 等价参数指纹 + 同一种失败类别」的<b>连续</b>次数；任何一次参数变化、工具变化或成功都会让
+   * 计数清零（FR-011）。计数只存在于单次运行的循环实例内，并发运行互不影响（FR-012）。
+   *
+   * @param enabled 是否启用提前收尾（缺省 false）
+   * @param threshold 连续重复失败达到该次数即停止运行（必须 ≥ 2，否则一次失败就会终止，正常回查会被误判）
+   */
+  public record RepeatedFailureConfig(boolean enabled, int threshold) {
+
+    /** 阈值默认值：3 次连续同一失败足以说明模型在原地打转，又给正常回查留出余量。 */
+    public static final int DEFAULT_THRESHOLD = 3;
+
+    /** 阈值合法下界：1 会把「第一次失败」直接判停，正常回查被误伤。 */
+    public static final int MIN_THRESHOLD = 2;
+
+    /** 默认关闭。 */
+    public static final RepeatedFailureConfig DISABLED =
+        new RepeatedFailureConfig(false, DEFAULT_THRESHOLD);
+
+    public RepeatedFailureConfig {
+      if (threshold < MIN_THRESHOLD) {
+        throw new IllegalArgumentException("repeated_failure.threshold 必须 ≥ " + MIN_THRESHOLD);
+      }
+    }
   }
 
   /**

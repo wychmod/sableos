@@ -53,6 +53,54 @@ class RunStopReasonTest {
   }
 
   @Test
+  @DisplayName("重复失败提前收尾：原因可辨识，工具调用 ID 与脱敏摘要在终态可回查")
+  void repeatedFailureKeepsDetailInTerminalRecord() {
+    Harness harness = new Harness();
+    String runId = harness.accept();
+    String detail = "toolCallId=c-3 tool=grep consecutive=3 failure=路径不存在";
+
+    RunRecord record = harness.coordinator.complete(runId, RunStopReason.REPEATED_FAILURE, detail);
+
+    assertThat(record.status()).isEqualTo(RunStatus.COMPLETED);
+    assertThat(record.terminalReason()).isEqualTo("REPEATED_FAILURE");
+    assertThat(record.errorMessage()).contains("toolCallId=c-3").contains("路径不存在");
+    List<RunEvent> terminals = harness.terminalEvents(runId);
+    assertThat(terminals).hasSize(1);
+    assertThat(terminals.getFirst().payload().get("terminalReason")).isEqualTo("REPEATED_FAILURE");
+  }
+
+  @Test
+  @DisplayName("明细只服务于重复失败原因：自然答完 / 撞满轮数不会把明细写进 errorMessage")
+  void detailIsDroppedForNonRepeatedFailureReasons() {
+    Harness natural = new Harness();
+    String naturalRun = natural.accept();
+    RunRecord naturalRecord =
+        natural.coordinator.complete(naturalRun, RunStopReason.NATURAL, "不应出现");
+    assertThat(naturalRecord.errorMessage()).isNull();
+
+    Harness maxed = new Harness();
+    String maxedRun = maxed.accept();
+    RunRecord maxedRecord =
+        maxed.coordinator.complete(maxedRun, RunStopReason.MAX_ITERATIONS, "不应出现");
+    assertThat(maxedRecord.errorMessage()).isNull();
+    assertThat(maxedRecord.terminalReason()).isEqualTo("MAX_ITERATIONS");
+  }
+
+  @Test
+  @DisplayName("重复失败明细写入前同样脱敏与 CRLF 净化")
+  void repeatedFailureDetailIsSanitizedAndSingleLine() {
+    Harness harness = new Harness();
+    String runId = harness.accept();
+
+    RunRecord record =
+        harness.coordinator.complete(
+            runId, RunStopReason.REPEATED_FAILURE, "token=sk-live-abc\n下一行");
+
+    // 换行被替换为下划线（018 的终态净化口径），明细保持单行。
+    assertThat(record.errorMessage()).doesNotContain("\n").contains("下一行");
+  }
+
+  @Test
   @DisplayName("取消路径的 USER_CANCELLED 不被 035 改动")
   void cancellationReasonIsUnchanged() {
     Harness harness = new Harness();
