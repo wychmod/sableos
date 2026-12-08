@@ -65,6 +65,29 @@ export interface CreateSessionPayload {
   userId?: string
 }
 
+// ---------------------------------------------------------------- 024 / 036：会话任务清单
+// 字段与 sableos-web 的 SessionTodoView / TodoItemView 一一对应。**status 是小写**，
+// 取值以 core 的 SessionTodoItem 常量为准（pending / in_progress / completed），
+// 不要按展示需要改成大写，否则与 todo_write 的既有契约脱节。
+
+/** 清单单项状态（与 SessionTodoItem 常量一致）。 */
+export type TodoItemStatus = 'pending' | 'in_progress' | 'completed'
+
+/** 会话任务清单的单条待办（SessionTodoView.TodoItemView）。 */
+export interface TodoItemView {
+  content: string
+  status: TodoItemStatus
+  /** 仅 in_progress 时有意义；其余状态按 null 处理。 */
+  activeForm: string | null
+}
+
+/** GET /api/v1/sessions/{sessionId}/todos 的 data 载荷（SessionTodoView）。 */
+export interface SessionTodoView {
+  sessionId: string
+  /** 从未写入或已清空时为空数组，不是 null。 */
+  items: TodoItemView[]
+}
+
 export interface ReplyView {
   reply: string
 }

@@ -12,6 +12,7 @@ import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
 import RunProgressPanel, { type ToolProgress } from '../components/RunProgressPanel.vue'
+import SessionTodoPanel from '../components/SessionTodoPanel.vue'
 import { ApiError, bearerToken, normalizeError } from '../api/client'
 import {
   archiveSession,
@@ -19,6 +20,7 @@ import {
   createSession,
   getRunStatus,
   getSession,
+  getSessionTodos,
   listSessions,
   searchSessions,
   sendSessionMessage,
@@ -28,7 +30,14 @@ import { loadProfiles, profiles, profilesError, profilesLoading } from '../compo
 import { refreshTick } from '../composables/useRefreshSignal'
 import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
-import type { RunEvent, SessionMessage, SessionSummary, SessionView } from '../types/api'
+import type {
+  RunEvent,
+  SessionMessage,
+  SessionSummary,
+  SessionTodoView,
+  SessionView,
+  TodoItemView,
+} from '../types/api'
 import { t } from '../i18n'
 import { formatDateTime } from '../utils/format'
 
@@ -36,6 +45,8 @@ const MAX_HISTORY = 100
 const MAX_MESSAGE_CHARS = 32_768
 const PAGE_SIZE = 20
 const RECENT_KEY = 'sableos.admin.recentSessions.v1'
+/** 024 的清单写入工具名；与 `TodoTools.todoWrite` 的 `@Tool(name = ...)` 一致。 */
+const TODO_WRITE_TOOL = 'todo_write'
 
 const route = useRoute()
 const router = useRouter()
@@ -59,6 +70,18 @@ const pageIndex = ref(0)
 const currentSession = shallowRef<SessionView | null>(null)
 const sessionLoading = ref(false)
 const sessionError = shallowRef<ApiError | null>(null)
+
+// 036 US1：当前会话的任务清单。只缓存「当前这一个会话」，切换会话时整体丢弃（FR-004），
+// 不做跨会话复用，避免旧会话的清单在新会话下短暂可见。
+const todoItems = ref<TodoItemView[]>([])
+const todoLoading = ref(false)
+const todoError = shallowRef<ApiError | null>(null)
+/**
+ * 清单请求序号：换会话或并发刷新时，迟到的旧响应直接丢弃。
+ *
+ * <p>切会话必须同时清空数据与作废在途请求——只清数据不清序号，旧会话的响应后到一样会写回来。
+ */
+let todoRequestSeq = 0
 
 const createProfile = ref('')
 const createUserId = ref('')
@@ -250,6 +273,52 @@ async function restoreWaitingForSession(sessionId: string): Promise<void> {
   }
 }
 
+/** 清空清单及其加载态；每次换会话都先调用，保证不残留上一会话的任何痕迹（FR-004）。 */
+function clearTodos(): void {
+  todoRequestSeq += 1
+  todoItems.value = []
+  todoLoading.value = false
+  todoError.value = null
+}
+
+/**
+ * 加载会话的任务清单（FR-002 / FR-005）。
+ *
+ * <p>归档会话照常请求，不在这里提前拦截——后端已按 018 的会话访问边界判权，前端多拦一次只会
+ * 把「有权回看」也挡掉。清单为空是正常结果（FR-003），不是错误。
+ */
+async function loadTodos(sessionId: string, silent = false): Promise<void> {
+  const seq = ++todoRequestSeq
+  if (!silent) todoLoading.value = true
+  todoError.value = null
+  try {
+    const view: SessionTodoView = await getSessionTodos(sessionId)
+    if (seq !== todoRequestSeq) return
+    todoItems.value = view.items
+  } catch (error) {
+    // 换会话造成的作废请求不弹错，只有仍属当前会话的失败才上报。
+    if (seq !== todoRequestSeq) return
+    todoError.value = normalizeError(error)
+    todoItems.value = []
+  } finally {
+    if (seq === todoRequestSeq) todoLoading.value = false
+  }
+}
+
+/** 重试清单：会话在打开过程中被清空时不动。 */
+function retryTodos(): void {
+  if (currentSession.value) {
+    void loadTodos(currentSession.value.id)
+  }
+}
+
+/** 诊断清单加载失败；没有错误对象时不开空诊断面板。 */
+function inspectTodoError(): void {
+  if (todoError.value) {
+    openDiagnostics(todoError.value)
+  }
+}
+
 async function openById(rawId: string = sessionInput.value): Promise<void> {
   const id = rawId.trim()
   if (!id) {
@@ -265,6 +334,8 @@ async function openById(rawId: string = sessionInput.value): Promise<void> {
   sendError.value = null
   archiveError.value = null
   resetLiveProgress()
+  // FR-004：先清空上一会话的清单（并作废在途请求），再按新会话加载。
+  clearTodos()
 
   try {
     const session = await getSession(id)
@@ -273,11 +344,12 @@ async function openById(rawId: string = sessionInput.value): Promise<void> {
     rememberSession(session.id)
     void router.replace({ name: 'sessions', query: { id: session.id } })
     await scrollTimelineToBottom()
-    await restoreWaitingForSession(session.id)
+    await Promise.all([restoreWaitingForSession(session.id), loadTodos(session.id)])
   } catch (error) {
     const apiError = normalizeError(error)
     currentSession.value = null
     sessionError.value = apiError
+    clearTodos()
     reportError(apiError, { toast: true })
   } finally {
     sessionLoading.value = false
@@ -292,6 +364,8 @@ async function refreshCurrentSession(silent = false): Promise<boolean> {
     currentSession.value = session
     rememberSession(session.id)
     await scrollTimelineToBottom()
+    // 手动刷新与刷新信号都要带上清单；清单失败不推翻会话刷新本身的结论。
+    await loadTodos(id, silent)
     if (!silent) pushToast(t('会话已刷新'), 'success')
     return true
   } catch (error) {
@@ -320,6 +394,7 @@ async function createSessionAndOpen(): Promise<void> {
       session.messages.length > 0
 
     resetLiveProgress()
+    clearTodos()
     currentSession.value = session
     sessionError.value = null
     sessionInput.value = session.id
@@ -332,7 +407,7 @@ async function createSessionAndOpen(): Promise<void> {
     void router.replace({ name: 'sessions', query: { id: session.id } })
     pushToast(reused ? t('已复用既有会话') : t('会话已创建'), 'success')
     await scrollTimelineToBottom()
-    await restoreWaitingForSession(session.id)
+    await Promise.all([restoreWaitingForSession(session.id), loadTodos(session.id)])
     await loadServerSessions(true)
     await nextTick()
     messageField.value?.focus()
@@ -434,6 +509,15 @@ function applyLiveEvent(event: RunEvent): void {
           }
         : tool,
     )
+    // FR-002：清单的唯一写入入口是 todo_write，成功执行后按既有运行事件重载一次，
+    // 不新增轮询。失败不刷新——写没落库，重载只会白跑一趟。
+    if (
+      event.payload.toolName === TODO_WRITE_TOOL &&
+      event.payload.success === true &&
+      event.sessionId === currentSession.value?.id
+    ) {
+      void loadTodos(event.sessionId, true)
+    }
   }
   if (event.type === 'RUN_WAITING') {
     liveStatus.value = 'WAITING_INPUT'
@@ -514,6 +598,7 @@ function clearSessionView(): void {
   messageDraft.value = ''
   sendError.value = null
   resetLiveProgress()
+  clearTodos()
   void router.replace({ name: 'sessions' })
 }
 
@@ -950,6 +1035,15 @@ onMounted(async () => {
             <AppIcon name="archive" size="16" />
             <span>{{ t('该会话已归档。归档是软归档，历史仍可查看；后端不会阻止继续发消息。') }}</span>
           </div>
+
+          <!-- 036 FR-005：归档会话照常渲染清单，前端不提前拦截（后端已按权放行或有 403）。 -->
+          <SessionTodoPanel
+            :items="todoItems"
+            :loading="todoLoading"
+            :error="todoError"
+            @retry="retryTodos"
+            @inspect="inspectTodoError"
+          />
 
           <div class="timeline-block">
             <div class="timeline-head">
