@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-08
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: [阶段一待办 6.11 命令执行结果与超时](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#611-命令执行结果与超时)。
 

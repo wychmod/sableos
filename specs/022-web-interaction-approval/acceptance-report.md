@@ -58,8 +58,9 @@
 | 用例 | 证据 |
 | --- | --- |
 | TC-022-01 提问挂起并恢复 | `DefaultInteractionServiceImplTest#answerIsIdempotent` 验证 ANSWER 落库、运行恢复与重复提交幂等；`RunCoordinatorWaitingTest#waitingPausesActiveBudget` 验证等待期不计时、恢复后按剩余预算收敛。 |
-| TC-022-02 审批前目标版本与摘要 | 代码路径已实现（`ToolExecutor` + `Notify/File/Http/ShellTargetVersionResolver`），**尚无独立自动化用例**，需人工评审补证。 |
-| TC-022-03 批准后复检 | `ToolExecutor#executeApproved` 已按取消 → 授权 → 目标版本/参数 → 沙箱 → `DISPATCHING` 顺序实现，**尚无并发/漂移自动化用例**，需后续补证。 |
+| TC-022-02 审批前目标版本与摘要 | **2026-12-08 已补证**（[040](../../specs/040-approval-recheck-evidence/spec.md)）：`ToolExecutorApprovalTest#suspendCarriesResolvedTargetSnapshot` 断言挂起异常携带的 `ResolvedTarget` 五字段（`logicalTarget` / `resolvedTarget` / `targetVersion` / `paramsHash` / `paramsSummary`）与解析结果逐项相等；`#suspendPayloadRoundTripsResolvedTarget` 断言载荷可反序列化回等价目标；`#unresolvedApprovalTargetIsDenied` 保留「解析为空即拒 + 零执行」回归。 |
+| TC-022-03 批准后复检 | **2026-12-08 已补证**（[040](../../specs/040-approval-recheck-evidence/spec.md)）：`#authorizationRevokedAfterApprovalIsDenied`（`AUTHORIZATION_REVOKED`）、`#targetVersionDriftAfterApprovalIsDenied` / `#paramsHashDriftAfterApprovalIsDenied` / `#resolvedTargetDriftAfterApprovalIsDenied`（`TARGET_DRIFT`）、`#targetDriftRepromptsWhenPolicyEnabled`（重审）、`#sandboxDenialAfterApprovalIsDenied`（`SANDBOX_DENIED`）、`#cancelledExecutionDeniedWithCancelledPrefix` / `#timedOutExecutionDeniedWithTimedOutPrefix`（`[DENIED:CANCELLED]` / `[DENIED:TIMED_OUT]`）。每条都断言 `tool.execute()` 零调用、至少一条失败审计、零派发。**注**：真实顺序在装了 Hook 的生产链上是 PRE_TOOL → 取消 → 授权 → 漂移 → 沙箱（`lifecycleHookEngine != null` 时先跑 PRE_TOOL，见 029）。 |
+| — 取消分支留痕缺口（2026-12-08 复核新增） | `executeApproved` 的取消检查抛在 `closeInteraction` / `auditedFailure` 之前，故该路径无失败审计、交互行停在 `PRE_EXEC`；`onRunCancelled` 只查 `PENDING`；`APPROVED + PRE_EXEC` 无对账方。三处**未修**，见 `AGENTS.md` §10-A「022 审批取消留痕缺口」。 |
 | TC-022-04 拒绝/过期 | `DefaultInteractionServiceImplTest#expiredInteractionClosesRun` 验证惰性到期 `EXPIRED` 与运行 `TIMED_OUT`；拒绝路径由 `validate` + `DecisionType.DENY` 覆盖到状态机，缺独立断言。 |
 | TC-022-05 会话忙碌 409 | `RunCoordinatorWaitingTest#waitingSessionRejectsNewRun` 验证等待会话拒绝新运行；Web 层 `SessionBusyException -> 409` 由 `GlobalExceptionHandler` 映射，CLI 捕获后保留 REPL。 |
 | TC-022-06 重启对账 | `InteractionStartupReconciler` + `InteractionExpirySweeper` 已装配；`DISPATCHING/UNKNOWN` 收口逻辑在 `DefaultInteractionServiceImpl#reconcileOnStartup`，**尚无重启集成用例**。 |
