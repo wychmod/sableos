@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-08
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: [阶段一待办 6.7 会话任务计划与进度](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#67-会话任务计划与进度)。
 

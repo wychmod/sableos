@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-08
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: [阶段一待办 6.6 Agent 运行收尾与工具调用诊断](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#66-agent-运行收尾与工具调用诊断)。
 

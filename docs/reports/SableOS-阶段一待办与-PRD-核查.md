@@ -223,11 +223,14 @@ flowchart LR
 
 > 来自 Agent Loop 课件对照。建议先交付停止原因，再增加运行摘要。重复失败停止从只读工具开始验证，按 Agent 启用。 [循环基础](https://aicodex.cc/student/lesson/26218de5-12a4-4620-b826-292f8022a627) · [继续与停止](https://aicodex.cc/student/lesson/10fc406e-ab85-42fa-a674-9ebac6e5aadb) · [035 实施待办](../../specs/035-run-outcome-tool-diagnostics/tasks.md)
 
-- [ ] **优先补齐结构化停止原因。** `ReActLoop` 正常答完和达到轮数上限目前都可沿 `Finished` 路径得到 `terminalReason=COMPLETED`。沿现有 `terminalReason` 字段和 `RUN_TERMINAL` 事件传递具体原因，CLI 和管理台据此区分正常收尾与达到轮数上限。 [循环收尾](../../sableos-core/src/main/java/com/sableos/core/react/ReActLoop.java#L234) · [运行终态](../../sableos-core/src/main/java/com/sableos/core/run/RunCoordinator.java#L561)
+- [x] **优先补齐结构化停止原因。** `ReActLoop` 正常答完和达到轮数上限目前都可沿 `Finished` 路径得到 `terminalReason=COMPLETED`。沿现有 `terminalReason` 字段和 `RUN_TERMINAL` 事件传递具体原因，CLI 和管理台据此区分正常收尾与达到轮数上限。 [循环收尾](../../sableos-core/src/main/java/com/sableos/core/react/ReActLoop.java#L234) · [运行终态](../../sableos-core/src/main/java/com/sableos/core/run/RunCoordinator.java#L561)
   - 验收覆盖正常答完、达到轮数上限、取消和超时。最后一个允许的模型轮次若已给出回答且没有工具请求，应记为正常完成。检查运行详情与终态事件一致，每次运行只发布一个终态。
-- [ ] **按 `runId` 显示运行摘要。** 复用模型和工具审计，汇总模型尝试次数、重试次数、工具实际执行次数和执行前拒绝次数。在 CLI 和管理台的运行结束处展示。工具计数以实际进入 `execute()` 为准，现有 `REAL` 审计也可能来自参数校验等提前返回的分支。 [运行审计读取](../../sableos-storage/src/main/java/com/sableos/storage/JpaRunAuditReader.java#L28) · [工具执行边界](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutor.java#L331)
+  - **落点（2026-12-08）**：`RunStopReason`（`NATURAL` / `MAX_ITERATIONS`）随 `ReActOutcome.Finished` 传递，`RunCoordinator.complete` 写入 `terminalReason`；`toolCalls().isEmpty()` 分支先于迭代递增，故最后一轮自然收尾判 `NATURAL`。CLI chat、`sableos run` stderr 与管理台运行进度面板展示。用例 `ReActLoopStopReasonTest`（5）覆盖含边界的两向断言。
+- [x] **按 `runId` 显示运行摘要。** 复用模型和工具审计，汇总模型尝试次数、重试次数、工具实际执行次数和执行前拒绝次数。在 CLI 和管理台的运行结束处展示。工具计数以实际进入 `execute()` 为准，现有 `REAL` 审计也可能来自参数校验等提前返回的分支。 [运行审计读取](../../sableos-storage/src/main/java/com/sableos/storage/JpaRunAuditReader.java#L28) · [工具执行边界](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutor.java#L331)
   - 验收时让同一次运行的两个模型步骤各因限流重试一次，确认共 4 次模型尝试、2 次重试，并核对工具实际执行和授权拒绝的明细。`attempt_index` 在每个步骤从 1 开始，按审计逐条汇总失败尝试和实际发生的重试。
+  - **落点（2026-12-08）**：`RunSummary` / `RunSummaryReader` / `AuditRunSummaryReader`，五项计数严格按 `runId` 聚合；`retryCount` 按 `recovery_action` 逐条识别而非取 `attempt_index` 最大值。新增 `ToolExecutionMode.NOT_EXECUTED`，把「工具不存在 / 入参非法 / 人工答复回填」移出 `REAL`，使 `REAL ⇔ 真正进入 execute()` 成为可依赖判据。摘要并入 `GET /api/v1/runs/{runId}` 的 `summary` 字段与 `RUN_TERMINAL` 负载；`--output json` 扩为 13 字段。运行时实测：一次 mock 运行给出 `llmCallCount=2 / attemptCount=2 / retryCount=0 / toolExecutedCount=1`。
 - [ ] **对连续重复失败的只读工具提前收尾。** 在单次运行中，识别同一工具、等价参数连续返回同一种失败的情况。按配置达到阈值后停止，并在终态关联工具调用 ID 和脱敏失败摘要。 [结构化工具结果](../../sableos-core/src/main/java/com/sableos/core/tool/ToolResult.java#L11)
+  - **复核（2026-12-08）：未实现。** 全仓无 `consecutive` / `repeatFailure` 相关代码。该项需新增 `Profile` 第 14 个组件与 `ReActLoop` 停止条件，单独排在 035 US3（见 [specs/035 tasks T011–T015](../../specs/035-run-outcome-tool-diagnostics/tasks.md)）。
   - 验收时用相同 `grep` 请求连续返回同类失败触发停止，确认终态可回查最后一次失败。达到阈值前换搜索条件时应继续，计数从新条件重新开始。另覆盖更换工具、中途成功以及并发运行独立计数。
   - 后续评估用工具调用记录观察 `A → B → A → B → A` 模式，核对命中是否确实停滞，并把正常回查纳入样例，再决定是否启用提前停止。
 
@@ -235,12 +238,15 @@ flowchart LR
 
 > 来自 ReAct 与 Planning 课件对照。第 7.7 节已交付会话清单持久化与共享任务。本节补齐用户看进度、Agent 按证据更新计划以及续接任务时读取已有清单的能力。 [课程参考](https://aicodex.cc/student/lesson/a64d358f-f6bc-4f82-8cfa-f71e5539ec39)
 
-- [ ] **优先在管理台会话页展示 Todo。** 复用 `GET /api/v1/sessions/{sessionId}/todos`，展示各项状态和进行中的 `activeForm`。打开或切换会话时加载，`todo_write` 成功后按现有运行事件刷新。 [会话清单接口](../../sableos-web/src/main/java/com/sableos/web/api/SessionTodoApiController.java#L59) · [会话页运行事件](../../sableos-web/src/main/frontend/src/pages/SessionsPage.vue#L403)
+- [x] **优先在管理台会话页展示 Todo。** 复用 `GET /api/v1/sessions/{sessionId}/todos`，展示各项状态和进行中的 `activeForm`。打开或切换会话时加载，`todo_write` 成功后按现有运行事件刷新。 [会话清单接口](../../sableos-web/src/main/java/com/sableos/web/api/SessionTodoApiController.java#L59) · [会话页运行事件](../../sableos-web/src/main/frontend/src/pages/SessionsPage.vue#L403)
   - 验收用持续多轮的任务检查计划更新，清空后检查空态，切换会话后检查数据隔离，并验证有权用户能回看归档会话的清单。
-- [ ] **为复杂任务约定可验收的计划步骤。** 在适用的 Agent 指令或 Skill 中，约定跨文件、需要多步验证的任务使用 `todo_write`。步骤要写清动作和完成依据，拿到对应结果后再标记完成。遇到阻塞时说明原因和替代路径。简单问题可以直接处理。 [会话清单工具](../../sableos-tool/src/main/java/com/sableos/tool/builtin/TodoTools.java#L57)
+  - **落点（2026-12-08）**：新增 `SessionTodoPanel.vue`；`SessionsPage` 在打开 / 新建 / 刷新 / 清空会话时同步加载与清空，请求带序号使迟到响应被丢弃；`todo_write` 成功后在既有 `TOOL_FINISHED` 事件里重载一次，未新增轮询。状态按后端直传的小写常量（`pending` / `in_progress` / `completed`）建模，未知值中性显示不崩溃。
+- [x] **为复杂任务约定可验收的计划步骤。** 在适用的 Agent 指令或 Skill 中，约定跨文件、需要多步验证的任务使用 `todo_write`。步骤要写清动作和完成依据，拿到对应结果后再标记完成。遇到阻塞时说明原因和替代路径。简单问题可以直接处理。 [会话清单工具](../../sableos-tool/src/main/java/com/sableos/tool/builtin/TodoTools.java#L57)
   - 验收覆盖跨文件分析、首次查找失败后改走替代路径、简单查询三种场景。检查已完成步骤均有源码或执行结果支持。
-- [ ] **让 Agent 在接续长任务时读回会话清单。** 复用 `SessionTodoStore.get(sessionId)`，为启用计划能力的 Agent 提供按当前会话读取清单的只读工具。继续已有任务时，先确认已完成、进行中和待处理的步骤，再选择下一步。 [会话清单存储契约](../../sableos-core/src/main/java/com/sableos/core/task/SessionTodoStore.java#L21)
+  - **落点（2026-12-08）**：`sableos profile create` 骨架新增「任务计划约定」五条；新增 `examples/lesson31/skills/plan-with-todos/SKILL.md` 提供好坏步骤对照、阻塞写法与「`todo_write` 是全量替换」提醒；`ProfileCommandTest` 锁住骨架内容。人工端到端验收（跨文件分析案例）仍待执行，见 [specs/036 tasks T015](../../specs/036-session-plan-progress/tasks.md)。
+- [x] **让 Agent 在接续长任务时读回会话清单。** 复用 `SessionTodoStore.get(sessionId)`，为启用计划能力的 Agent 提供按当前会话读取清单的只读工具。继续已有任务时，先确认已完成、进行中和待处理的步骤，再选择下一步。 [会话清单存储契约](../../sableos-core/src/main/java/com/sableos/core/task/SessionTodoStore.java#L21)
   - 验收时写入部分完成的计划，重启进程并继续同一会话，检查 Agent 能读回原清单并接着处理剩余项。另验证空清单、跨会话隔离和只读行为。
+  - **落点（2026-12-08）**：`TodoTools` 新增 `read_todos`——**零入参**（运行时核对 `inputSchema` 为 `properties:{}` / `required:[]`），会话只取 `TraceContext` 当前会话、绝不从参数接收（与 `todo_write` 同一口径）；空清单返回 `items:[]` 加 `note`。`@ToolAttributes(readOnly=true, sideEffectClass=READ_ONLY)`，已进 `ToolSandboxWiringTest.EXEMPTIONS` 与内置工具清单。五组用例覆盖读回 / 空清单 / 跨会话隔离 / 只读不变状态 / 注解契约。
 
 ## 7. MewCode Java 对照新增及补充待办
 
