@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-08
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: [阶段一待办 6.10 文件编辑定位与回执](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#610-文件编辑定位与回执)。
 
