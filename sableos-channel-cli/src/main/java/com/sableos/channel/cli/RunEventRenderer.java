@@ -25,6 +25,11 @@ public final class RunEventRenderer {
   private static final String RUN_STATUS_COMPLETED = "COMPLETED";
   private static final String MAX_ITERATIONS_REASON = "MAX_ITERATIONS";
 
+  /** 035 US3：同一只读工具连续同类失败被提前收尾。 */
+  private static final String REPEATED_FAILURE_REASON = "REPEATED_FAILURE";
+
+  private static final String REPEATED_FAILURE_LABEL = "同一工具连续失败，已停止";
+
   /**
    * 035：撞满轮数时给用户看的中文文案。
    *
@@ -201,6 +206,12 @@ public final class RunEventRenderer {
     } else if (MAX_ITERATIONS_REASON.equals(terminalReason)) {
       // 035：撞满轮数被强制收尾仍是 COMPLETED 终态，但必须让用户看出「被停」和「答完」的区别。
       String message = "[" + MAX_ITERATIONS_LABEL + "]";
+      line(renderMode == TerminalRenderMode.TTY_RICH ? YELLOW + message + RESET : message);
+    } else if (REPEATED_FAILURE_REASON.equals(terminalReason)) {
+      // 035 US3：同一只读工具连续同类失败被提前收尾，同样不能显示成自然答完；
+      // errorMessage 里带工具调用 ID 与脱敏摘要，直接展示便于回查。
+      String message =
+          "[" + REPEATED_FAILURE_LABEL + "]" + (errorMessage == null ? "" : " " + errorMessage);
       line(renderMode == TerminalRenderMode.TTY_RICH ? YELLOW + message + RESET : message);
     }
     if (partial) {

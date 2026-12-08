@@ -99,6 +99,7 @@ const liveTools = ref<ToolProgress[]>([])
 const liveStatus = ref('')
 const livePartial = ref(false)
 const liveTerminalReason = ref('')
+const liveTerminalDetail = ref('')
 const liveRunId = ref('')
 // 035：运行结束摘要。只取后端计数，拿不到就保持 null（不冒充 0）。
 const liveSummary = ref<RunSummaryView | null>(null)
@@ -440,6 +441,7 @@ async function sendMessage(): Promise<void> {
         liveStatus.value = status.status
         livePartial.value = status.partialOutputIncomplete
         liveTerminalReason.value = status.terminalReason ?? ''
+        liveTerminalDetail.value = status.errorMessage ?? ''
         liveSummary.value = status.summary ?? null
         if (status.waitingRequestId) {
           await restoreWaitingForSession(sessionId)
@@ -537,6 +539,7 @@ function applyLiveEvent(event: RunEvent): void {
     liveStatus.value = String(event.payload.status ?? '')
     livePartial.value = event.payload.partialOutputIncomplete === true
     liveTerminalReason.value = String(event.payload.terminalReason ?? '')
+    liveTerminalDetail.value = String(event.payload.errorMessage ?? '')
     liveSummary.value = readSummary(event.payload.summary)
     clearInteraction()
   } else if (!liveStatus.value) {
@@ -616,6 +619,7 @@ function resetLiveProgress(): void {
   liveStatus.value = ''
   livePartial.value = false
   liveTerminalReason.value = ''
+  liveTerminalDetail.value = ''
   liveRunId.value = ''
   liveSummary.value = null
   clearInteraction()
@@ -1093,6 +1097,7 @@ onMounted(async () => {
                 :status="liveStatus"
                 :partial="livePartial"
                 :terminal-reason="liveTerminalReason"
+                :terminal-detail="liveTerminalDetail"
                 :summary="liveSummary"
                 :cancelling="cancelling"
                 @cancel="cancelLiveRun"

@@ -214,6 +214,7 @@ const liveTools = ref<ToolProgress[]>([])
 const liveStatus = ref('')
 const livePartial = ref(false)
 const liveTerminalReason = ref('')
+const liveTerminalDetail = ref('')
 const liveRunId = ref('')
 const cancelling = ref(false)
 
@@ -265,6 +266,7 @@ function resetLiveProgress(): void {
   liveStatus.value = ''
   livePartial.value = false
   liveTerminalReason.value = ''
+  liveTerminalDetail.value = ''
   liveRunId.value = ''
   clearInteraction()
 }
@@ -286,6 +288,7 @@ async function sendSession(): Promise<void> {
         liveStatus.value = status.status
         livePartial.value = status.partialOutputIncomplete
         liveTerminalReason.value = status.terminalReason ?? ''
+        liveTerminalDetail.value = status.errorMessage ?? ''
         if (status.waitingRequestId && session.value) {
           const pending = await restoreWaitingInteraction(session.value.id)
           if (pending) {
@@ -382,6 +385,7 @@ function applyLiveEvent(event: RunEvent): void {
     liveStatus.value = String(event.payload.status ?? '')
     livePartial.value = event.payload.partialOutputIncomplete === true
     liveTerminalReason.value = String(event.payload.terminalReason ?? '')
+    liveTerminalDetail.value = String(event.payload.errorMessage ?? '')
     clearInteraction()
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
@@ -691,6 +695,7 @@ onMounted(() => {
             :status="liveStatus"
             :partial="livePartial"
             :terminal-reason="liveTerminalReason"
+            :terminal-detail="liveTerminalDetail"
             :cancelling="cancelling"
             @cancel="cancelLiveRun"
           />

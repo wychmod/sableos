@@ -262,6 +262,25 @@ class CliRunEventRenderingAndInputTest {
   }
 
   @Test
+  @DisplayName("035 US3：连续重复失败被提前收尾时终端提示原因与脱敏明细")
+  void rendersRepeatedFailureTerminalWithDetail() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+
+    renderer.onEvent(
+        terminalEventWithError(
+            2, "COMPLETED", "REPEATED_FAILURE", "toolCallId=call-9 grep 连续 3 次失败"));
+
+    String printed = buf.toString(StandardCharsets.UTF_8);
+    assertThat(printed)
+        .contains("同一工具连续失败，已停止")
+        .contains("toolCallId=call-9")
+        .doesNotContain("[运行结束:");
+  }
+
+  @Test
   @DisplayName("035：非完成态仍按原样渲染状态行，原因不覆盖错误文案")
   void keepsExistingTerminalRenderingForUnchangedReasons() {
     ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -277,10 +296,15 @@ class CliRunEventRenderingAndInputTest {
   }
 
   private static RunEvent terminalEvent(long seq, String status, String terminalReason) {
+    return terminalEventWithError(seq, status, terminalReason, null);
+  }
+
+  private static RunEvent terminalEventWithError(
+      long seq, String status, String terminalReason, String errorMessage) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("status", status);
     payload.put("terminalReason", terminalReason);
-    payload.put("errorMessage", null);
+    payload.put("errorMessage", errorMessage);
     payload.put("partialOutputIncomplete", false);
     return new RunEvent(
         "e" + seq,
