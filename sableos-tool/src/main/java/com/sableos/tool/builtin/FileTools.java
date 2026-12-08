@@ -26,9 +26,12 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.FileSystems;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -52,6 +55,9 @@ public class FileTools {
 
   /** grep / glob 单次返回上限，防超大目录撑爆上下文。 */
   private static final int MAX_MATCHES = 200;
+
+  /** 搜索无命中的占位文案（与「执行失败」严格区分：失败走异常，见 {@link #grep}）。 */
+  private static final String NO_MATCH = "（无匹配）";
 
   /** read_file 缺省起始行（1 起算）。 */
   private static final int DEFAULT_READ_OFFSET = 1;
@@ -78,12 +84,34 @@ public class FileTools {
   private final FileVersionTracker versionTracker;
   private final FileChangePolicy policy;
 
+  /** 037 US4：grep / glob 共用的目录排除；空规则即零行为变化。 */
+  private final SearchExclusions exclusions;
+
   /** 遗留构造：直写，不走受保护提交（仅供既有测试与遗留装配）。 */
   public FileTools(Sandbox sandbox) {
     this(sandbox, null, null, null);
   }
 
+  /** 单参构造 + 目录排除（不留快照，仅供测试与遗留装配）。 */
+  public FileTools(Sandbox sandbox, SearchExclusions exclusions) {
+    this(sandbox, null, null, null, exclusions);
+  }
+
   /** 生产构造：写类方法走受保护提交链路。 */
+  public FileTools(
+      Sandbox sandbox,
+      ProtectedFileCommitter committer,
+      FileVersionTracker versionTracker,
+      FileChangePolicy policy) {
+    this(sandbox, committer, versionTracker, policy, SearchExclusions.NONE);
+  }
+
+  /**
+   * 生产构造 + 目录排除（037 US4）：{@code exclusions} 为 null 时按不排除处理。
+   *
+   * <p>排除规则只作用于 {@code grep} / {@code glob} 的文件遍历，写类方法不受影响——它是「搜索范围」而非「访问权限」， 真正的边界仍由 {@code
+   * Sandbox} 负责。
+   */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification = "确认误报：全部参数都是注入的协作者，本类不暴露它们、也不返回其内部集合。" + "撤销条件：新增暴露这些字段的 getter。")
@@ -91,11 +119,13 @@ public class FileTools {
       Sandbox sandbox,
       ProtectedFileCommitter committer,
       FileVersionTracker versionTracker,
-      FileChangePolicy policy) {
+      FileChangePolicy policy,
+      SearchExclusions exclusions) {
     this.sandbox = sandbox;
     this.committer = committer;
     this.versionTracker = versionTracker;
     this.policy = policy;
+    this.exclusions = exclusions == null ? SearchExclusions.NONE : exclusions;
   }
 
   @Tool(name = "read_file", description = "读取文本文件的指定行范围，返回带行号的内容")
@@ -207,12 +237,21 @@ public class FileTools {
     return "（文件共 " + total + " 行，起始行 " + start + " 超出范围）";
   }
 
-  @Tool(name = "write_file", description = "把内容写入指定路径的文件（覆盖写）")
+  @Tool(
+      name = "write_file",
+      description =
+          "新建文件、或需要整文件覆盖时使用（会先清空再写入全文）。"
+              + "已存在文件里只改一处、或做精确替换时不要用它：用 edit_file（一处）或 multi_edit（同一文件多处）。"
+              + "写前不像 read_file 那样返回旧内容，误用会把文件其余部分整个覆盖掉。")
   @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String writeFile(
       @ToolParam(description = "要写入的文件路径") String path,
       @ToolParam(description = "要写入的内容") String content) {
     sandbox.enforce(new SandboxAction(ActionType.FILE_WRITE, path));
+    if (path == null) {
+      // 缺必填参数时框架会先拦截；这里兜住显式 null，避免裸 NPE 让模型无法定位。
+      throw new IllegalArgumentException("参数错误：path 不能为 null");
+    }
     String target = FileEditTransformer.writeContent(content);
     return commitWrite(
         path,
@@ -242,7 +281,13 @@ public class FileTools {
     }
   }
 
-  @Tool(name = "edit_file", description = "把文件中一段唯一出现的旧文本替换为新文本（局部编辑，不整文件覆盖）")
+  @Tool(
+      name = "edit_file",
+      description =
+          "在已有文件里定位一处做精确替换：把唯一出现的 oldString 换成 newString，其余内容一律不动。"
+              + "oldString 在文件里出现 0 次或多次都会失败且零写入。"
+              + "同一文件要改多处时用 multi_edit 一次提交，不要连续调多次 edit_file；"
+              + "新建文件或整文件重写才用 write_file。")
   @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String editFile(
       @ToolParam(description = "要编辑的文件路径") String path,
@@ -273,7 +318,12 @@ public class FileTools {
    */
   public record Edit(String oldString, String newString, Boolean replaceAll) {}
 
-  @Tool(name = "multi_edit", description = "在一个文件内按顺序应用多处精确替换，全部成功才写入")
+  @Tool(
+      name = "multi_edit",
+      description =
+          "在同一文件内做多处精确替换，一次提交：edits 按顺序应用，任一条失败则整批拒绝、文件一个字节不变。"
+              + "每条 edit 的 oldString 默认必须唯一匹配（可选 replaceAll=true 替换全部），后一条看到前一条改完的文本。"
+              + "只有一处改动时用 edit_file；新建或整文件重写用 write_file。")
   @ToolAttributes(sideEffectClass = SideEffectClass.WRITE)
   public String multiEdit(
       @ToolParam(description = "文件路径") String path,
@@ -294,7 +344,12 @@ public class FileTools {
         });
   }
 
-  @Tool(name = "grep", description = "在指定路径下按正则搜索文件内容，返回匹配的 文件:行号:内容")
+  @Tool(
+      name = "grep",
+      description =
+          "在指定路径下按正则搜索文件内容，返回匹配的 文件:行号:内容（最多 200 条）。"
+              + "搜索失败（路径不存在、正则非法）会返回错误，与「无匹配」的占位文案区分开。"
+              + "依赖 / 构建目录按 sableos.tools.search.exclude 配置在遍历前跳过，结果末尾会附上本次使用的排除规则。")
   @ToolAttributes(
       readOnly = true,
       parallelizable = true,
@@ -307,22 +362,45 @@ public class FileTools {
     if (!Files.exists(root)) {
       throw new IllegalArgumentException("路径不存在: " + path);
     }
-    Pattern regex = Pattern.compile(pattern);
+    // 正则非法在这里拦下并点名表达式，由 ToolExecutor 收成失败结果——不会静默变成「无匹配」。
+    Pattern regex = compileRegex(pattern);
     List<String> matches = new ArrayList<>();
-    try (Stream<Path> files = Files.walk(root)) {
-      for (Path file : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
-        if (appendMatches(file, regex, matches)) {
-          matches.add(TRUNCATION_NOTE);
-          break;
-        }
+    boolean traversed = !Files.isRegularFile(root);
+    if (!traversed) {
+      // 显式点名单个文件时不做目录排除：排除规则只作用于目录遍历。
+      if (appendMatches(root, regex, matches)) {
+        matches.add(TRUNCATION_NOTE);
       }
-    } catch (IOException e) {
-      throw new UncheckedIOException("搜索失败: " + path, e);
+    } else {
+      visitFiles(
+          root,
+          "搜索失败",
+          file -> {
+            if (appendMatches(file, regex, matches)) {
+              matches.add(TRUNCATION_NOTE);
+              return false;
+            }
+            return true;
+          });
     }
-    return matches.isEmpty() ? "（无匹配）" : String.join("\n", matches);
+    StringBuilder out = new StringBuilder();
+    if (matches.isEmpty()) {
+      out.append(NO_MATCH);
+    } else {
+      out.append(String.join("\n", matches));
+    }
+    if (traversed) {
+      appendExclusionNote(out);
+    }
+    return out.toString();
   }
 
-  @Tool(name = "glob", description = "在指定目录下按 glob 通配（如 **/*.java）查找文件路径")
+  @Tool(
+      name = "glob",
+      description =
+          "在指定目录下按 glob 通配（如 **/*.java）查找文件路径，最多 200 条。"
+              + "依赖 / 构建目录按 sableos.tools.search.exclude 配置在遍历前跳过（与 grep 同一套规则），"
+              + "结果末尾会附上本次使用的排除规则。")
   @ToolAttributes(
       readOnly = true,
       parallelizable = true,
@@ -335,24 +413,31 @@ public class FileTools {
     if (!Files.isDirectory(root)) {
       throw new IllegalArgumentException("目录不存在: " + path);
     }
-    PathMatcher matcher = FileSystems.getDefault().getPathMatcher("glob:" + pattern);
+    PathMatcher matcher = compileGlob(pattern);
     List<String> hits = new ArrayList<>();
-    try (Stream<Path> files = Files.walk(root)) {
-      // 多取一条用于判定「真截断」：恰 200 条时不出现截断标注
-      for (Path file : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
-        if (!globMatches(matcher, pattern, root.relativize(file))) {
-          continue;
-        }
-        if (hits.size() >= MAX_MATCHES) {
-          hits.add(TRUNCATION_NOTE);
-          break;
-        }
-        hits.add(file.toString());
-      }
-    } catch (IOException e) {
-      throw new UncheckedIOException("查找失败: " + path, e);
+    visitFiles(
+        root,
+        "查找失败",
+        file -> {
+          if (!globMatches(matcher, pattern, root.relativize(file))) {
+            return true;
+          }
+          // 多取一条用于判定「真截断」：恰 200 条时不出现截断标注
+          if (hits.size() >= MAX_MATCHES) {
+            hits.add(TRUNCATION_NOTE);
+            return false;
+          }
+          hits.add(file.toString());
+          return true;
+        });
+    StringBuilder out = new StringBuilder();
+    if (hits.isEmpty()) {
+      out.append(NO_MATCH);
+    } else {
+      out.append(String.join("\n", hits));
     }
-    return hits.isEmpty() ? "（无匹配）" : String.join("\n", hits);
+    appendExclusionNote(out);
+    return out.toString();
   }
 
   // ---------- 025 受保护提交 ----------
@@ -477,22 +562,117 @@ public class FileTools {
   /** 一次分页读取的结果：窗口内容、文件总行数、窗口后是否还有内容。 */
   private record ReadWindow(List<String> lines, int total, boolean truncated) {}
 
-  /** 逐行匹配追加；返回 true 表示已达上限且仍有新命中（真截断）。单文件读取失败（二进制/非 UTF-8）跳过继续。 */
+  /**
+   * 逐行匹配追加；返回 true 表示已达上限且仍有新命中（真截断）。
+   *
+   * <p><b>037 US3：逐行缓冲读取</b>——用 {@link BufferedReader} 一次只持有一行，峰值内存与文件大小无关（不再 {@code readAllLines}
+   * 整文件载入）。输出格式 {@code file:line:content} 与行号口径不变。
+   *
+   * <p><b>解码失败整文件丢弃</b>：非 UTF-8 / 二进制文件在中途才失败时，本文件已追加的命中会从 {@code matches}
+   * 里回滚掉——绝不返回半截结果；已成功读出的其它文件结果保留，搜索继续。
+   */
   private static boolean appendMatches(Path file, Pattern regex, List<String> matches) {
-    try {
-      List<String> lines = Files.readAllLines(file);
-      for (int i = 0; i < lines.size(); i++) {
-        if (regex.matcher(lines.get(i)).find()) {
-          if (matches.size() >= MAX_MATCHES) {
-            return true;
-          }
-          matches.add(file + ":" + (i + 1) + ":" + lines.get(i));
+    int collectedBefore = matches.size();
+    try (BufferedReader reader = Files.newBufferedReader(file)) {
+      String line;
+      int lineNumber = 0;
+      while ((line = reader.readLine()) != null) {
+        lineNumber++;
+        if (!regex.matcher(line).find()) {
+          continue;
         }
+        if (matches.size() >= MAX_MATCHES) {
+          return true;
+        }
+        matches.add(file + ":" + lineNumber + ":" + line);
       }
     } catch (IOException e) {
-      // 二进制/非 UTF-8 文件读不出来，跳过而非中断整次搜索
+      // 二进制/非 UTF-8 文件读不出来：丢弃本文件半截命中，跳过而非中断整次搜索。
+      rollback(matches, collectedBefore);
     }
     return false;
+  }
+
+  /** 把 {@code matches} 截回收集前的长度（解码失败时丢弃该文件已收集的全部命中）。 */
+  private static void rollback(List<String> matches, int sizeBefore) {
+    while (matches.size() > sizeBefore) {
+      matches.remove(matches.size() - 1);
+    }
+  }
+
+  /** 单个普通文件的处理：返回 false 表示调用方要求提前结束遍历。 */
+  @FunctionalInterface
+  private interface FileAction {
+    boolean accept(Path file);
+  }
+
+  /**
+   * 037 US4：{@code grep} / {@code glob} 共用的文件遍历。
+   *
+   * <p>用 {@link java.nio.file.Files#walkFileTree}，在 {@code preVisitDirectory}
+   * 里对<b>相对路径</b>判定排除规则，命中即 {@link FileVisitResult#SKIP_SUBTREE}——被排除的目录不会被进入，更不会被遍历后再过滤（FR-009）。
+   * 搜索根本身永远不参与判定；{@code action} 返回 false 时立即停止（用于 200 条上限的提前收尾）。
+   */
+  private void visitFiles(Path root, String failureLabel, FileAction action) {
+    try {
+      Files.walkFileTree(
+          root,
+          new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+              if (!dir.equals(root) && exclusions.excludes(root.relativize(dir))) {
+                return FileVisitResult.SKIP_SUBTREE;
+              }
+              return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+              // 用 Files.isRegularFile（跟随软链）而非 attrs：037 之前是 Files.walk + Files::isRegularFile，
+              // 软链到普通文件的条目当时会被搜到；这里保持同一口径，空配置才是真正的零行为变化（FR-010）。
+              if (!Files.isRegularFile(file)) {
+                return FileVisitResult.CONTINUE;
+              }
+              return action.accept(file) ? FileVisitResult.CONTINUE : FileVisitResult.TERMINATE;
+            }
+          });
+    } catch (IOException e) {
+      throw new UncheckedIOException(failureLabel + ": " + root, e);
+    }
+  }
+
+  /**
+   * 037 US2 / FR-005：编译搜索正则，非法时抛出点名表达式的 {@link IllegalArgumentException}。
+   *
+   * <p>「正则写错」是执行失败，不是「搜索无命中」；两者在结果里必须能分开，模型才知道该改表达式还是该换路径。
+   */
+  private static Pattern compileRegex(String pattern) {
+    try {
+      return Pattern.compile(pattern);
+    } catch (java.util.regex.PatternSyntaxException e) {
+      throw new IllegalArgumentException(
+          "正则表达式不合法: " + pattern + "（" + e.getDescription() + "）", e);
+    }
+  }
+
+  /** 037 US2：编译 glob，非法时抛出点名通配符的 {@link IllegalArgumentException}（同样区别于「无匹配」）。 */
+  private static PathMatcher compileGlob(String pattern) {
+    try {
+      return FileSystems.getDefault().getPathMatcher("glob:" + pattern);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("glob 通配符不合法: " + pattern + "（" + e.getMessage() + "）", e);
+    }
+  }
+
+  /** 037 US4 / FR-012：在结果末尾说明本次使用的排除规则；没有配置时什么都不加（空配置零行为变化）。 */
+  private void appendExclusionNote(StringBuilder out) {
+    if (exclusions.isEmpty()) {
+      return;
+    }
+    out.append('\n')
+        .append("（已按 sableos.tools.search.exclude 排除目录: ")
+        .append(String.join(", ", exclusions.rules()))
+        .append("）");
   }
 
   /**

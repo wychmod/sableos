@@ -559,7 +559,9 @@ class FileToolsTest {
     registry.registerAnnotated(new FileTools(new PermissiveSandbox()));
     SableTool multiEdit = registry.find("multi_edit");
 
-    assertEquals("在一个文件内按顺序应用多处精确替换，全部成功才写入", multiEdit.getDescription());
+    // 037 US1：描述已改写为场景化表述，这里只钉住「多处精确替换 + 一次提交」语义未被改回模糊说法。
+    assertTrue(multiEdit.getDescription().contains("多处精确替换"));
+    assertTrue(multiEdit.getDescription().contains("一次提交"));
     JsonNode schema = MAPPER.readTree(multiEdit.getInputSchema());
     assertTrue(schema.get("properties").has("path"));
     assertTrue(schema.get("properties").has("edits"));
@@ -672,6 +674,169 @@ class FileToolsTest {
     Files.writeString(dir.resolve("a.txt"), "aaa");
 
     assertEquals("（无匹配）", tools.grep("zzz", dir.toString()));
+  }
+
+  // ---------- 037 US3：grep 逐行读取 ----------
+
+  @Test
+  @DisplayName("grep 大文件逐行读取：100 万行只回传命中，不整文件载入")
+  void grep_largeFileStreamsInsteadOfLoadingWholeFile(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("huge.log");
+    // 约 10 MiB、100 万行；只有第 999_999 行命中
+    try (java.io.BufferedWriter writer = Files.newBufferedWriter(file)) {
+      for (int i = 1; i <= 1_000_000; i++) {
+        writer.write(i == 999_999 ? "needle at the end" : "line-" + i);
+        writer.newLine();
+      }
+    }
+
+    String result = tools.grep("needle", dir.toString());
+
+    assertEquals(file + ":999999:needle at the end", result);
+  }
+
+  @Test
+  @DisplayName("grep 恰好 200 条不提示截断，第 201 条才提示")
+  void grep_exactlyTwoHundredHasNoTruncationNote(@TempDir Path dir) throws IOException {
+    Path exact = dir.resolve("exact.log");
+    Files.writeString(
+        exact,
+        IntStream.rangeClosed(1, 200).mapToObj(i -> "hit " + i + "\n").reduce("", String::concat));
+
+    String result = tools.grep("hit", dir.toString());
+
+    assertEquals(200, result.split("\n").length, "恰好 200 条命中，不加截断标注");
+    assertFalse(result.contains("已达 200 条上限"));
+
+    Path overflow = dir.resolve("overflow.log");
+    Files.writeString(overflow, "hit 201\n");
+
+    String truncated = tools.grep("hit", dir.toString());
+
+    assertTrue(truncated.contains("已达 200 条上限"), "第 201 条有效命中后才出现截断标注");
+    assertEquals(201, truncated.split("\n").length, "200 条命中 + 1 条截断标注");
+  }
+
+  @Test
+  @DisplayName("grep 单文件前段命中、后段非法 UTF-8：丢弃该文件全部命中，其它文件照常")
+  void grep_discardsWholeFileWhenDecodingFailsMidway(@TempDir Path dir) throws IOException {
+    Path broken = dir.resolve("a-broken.log");
+    java.io.ByteArrayOutputStream raw = new java.io.ByteArrayOutputStream();
+    raw.writeBytes(
+        "needle first\nneedle second\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    // 非法 UTF-8 继续字节：解码器读到这一行时才会失败
+    raw.write(new byte[] {(byte) 0xC3, 0x28, (byte) 0xFF, '\n'});
+    Files.write(broken, raw.toByteArray());
+
+    Path good = dir.resolve("z-good.log");
+    Files.writeString(good, "needle good\n");
+
+    String result = tools.grep("needle", dir.toString());
+
+    assertFalse(result.contains(broken.toString()), "解码失败的文件不能返回已收集的半截命中");
+    assertTrue(result.contains(good.toString() + ":1:needle good"), "其它文件的结果不受影响");
+    assertEquals(1, result.split("\n").length, "只剩正常文件那一条");
+  }
+
+  // ---------- 037 US4：目录排除 ----------
+
+  @Test
+  @DisplayName("空排除配置：grep / glob 输出与未配置时逐字节一致")
+  void emptyExclusions_leaveSearchOutputUntouched(@TempDir Path dir) throws IOException {
+    Path nested = dir.resolve("sub").resolve("inner.txt");
+    Files.createDirectories(nested.getParent());
+    Files.writeString(nested, "needle\n");
+    Files.writeString(dir.resolve("top.txt"), "needle\n");
+
+    FileTools plain = new FileTools(new PermissiveSandbox());
+    FileTools explicitEmpty =
+        new FileTools(new PermissiveSandbox(), SearchExclusions.of(List.of()));
+
+    assertEquals(
+        plain.grep("needle", dir.toString()), explicitEmpty.grep("needle", dir.toString()));
+    assertEquals(
+        plain.glob("**/*.txt", dir.toString()), explicitEmpty.glob("**/*.txt", dir.toString()));
+    assertFalse(plain.grep("needle", dir.toString()).contains("排除"));
+  }
+
+  @Test
+  @DisplayName("显式排除：grep 与 glob 一致跳过 node_modules，未排除目录照常命中")
+  void exclusions_skipSameSubtreesForGrepAndGlob(@TempDir Path dir) throws IOException {
+    Path excluded = dir.resolve("node_modules").resolve("dep");
+    Files.createDirectories(excluded);
+    Files.writeString(excluded.resolve("index.js"), "needle\n");
+    Path kept = dir.resolve("src");
+    Files.createDirectories(kept);
+    Files.writeString(kept.resolve("app.js"), "needle\n");
+
+    FileTools filtered =
+        new FileTools(new PermissiveSandbox(), SearchExclusions.of(List.of("node_modules")));
+
+    String grepResult = filtered.grep("needle", dir.toString());
+    assertTrue(grepResult.contains(kept.resolve("app.js").toString()), "未排除目录照常命中");
+    assertFalse(grepResult.contains("index.js"), "被排除子树不得出现命中");
+    assertTrue(grepResult.contains("已按 sableos.tools.search.exclude 排除目录: node_modules"));
+
+    String globResult = filtered.glob("**/*.js", dir.toString());
+    assertTrue(globResult.contains(kept.resolve("app.js").toString()));
+    assertFalse(globResult.contains("index.js"));
+    assertTrue(globResult.contains("已按 sableos.tools.search.exclude 排除目录: node_modules"));
+
+    // 空配置对照：同一目录树不排除时两个工具都能搜到
+    assertTrue(tools.grep("needle", dir.toString()).contains("index.js"));
+    assertTrue(tools.glob("**/*.js", dir.toString()).contains("index.js"));
+  }
+
+  @Test
+  @DisplayName("仅排除子树里有匹配：给出「无匹配」并附本次排除说明")
+  void exclusions_onlyExcludedSubtreeMatchesExplainsWhy(@TempDir Path dir) throws IOException {
+    Path excluded = dir.resolve("target").resolve("classes");
+    Files.createDirectories(excluded);
+    Files.writeString(excluded.resolve("App.class"), "needle\n");
+    Files.writeString(dir.resolve("notes.md"), "nothing here\n");
+
+    FileTools filtered =
+        new FileTools(new PermissiveSandbox(), SearchExclusions.of(List.of("target")));
+
+    String grepResult = filtered.grep("needle", dir.toString());
+    assertTrue(grepResult.startsWith("（无匹配）"), grepResult);
+    assertTrue(grepResult.contains("排除目录: target"), "必须说明是排除规则导致的空结果");
+
+    String globResult = filtered.glob("**/*.class", dir.toString());
+    assertTrue(globResult.startsWith("（无匹配）"), globResult);
+    assertTrue(globResult.contains("排除目录: target"));
+  }
+
+  @Test
+  @DisplayName("多级相对路径段规则只命中完整尾部序列，同名上级目录不受影响")
+  void exclusions_matchTrailingRelativeSegmentsOnly(@TempDir Path dir) throws IOException {
+    Path generated = dir.resolve("build").resolve("generated").resolve("deep").resolve("Gen.java");
+    Files.createDirectories(generated.getParent());
+    Files.writeString(generated, "needle\n");
+    Path otherBuild = dir.resolve("build").resolve("src").resolve("Kept.java");
+    Files.createDirectories(otherBuild.getParent());
+    Files.writeString(otherBuild, "needle\n");
+
+    FileTools filtered =
+        new FileTools(new PermissiveSandbox(), SearchExclusions.of(List.of("build/generated")));
+
+    String result = filtered.grep("needle", dir.toString());
+
+    assertFalse(result.contains("Gen.java"), "build/generated 子树整体跳过");
+    assertTrue(result.contains("Kept.java"), "build/src 不受影响");
+  }
+
+  @Test
+  @DisplayName("直接点名文件 grep 时不受目录排除影响")
+  void exclusions_doNotApplyToExplicitSingleFile(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("node_modules").resolve("kept.txt");
+    Files.createDirectories(file.getParent());
+    Files.writeString(file, "needle\n");
+
+    FileTools filtered =
+        new FileTools(new PermissiveSandbox(), SearchExclusions.of(List.of("node_modules")));
+
+    assertEquals(file + ":1:needle", filtered.grep("needle", file.toString()));
   }
 
   @Test

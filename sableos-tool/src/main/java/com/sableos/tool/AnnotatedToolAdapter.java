@@ -63,6 +63,12 @@ public class AnnotatedToolAdapter implements SableTool {
 
   @Override
   public ToolResult execute(JsonNode input) {
+    // 037 US2：先按注册的 schema 校验必填与结构类型，把「工具执行异常：null」变成可定位的
+    // 「缺少必填参数：path」。框架自己不强制 required，这一步是模型侧错误反馈的唯一定点。
+    var contractProblem = ToolArgumentValidator.validate(getName(), getInputSchema(), input);
+    if (contractProblem.isPresent()) {
+      return ToolResult.failure(contractProblem.get(), false);
+    }
     try {
       String output = callback.call(input == null ? "{}" : input.toString());
       return ToolResult.success(output);

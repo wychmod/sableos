@@ -133,8 +133,7 @@ class ReactAssemblyTest {
     assertThat(toolCatalog.find("save_memory")).isNotNull();
     assertThat(toolCatalog.find("recall_memory")).isNotNull();
     assertThat(toolCatalog.find("multi_edit")).isNotNull();
-    assertThat(toolCatalog.find("multi_edit").getDescription())
-        .isEqualTo("在一个文件内按顺序应用多处精确替换，全部成功才写入");
+    assertThat(toolCatalog.find("multi_edit").getDescription()).contains("多处精确替换").contains("一次提交");
     assertThat(toolCatalog.find("todo_write")).isNotNull();
     assertThat(toolCatalog.find("todo_write").getDescription())
         .isEqualTo("创建或更新当前会话的任务清单（每次传全量列表）");

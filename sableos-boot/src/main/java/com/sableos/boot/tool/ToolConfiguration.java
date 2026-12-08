@@ -53,7 +53,8 @@ import org.springframework.web.context.WebApplicationContext;
   ShellSandboxProperties.class,
   HttpSandboxProperties.class,
   ToolParallelProperties.class,
-  ToolBeanScanProperties.class
+  ToolBeanScanProperties.class,
+  com.sableos.tool.builtin.SearchToolProperties.class
 })
 public class ToolConfiguration {
 
@@ -255,11 +256,18 @@ public class ToolConfiguration {
       com.sableos.core.filechange.ProtectedFileCommitter protectedFileCommitter,
       com.sableos.core.filechange.FileVersionTracker fileVersionTracker,
       com.sableos.core.filechange.FileChangePolicy fileChangePolicy,
+      com.sableos.tool.builtin.SearchToolProperties searchToolProperties,
       @org.springframework.context.annotation.Lazy
           com.sableos.core.delegation.DelegationService delegationService) {
     ToolRegistry registry = new ToolRegistry();
+    // 037 US4：grep / glob 共用的目录排除规则由 sableos.tools.search.exclude 提供，默认空 = 零行为变化。
     registry.registerAnnotated(
-        new FileTools(sandbox, protectedFileCommitter, fileVersionTracker, fileChangePolicy));
+        new FileTools(
+            sandbox,
+            protectedFileCommitter,
+            fileVersionTracker,
+            fileChangePolicy,
+            searchToolProperties.exclusions()));
     registry.registerAnnotated(new ShellTools(sandbox));
     registry.registerAnnotated(new HttpTools(sandbox, restClient));
     registry.registerAnnotated(new InteractionTools(userInteraction));
