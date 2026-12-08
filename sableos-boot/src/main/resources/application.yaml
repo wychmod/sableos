@@ -230,6 +230,17 @@ sableos:
       # 扫描的业务包前缀（含子包）；生产建议只写业务扩展包，例如 com.example.tools
       base-packages: []
 
+    # --- 搜索类工具的目录排除（037 US4）---
+    # grep 与 glob 共用这一套规则：目录「相对搜索根的尾部路径段」命中即跳过，
+    # 且在遍历进入该目录之前跳过（不是先遍历再过滤）。默认空列表 = 不排除任何目录，
+    # 两个工具的行为与 037 之前完全一致。
+    # 每项是 / 分隔的相对路径段序列（不是 glob，不支持通配符；大小写不敏感）：
+    #   node_modules        命中任意层级下的 node_modules
+    #   build/generated     只命中这两级连在一起的情形
+    # 只作用于目录：直接点名一个文件做 grep 时不受影响。结果末尾会附上本次使用的规则。
+    search:
+      exclude: []
+
   # --- 一句话生成 Agent（第 30 节）---
   # 生成走既有 ProviderService.chat（落 llm_calls 审计），因此需要一个真实的 provider + model。
   # provider 缺省取 sableos.providers 清单的首项（按名大小写无关排序）；显式配置则以此为准。
