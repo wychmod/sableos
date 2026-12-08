@@ -40,6 +40,20 @@
 
 ## 6. 验收与文档
 
-- [ ] T016 人工验收步骤（不产出生产代码）：在隔离练习仓库让 Agent 完成「修改 → 查看差异 → 跑目标测试」，按同一 `runId` 核对真实写入、Git 差异与测试结果，并说明如何区分实际改动与试跑 / 模拟记录。
+- [ ] T016 [人工验收 · 改前基线与改后核对](#61-t016-人工验收--改前基线与改后核对)。记录 Git 基线后修改、查差异并运行目标测试，按 `runId` 核对实际执行，并区分试跑记录。
 - [x] T017 全量 `mvn -B clean verify` 全绿；无新增依赖；`ToolAttributesClassificationTest` 与 `ToolSandboxWiringTest` 仍通过。
 - [x] T018 更新 `docs/reports/SableOS-阶段一待办与-PRD-核查.md` §6.8 / §6.9 的勾选与落点，`spec.md` 状态改为 Implemented，`AGENTS.md` §10 补索引。
+
+### 6.1 T016 人工验收 · 改前基线与改后核对
+
+> 端到端人工验收，待执行。验证一处真实修改、目标测试，以及已有用户改动的保留情况。 [课件参考](https://aicodex.cc/student/lesson/4458d103-211a-4379-9cd1-7f397dcf6ecc)
+
+**准备。** 使用隔离的练习仓库。选一个已跟踪的目标文件和能验证它的目标测试，在另一份已跟踪文件（例如 `notes/baseline.txt`）里预先留一处未暂存改动，作为模拟的用户改动。使用现有获准的 `shell` 调用 Git 和测试命令，前后都在同一工作目录核对。
+
+1. **改前记录基线。** 提交修改任务前，保存 `git status --short`、`git diff --` 和 `git diff --staged --` 的结果。记录预留文件的具体差异，作为后续核对依据。
+2. **修改后核对范围。** 给 Agent 指定目标文件、预期修改和目标测试。Agent 修改后先查 `git status --short`，再查目标路径的 `git diff -- <目标路径>`。记录本次修改运行的 `runId`，从运行审计核对写入发生的工具调用及执行模式。
+3. **测试后复查。** 记录目标测试的执行结果，再次运行与基线相同的三条 Git 查询。逐项核对新增差异、预留文件的差异及暂存区。若状态里出现 `??`，单独检查对应新文件是否属于预期范围。
+
+**通过条件。** 目标文件的差异符合要求，目标测试实际运行并通过。预留文件的差异与基线一致，暂存区与基线一致，验证过程没有留下额外文件。运行审计与磁盘差异能相互核对。若对照试跑，使用独立 `runId` 记录 `SIMULATED` 或 `SKIPPED`，并核对相应模拟动作前后的工作树一致。
+
+[现有命令工具](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L64) · [运行审计](../../sableos-web/src/main/java/com/sableos/web/api/RunApiController.java#L186) · [执行模式](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutionMode.java#L4)
