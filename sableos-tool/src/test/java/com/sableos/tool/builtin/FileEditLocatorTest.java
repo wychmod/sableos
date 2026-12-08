@@ -138,6 +138,23 @@ class FileEditLocatorTest {
   }
 
   @Test
+  @DisplayName("US1 唯一性口径不放松：重叠出现（aaa 里的 aa）仍判为多处，零写入")
+  void overlappingOccurrencesStayAmbiguous(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("overlap.txt");
+    Files.writeString(file, "aaa\n");
+    byte[] before = Files.readAllBytes(file);
+
+    String message =
+        assertThrows(
+                IllegalArgumentException.class, () -> tools.editFile(file.toString(), "aa", "b"))
+            .getMessage();
+
+    assertTrue(message.contains("多处匹配"), message);
+    assertTrue(message.contains("匹配行号: 1, 1（共 2 处）"), message);
+    assertArrayEquals(before, Files.readAllBytes(file), "失败必须零写入");
+  }
+
+  @Test
   @DisplayName("US1 multi_edit 逐条失败复用同一套定位（含候选行号），文件逐字节不变")
   void multiEditReusesLocator(@TempDir Path dir) throws IOException {
     Path file = dir.resolve("multi.txt");

@@ -47,18 +47,19 @@ public final class FileEditTransformer {
     if (oldString == null || oldString.isEmpty()) {
       throw new IllegalArgumentException("原文本为空，无法定位编辑点");
     }
-    List<Integer> starts = occurrenceStarts(source, oldString);
-    if (starts.isEmpty()) {
+    int first = source.indexOf(oldString);
+    if (first < 0) {
       throw new IllegalArgumentException(missMessage(source, oldString));
     }
-    if (starts.size() > 1) {
-      throw new IllegalArgumentException(ambiguousMessage(source, oldString, starts));
+    // 唯一性口径与 025 保持一致：从 first+1 再找一次，重叠出现（如 "aaa" 里的 "aa"）同样算多处。
+    if (source.indexOf(oldString, first + 1) >= 0) {
+      throw new IllegalArgumentException(
+          ambiguousMessage(source, oldString, overlappingStarts(source, oldString)));
     }
     String replacement = newString == null ? "" : newString;
-    int start = starts.get(0);
-    EditOccurrence occurrence = occurrenceAt(source, start, oldString.length());
+    EditOccurrence occurrence = occurrenceAt(source, first, oldString.length());
     String updated =
-        source.substring(0, start) + replacement + source.substring(start + oldString.length());
+        source.substring(0, first) + replacement + source.substring(first + oldString.length());
     return new EditResult(updated, occurrence, lineCount(oldString), lineCount(replacement));
   }
 
@@ -155,23 +156,27 @@ public final class FileEditTransformer {
     String oldString = edit.oldString();
     // 缺省新文本视为删掉这段：模型省略 newString 时仍是一次明确替换，不是失败。
     String newString = edit.newString() == null ? "" : edit.newString();
-    List<Integer> starts = occurrenceStarts(content, oldString);
-    if (starts.isEmpty()) {
+    int first = content.indexOf(oldString);
+    if (first < 0) {
       throw new IllegalArgumentException(
           "第 " + index + " 个 edit " + missMessage(content, oldString));
     }
     boolean replaceAll = Boolean.TRUE.equals(edit.replaceAll());
-    if (!replaceAll && starts.size() > 1) {
+    // 与 edit_file 同一唯一性口径：从 first+1 再找一次，重叠出现也算多处。
+    if (!replaceAll && content.indexOf(oldString, first + 1) >= 0) {
       throw new IllegalArgumentException(
-          "第 " + index + " 个 edit " + ambiguousMessage(content, oldString, starts));
+          "第 "
+              + index
+              + " 个 edit "
+              + ambiguousMessage(content, oldString, overlappingStarts(content, oldString)));
     }
+    List<Integer> starts = replaceAll ? nonOverlappingStarts(content, oldString) : List.of(first);
     List<EditOccurrence> occurrences = new ArrayList<>(starts.size());
     for (int start : starts) {
       occurrences.add(occurrenceAt(content, start, oldString.length()));
     }
-    int replacements = replaceAll ? starts.size() : 1;
     EditReceipt receipt =
-        new EditReceipt(replacements, occurrences, lineCount(oldString), lineCount(newString));
+        new EditReceipt(starts.size(), occurrences, lineCount(oldString), lineCount(newString));
     return new Applied(content.replace(oldString, newString), receipt);
   }
 
@@ -347,8 +352,27 @@ public final class FileEditTransformer {
     return new EditOccurrence(lineOf(text, start), lineOf(text, start + length - 1));
   }
 
-  /** 不重叠出现位置。空 needle 由调用方提前拒绝，这里的步长至少为 1。 */
-  private static List<Integer> occurrenceStarts(String content, String needle) {
+  /**
+   * 所有出现位置（含重叠），只服务于<b>多处命中</b>的提示：既然已经判为多处，就必须把用户需要缩小的位置都列出来。
+   *
+   * <p>步长 1 与 {@code indexOf(old, first + 1)} 的唯一性口径同源（{@code "aaa"} 里找 {@code "aa"} 得 1, 2）。
+   */
+  private static List<Integer> overlappingStarts(String content, String needle) {
+    List<Integer> starts = new ArrayList<>();
+    int from = 0;
+    while (from <= content.length() - needle.length()) {
+      int found = content.indexOf(needle, from);
+      if (found < 0) {
+        break;
+      }
+      starts.add(found);
+      from = found + 1;
+    }
+    return starts;
+  }
+
+  /** 替换实际发生的位置：{@code String.replace} 是非重叠的，回执必须按同一口径报位置。 */
+  private static List<Integer> nonOverlappingStarts(String content, String needle) {
     List<Integer> starts = new ArrayList<>();
     int from = 0;
     int step = needle.length();
