@@ -241,6 +241,18 @@ sableos:
     search:
       exclude: []
 
+    # --- 命令执行结果与超时（039）---
+    # timeout 是**整次调用唯一的截止时间**：等待进程结束、收集两路输出、超时后的进程树清理
+    # 共用同一份预算，不会出现「命令已退出但输出收尾很慢」把调用拖过预算的情形（此前 stdout.get()
+    # 是无界等待）。超时后先杀子孙再杀自身，并保留已收集的输出。
+    # 两个 max-bytes 是每路**保留**上限（头部 + 尾部两段合计，不是总读入量）：超限后管道仍持续
+    # 排空，否则子进程写阻塞会被误判超时；只截断模型看到的内容，截断标记按通道分别给出。
+    # timeout ≤ 0 或任一 max-bytes < 2 会在启动期快速失败（不静默回落）。
+    shell:
+      timeout: 30s
+      stdout-max-bytes: 65536
+      stderr-max-bytes: 65536
+
   # --- 一句话生成 Agent（第 30 节）---
   # 生成走既有 ProviderService.chat（落 llm_calls 审计），因此需要一个真实的 provider + model。
   # provider 缺省取 sableos.providers 清单的首项（按名大小写无关排序）；显式配置则以此为准。

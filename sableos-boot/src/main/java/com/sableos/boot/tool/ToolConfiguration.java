@@ -54,7 +54,8 @@ import org.springframework.web.context.WebApplicationContext;
   HttpSandboxProperties.class,
   ToolParallelProperties.class,
   ToolBeanScanProperties.class,
-  com.sableos.tool.builtin.SearchToolProperties.class
+  com.sableos.tool.builtin.SearchToolProperties.class,
+  com.sableos.tool.builtin.ShellToolProperties.class
 })
 public class ToolConfiguration {
 
@@ -257,6 +258,7 @@ public class ToolConfiguration {
       com.sableos.core.filechange.FileVersionTracker fileVersionTracker,
       com.sableos.core.filechange.FileChangePolicy fileChangePolicy,
       com.sableos.tool.builtin.SearchToolProperties searchToolProperties,
+      com.sableos.tool.builtin.ShellToolProperties shellToolProperties,
       @org.springframework.context.annotation.Lazy
           com.sableos.core.delegation.DelegationService delegationService) {
     ToolRegistry registry = new ToolRegistry();
@@ -268,7 +270,8 @@ public class ToolConfiguration {
             fileVersionTracker,
             fileChangePolicy,
             searchToolProperties.exclusions()));
-    registry.registerAnnotated(new ShellTools(sandbox));
+    // 039：整次调用的截止时间与两路输出上限由 sableos.tools.shell.* 提供，默认仍是 30 秒 / 每路 64 KiB。
+    registry.registerAnnotated(new ShellTools(sandbox, shellToolProperties));
     registry.registerAnnotated(new HttpTools(sandbox, restClient));
     registry.registerAnnotated(new InteractionTools(userInteraction));
     registry.registerAnnotated(new WebSearchTools(searchProvider));
