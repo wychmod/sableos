@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-08
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: [阶段一待办 6.8 工具契约与写入验收](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#68-工具契约与写入验收) 与 [6.9 搜索读取与目录排除](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#69-搜索读取与目录排除)。
 

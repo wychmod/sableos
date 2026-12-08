@@ -252,21 +252,46 @@ flowchart LR
 
 > 来自 Tool Calling 课件对照。复用现有工具注册、受保护写入和运行审计。 [课程参考](https://aicodex.cc/student/lesson/160c746c-b493-44b1-9f5b-3eedef54a44b) · [现有写入保护](#76-代码-agent-工作流)
 
-- [ ] **优先补清文件工具的使用场景。** 在 `write_file` 的模型可见描述里写清适合新建或整文件覆盖，单处局部修改用 `edit_file`，同一文件内多处精确替换可用 `multi_edit`。 [文件工具定义](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L210)
+- [x] **优先补清文件工具的使用场景。** 在 `write_file` 的模型可见描述里写清适合新建或整文件覆盖，单处局部修改用 `edit_file`，同一文件内多处精确替换可用 `multi_edit`。 [文件工具定义](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L210)
   - 验收时检查注册后的工具描述，并分别给 Agent 一道新建文件和一道只改一处的任务，核对实际工具选择。
-- [ ] **验证工具声明与执行行为一致。** 复用 `SableToolContractTest` 的注册基线与各工具现有用例，先核对高频文件工具注册后的 `required`、可选参数默认值、缺参或类型错误的反馈，以及空结果的含义。按现有覆盖补缺口。 [工具契约测试](../../sableos-tool/src/test/java/com/sableos/tool/SableToolContractTest.java#L32) · [读取工具边界用例](../../sableos-tool/src/test/java/com/sableos/tool/builtin/FileToolsTest.java#L118) · [036 T015 契约问答](../../specs/036-session-plan-progress/tasks.md#51-t015-跨文件分析验收案例)
+  - **落点（2026-12-08）**：三个写类工具的描述已重写——`write_file` 明确「新建 / 整文件覆盖，单处修改不要用」，`edit_file` 明确「已有文件里一处精确替换，多处改动用 `multi_edit`」，`multi_edit` 明确「同一文件多处、一次提交、任一条失败整批拒绝」。`ToolDescriptionContractTest` 把三条场景变成可执行断言（含「三个描述互不相同」）。
+- [x] **验证工具声明与执行行为一致。** 复用 `SableToolContractTest` 的注册基线与各工具现有用例，先核对高频文件工具注册后的 `required`、可选参数默认值、缺参或类型错误的反馈，以及空结果的含义。按现有覆盖补缺口。 [工具契约测试](../../sableos-tool/src/test/java/com/sableos/tool/SableToolContractTest.java#L32) · [读取工具边界用例](../../sableos-tool/src/test/java/com/sableos/tool/builtin/FileToolsTest.java#L118) · [036 T015 契约问答](../../specs/036-session-plan-progress/tasks.md#51-t015-跨文件分析验收案例)
   - 验收从运行时注册的 Schema 取必填与可选字段，用实际工具输出核对默认行为和错误反馈。覆盖搜索无命中与搜索执行失败两个场景。
-- [ ] **验收一次完整的「修改 → 查看差异 → 跑目标测试」。** 在隔离的练习仓库交给 Agent 一处有目标测试的小修改，使用现有文件工具和获准的 `shell` 命令。按同一 `runId` 核对真实写入、Git 差异和目标测试结果。 [运行审计](../../sableos-web/src/main/java/com/sableos/web/api/RunApiController.java#L186) · [工具执行模式](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutionMode.java#L4)
+  - **落点（2026-12-08）**：`SableToolContractTest` 扩到 38 项——`required` 与声明交叉核对、`read_file` 的 `offset` / `limit` 默认值经真实执行验证、缺参与类型错误可定位（新增 `ToolArgumentValidator` 按注册 schema 前置校验，把裸 NPE 变成「缺少必填参数：path」）、「无命中」与「执行失败」语义分离。
+  - **行为收紧（有意，与 schema 对齐）**：`edit_file` 显式省略 `newString`、`write_file` 传 `content: null` 不再走实现里的宽松兜底（前者曾被静默当作「删除该段」、后者会清空文件），现在按声明的契约失败并点名参数。
+- [ ] **验收一次完整的「修改 → 查看差异 → 跑目标测试」。**（人工验收脚本，尚未执行；步骤见 [037 T016](../../specs/037-tool-contracts-and-search-efficiency/tasks.md)） 在隔离的练习仓库交给 Agent 一处有目标测试的小修改，使用现有文件工具和获准的 `shell` 命令。按同一 `runId` 核对真实写入、Git 差异和目标测试结果。 [运行审计](../../sableos-web/src/main/java/com/sableos/web/api/RunApiController.java#L186) · [工具执行模式](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutionMode.java#L4)
   - 验收以预期文件差异、目标测试的成功状态及输出为依据。用试跑或跳过的记录做对照，核对验收结论能区分实际改动与模拟结果。
 
 ### 6.9 搜索读取与目录排除
 
 > 来自「搜索内容与列出文件」课件对照。 [课程参考](https://aicodex.cc/student/lesson/30564b1b-1e45-4bcd-ba1e-ff79dc54a5e1)
 
-- [ ] **优先让 `grep` 逐行读取。** 参考 `read_file` 的缓冲读取方式，扫描时只保留有限的匹配行。沿用全局 200 条上限，确认第 201 条有效命中后再提示截断。若某个文件后段解码失败，丢弃该文件已收集的命中，按现有跳过语义继续搜索。 [读取窗口](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L161) · [grep 匹配实现](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L480)
+- [x] **优先让 `grep` 逐行读取。** 参考 `read_file` 的缓冲读取方式，扫描时只保留有限的匹配行。沿用全局 200 条上限，确认第 201 条有效命中后再提示截断。若某个文件后段解码失败，丢弃该文件已收集的命中，按现有跳过语义继续搜索。 [读取窗口](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L161) · [grep 匹配实现](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L480)
   - 验收覆盖大文件、恰好 200 条、超过 200 条，以及前段命中但后段存在非法 UTF-8 的文件。核对结果内容、行号和截断提示。
-- [ ] **给 `grep` 和 `glob` 增加可配置的目录排除规则。** 两个工具共用排除口径，在遍历进入匹配的子目录前就跳过该目录，适用于依赖目录和构建目录。搜索结果提示本次使用了哪些排除规则。 [grep 与 glob 入口](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L297)
+  - **落点（2026-12-08）**：`appendMatches` 改为 `BufferedReader` 逐行读取，输出格式 `file:line:content` 不变。实测 64MB 堆可扫 110MB / 400 万行文件（改动前整读同一文件必 OOM），8MB 堆也能完成。恰好 200 条不提示截断、第 201 条有效命才提示；单文件解码失败丢弃该文件已收集的命中并继续搜索。
+- [x] **给 `grep` 和 `glob` 增加可配置的目录排除规则。** 两个工具共用排除口径，在遍历进入匹配的子目录前就跳过该目录，适用于依赖目录和构建目录。搜索结果提示本次使用了哪些排除规则。 [grep 与 glob 入口](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L297)
   - 验收对同一测试目录分别使用空配置与显式排除配置。核对两个工具都跳过指定子树，其他目录里的命中照常返回。仅在排除子树中存在匹配时，结果应显示当前范围内无匹配，并带上排除说明。
+  - **落点（2026-12-08）**：新增配置键 `sableos.tools.search.exclude`（默认空列表）。匹配语义是**相对路径段尾部序列、大小写不敏感**，不是 glob。`grep` 与 `glob` 共用 `SearchExclusions`，用 `preVisitDirectory` + `SKIP_SUBTREE` 在**进入目录前**跳过；结果附本次使用的排除说明，仅排除子树有匹配时给出「当前范围内无匹配」。空配置行为与改动前完全一致（有回归用例）。
+
+### 6.10 文件编辑定位与回执
+
+> 来自「文件读取、写入与局部修改」课件对照。复用 §6.8 的写入验收流程核对编辑结果。 [课程参考](https://aicodex.cc/student/lesson/8df184e9-d4c4-4a26-bc6e-295e3679777d) · [写入验收](#68-工具契约与写入验收)
+
+- [ ] **优先给 `edit_file` 的匹配失败补定位提示。** 完整旧文本未命中时，如果首行能在同一文件中定位，返回少量候选行号，提示 Agent 先用 `read_file` 回读并从源码重新选取旧文本。旧文本多处命中时返回候选行号，并提示扩大前后文，直到定位唯一。 [现有精确匹配](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileEditTransformer.java#L25)
+  - 验收覆盖首行有候选但整段不符、整段多处匹配、完全无候选三种情况，核对提示的行号和重试指引，并确认失败前后文件内容一致。
+- [ ] **在 `edit_file` 成功回执中报告修改位置。** 除文件路径外，返回替换前的起止行，以及旧片段和新片段的行数。Agent 可以从修改起点回读目标范围。 [现有编辑回执](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L247)
+  - 在「修改 → 查看差异 → 跑目标测试」验收里覆盖单行扩为多行、多行缩短两种替换，核对回执中的位置和行数与实际 diff 及回读内容一致。
+
+### 6.11 命令执行结果与超时
+
+> 来自「执行命令并读取结果」课件对照，补齐目标测试的过程留证。 [课程参考](https://aicodex.cc/student/lesson/5cc857f8-1ba1-4517-8516-aa8b1ef9dc7f) · [写入与测试验收](#68-工具契约与写入验收)
+
+- [ ] **优先保留退出码和两路输出。** 给 `shell` 提供机器可读的命令结果，分别记录 `exitCode`、`stdout`、`stderr` 和终止状态。按实际退出状态判断成败，保留有输出的两个通道。 [现有结果处理](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L99)
+  - 验收覆盖退出码为 `0` 且 `stderr` 有警告，以及非零退出且失败详情只写到 `stdout`。核对 Agent 能同时获得成败和诊断内容。
+- [ ] **在采集阶段限制输出的内存占用。** 为 `stdout` 和 `stderr` 分别设置保留上限。超限后继续并行排空管道，只保留有界的日志头尾，并标记哪一路被截断。 [现有管道读取](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L85) · [当前缓冲方式](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L120)
+  - 验收用同时写满两路的大输出命令，确认命令能正常结束、保留量受限、末尾诊断可见，且截断标记对应正确的通道。
+- [ ] **让整次 `shell` 调用共用一个截止时间。** 等待进程结束、收集输出和有界清理都使用同一份剩余时间。到达期限时保留已收集的输出和明确的超时状态，并触发现有进程树清理。 [现有等待与清理](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L88)
+  - 验收覆盖命令超时、命令接近截止时间退出但输出仍在收尾两种场景。核对调用能在预算内收尾，并保留可用的诊断信息。
 
 ## 7. MewCode Java 对照新增及补充待办
 
