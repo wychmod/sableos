@@ -87,6 +87,8 @@ class ToolAttributesClassificationTest {
             Map.entry("shell", false),
             Map.entry("http_post", false),
             Map.entry("todo_write", false),
+            // 036 US2：只读但保守串行（与 todo_write 同属会话清单路径，不进入并行批次）
+            Map.entry("read_todos", false),
             Map.entry("ask_user", false),
             Map.entry("discover_tools", false));
 

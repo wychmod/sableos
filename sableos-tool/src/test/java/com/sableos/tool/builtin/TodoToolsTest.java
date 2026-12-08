@@ -222,6 +222,129 @@ class TodoToolsTest {
     assertThat(bounded.get("s-" + InMemoryTodoStore.MAX_BUCKETS)).hasSize(1);
   }
 
+  @Test
+  @DisplayName("036 US2：写入后读回，content / status / activeForm 与顺序一致")
+  void readTodos_returnsWrittenItemsInOrder() throws Exception {
+    write(
+        "sess-a",
+        List.of(
+            item("读规格", TodoItem.COMPLETED, null),
+            item("写实现", TodoItem.IN_PROGRESS, "正在写实现"),
+            item("补测试", TodoItem.PENDING, null)));
+
+    JsonNode snapshot = MAPPER.readTree(read("sess-a"));
+
+    assertThat(snapshot.path("sessionId").asText()).isEqualTo("sess-a");
+    assertThat(snapshot.path("total").asInt()).isEqualTo(3);
+    assertThat(snapshot.path("completed").asInt()).isEqualTo(1);
+    JsonNode items = snapshot.path("items");
+    assertThat(items.isArray()).isTrue();
+    assertThat(items).hasSize(3);
+    assertThat(items.get(0).path("content").asText()).isEqualTo("读规格");
+    assertThat(items.get(0).path("status").asText()).isEqualTo(TodoItem.COMPLETED);
+    assertThat(items.get(1).path("status").asText()).isEqualTo(TodoItem.IN_PROGRESS);
+    assertThat(items.get(1).path("activeForm").asText()).isEqualTo("正在写实现");
+    assertThat(items.get(2).path("content").asText()).isEqualTo("补测试");
+    assertThat(snapshot.has("note")).isFalse();
+  }
+
+  @Test
+  @DisplayName("036 FR-007：空清单返回明确空结果，不是错误")
+  void readTodos_emptyListIsNotAnError() throws Exception {
+    JsonNode snapshot = MAPPER.readTree(read("sess-never-written"));
+
+    assertThat(snapshot.path("total").asInt()).isZero();
+    assertThat(snapshot.path("completed").asInt()).isZero();
+    assertThat(snapshot.path("items").isArray()).isTrue();
+    assertThat(snapshot.path("items")).isEmpty();
+    assertThat(snapshot.path("note").asText()).isEqualTo(TodoTools.EMPTY_NOTE);
+
+    write("sess-a", List.of(item("清空前的项", TodoItem.PENDING)));
+    write("sess-a", List.of());
+    assertThat(MAPPER.readTree(read("sess-a")).path("note").asText())
+        .isEqualTo(TodoTools.EMPTY_NOTE);
+  }
+
+  @Test
+  @DisplayName("036 FR-008：会话 A 读不到会话 B 的清单")
+  void readTodos_isSessionScoped() {
+    write("sess-a", List.of(item("A 的任务", TodoItem.PENDING)));
+    write("sess-b", List.of(item("B 的任务", TodoItem.COMPLETED)));
+
+    String snapshotA = read("sess-a");
+    String snapshotB = read("sess-b");
+
+    assertThat(snapshotA).contains("A 的任务").doesNotContain("B 的任务");
+    assertThat(snapshotB).contains("B 的任务").doesNotContain("A 的任务");
+  }
+
+  @Test
+  @DisplayName("036 FR-009：只读——调用前后存储内容与写入次数都不变")
+  void readTodos_doesNotMutateStore() throws Exception {
+    write("sess-a", List.of(item("既有任务", TodoItem.IN_PROGRESS, "正在做既有任务")));
+    int replacesBefore = store.replaces();
+    List<TodoItem> before = store.get("sess-a");
+
+    read("sess-a");
+    read("sess-a");
+
+    assertThat(store.replaces()).isEqualTo(replacesBefore);
+    assertThat(store.get("sess-a")).isEqualTo(before);
+  }
+
+  @Test
+  @DisplayName("036：经注解管道注册后 read_todos 无入参、声明只读，且会话不可由参数指定")
+  void readTodos_registeredAsParameterlessReadOnlyTool() throws Exception {
+    ToolRegistry registry = new ToolRegistry();
+    registry.registerAnnotated(tools);
+    SableTool tool = registry.find("read_todos");
+
+    assertThat(tool).isNotNull();
+    assertThat(tool.getDescription()).isNotBlank();
+    assertThat(tool.executionAttributes().readOnly()).isTrue();
+    assertThat(tool.executionAttributes().sideEffectClass())
+        .isEqualTo(com.sableos.core.tool.SideEffectClass.READ_ONLY);
+
+    JsonNode schema = MAPPER.readTree(tool.getInputSchema());
+    JsonNode properties = schema.path("properties");
+    assertThat(properties.isObject()).isTrue();
+    assertThat(properties.size()).isZero();
+    assertThat(schema.path("required").isEmpty() || schema.path("required").size() == 0).isTrue();
+
+    write("sess-a", List.of(item("管线任务", TodoItem.PENDING)));
+    try (TraceContext.Scope ignored =
+        TraceContext.attachBusiness("sess-a", profile.name(), TraceContext.CHANNEL_CLI)) {
+      ToolResult result = tool.execute(MAPPER.readTree("{}"));
+      assertThat(result.success()).isTrue();
+      assertThat(result.content()).contains("管线任务");
+    }
+  }
+
+  @Test
+  @DisplayName("036：读清单同样要求当前会话与 Profile，缺失时点名且不调用存储")
+  void readTodos_missingContext_failsByName() {
+    ProfileContext.clear();
+    try (TraceContext.Scope ignored =
+        TraceContext.attachBusiness("sess-a", "ops", TraceContext.CHANNEL_CLI)) {
+      assertThatThrownBy(tools::readTodos)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("Profile");
+    }
+
+    ProfileContext.set(profile);
+    assertThatThrownBy(tools::readTodos)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("会话");
+    assertThat(store.replaces()).isZero();
+  }
+
+  private String read(String sessionId) {
+    try (TraceContext.Scope ignored =
+        TraceContext.attachBusiness(sessionId, profile.name(), TraceContext.CHANNEL_CLI)) {
+      return tools.readTodos();
+    }
+  }
+
   private String write(String sessionId, List<TodoItem> todos) {
     try (TraceContext.Scope ignored =
         TraceContext.attachBusiness(sessionId, profile.name(), TraceContext.CHANNEL_CLI)) {
