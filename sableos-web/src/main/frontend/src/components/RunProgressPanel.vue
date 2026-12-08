@@ -18,6 +18,8 @@ const props = defineProps<{
   status: string
   partial: boolean
   cancelling: boolean
+  /** 035：终态原因；仅用于区分「自然答完」与「撞满轮数被停」，非终态时为空。 */
+  terminalReason?: string
 }>()
 
 const emit = defineEmits<{
@@ -28,7 +30,13 @@ const terminal = computed(() =>
   ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(props.status),
 )
 
+/** 035：撞满最大轮数是 COMPLETED 终态下的另一种收尾，不能与自然答完显示成同一个词。 */
+const maxIterations = computed(
+  () => props.status === 'COMPLETED' && props.terminalReason === 'MAX_ITERATIONS',
+)
+
 const statusLabel = computed(() => {
+  if (maxIterations.value) return t('达到最大轮数，已停止')
   if (props.status === 'COMPLETED') return t('已完成')
   if (props.status === 'FAILED') return t('失败')
   if (props.status === 'TIMED_OUT') return t('超时')

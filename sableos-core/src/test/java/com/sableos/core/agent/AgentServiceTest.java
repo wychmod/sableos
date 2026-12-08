@@ -12,6 +12,7 @@ import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.react.ReActLoop;
+import com.sableos.core.run.RunStopReason;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionStore;
 import com.sableos.core.trace.TraceContext;
@@ -68,11 +69,11 @@ class AgentServiceTest {
   @DisplayName("处理期间线程级上下文可取到当前 Profile")
   void process_duringRun_profileContextHoldsCurrentProfile() {
     AtomicReference<Profile> captured = new AtomicReference<>();
-    when(reActLoop.run(any(), any(), any()))
+    when(reActLoop.runWithReason(any(), any(), any()))
         .thenAnswer(
             invocation -> {
               captured.set(ProfileContext.current());
-              return "ok";
+              return new ReActLoop.ReActOutcome.Finished("ok", RunStopReason.NATURAL);
             });
 
     serviceWithAgent().process(session(), "你好");
@@ -84,7 +85,7 @@ class AgentServiceTest {
   @Test
   @DisplayName("处理抛异常时 finally 也必须清掉上下文")
   void process_loopThrows_contextStillCleared() {
-    when(reActLoop.run(any(), any(), any())).thenThrow(new IllegalStateException("boom"));
+    when(reActLoop.runWithReason(any(), any(), any())).thenThrow(new IllegalStateException("boom"));
     AgentService service = serviceWithAgent();
 
     assertThatThrownBy(() -> service.process(session(), "你好"))
@@ -97,7 +98,8 @@ class AgentServiceTest {
   @Test
   @DisplayName("处理完成后会话被保存")
   void process_afterLoop_savesSession() {
-    when(reActLoop.run(any(), any(), any())).thenReturn("done");
+    when(reActLoop.runWithReason(any(), any(), any()))
+        .thenReturn(new ReActLoop.ReActOutcome.Finished("done", RunStopReason.NATURAL));
     Session session = session();
 
     String reply = serviceWithAgent().process(session, "你好");

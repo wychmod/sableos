@@ -13,6 +13,7 @@ import com.sableos.core.provider.ToolCallRequest;
 import com.sableos.core.provider.Usage;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunEventType;
+import com.sableos.core.run.RunStopReason;
 import com.sableos.core.session.Session;
 import com.sableos.core.tool.ParallelToolDispatcher;
 import com.sableos.core.tool.ToolExecutor;
@@ -50,7 +51,19 @@ public final class ReActLoop {
   /** 022：可挂起的执行结果。 */
   public sealed interface ReActOutcome permits ReActOutcome.Finished, ReActOutcome.Suspended {
 
-    record Finished(String reply) implements ReActOutcome {}
+    /**
+     * 正常收尾。
+     *
+     * @param reply 最终答复文本；撞满轮数时是 {@link ReActLoop#MAX_ITERATIONS_REPLY}
+     * @param stopReason 结构化停止原因（035）：自然答完或撞满轮数
+     */
+    record Finished(String reply, RunStopReason stopReason) implements ReActOutcome {
+
+      /** 035 之前的兼容构造：只带答复，停止原因按 {@link RunStopReason#NATURAL} 处理。 */
+      public Finished(String reply) {
+        this(reply, RunStopReason.NATURAL);
+      }
+    }
 
     @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
         value = {"EI_EXPOSE_REP", "EI_EXPOSE_REP2"},
@@ -120,6 +133,22 @@ public final class ReActLoop {
    * @throws BudgetExceededException 必需输入加预留输出超过模型窗口（Provider 调用数为 0）
    */
   public String run(Session session, String userMessage, Profile profile) {
+    return runWithReason(session, userMessage, profile).reply();
+  }
+
+  /**
+   * 035：与 {@link #run} 同一循环，但同时返回结构化停止原因。
+   *
+   * <p>结束判定只看轮内响应：某轮没有工具请求即自然收尾——包括恰好用尽 {@code maxIterations} 的那一轮；只有该轮仍在请求工具、 循环无法再进一轮时才判 {@link
+   * RunStopReason#MAX_ITERATIONS}。
+   *
+   * @param session 本次会话（每轮响应与工具结果就地累积进它）
+   * @param userMessage 本条用户消息
+   * @param profile 运行配置（提供迭代上限）
+   * @return 答复文本与停止原因
+   * @throws BudgetExceededException 必需输入加预留输出超过模型窗口（Provider 调用数为 0）
+   */
+  public ReActOutcome.Finished runWithReason(Session session, String userMessage, Profile profile) {
     session.appendUserMessage(userMessage);
     int maxIterations = profile.settings().maxIterations();
     for (int i = 0; i < maxIterations; i++) {
@@ -132,7 +161,8 @@ public final class ReActLoop {
       session.appendAssistantMessage(response);
       if (response.toolCalls().isEmpty()) {
         LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), turn);
-        return (response.content() == null) ? "" : response.content();
+        String reply = (response.content() == null) ? "" : response.content();
+        return new ReActOutcome.Finished(reply, RunStopReason.NATURAL);
       }
       LOG.info(
           "ReAct 轮次：profile={} 第 {} 轮请求 {} 个工具",
@@ -146,13 +176,13 @@ public final class ReActLoop {
       List<ToolCallRequest> identified = identifyAll(response.toolCalls(), turn);
       boolean halted = executeTools(session, profile, identified);
       if (halted) {
-        // 021：取消 / 截止时间到达后不再发起下一轮模型调用，终态由 018 RunCoordinator 收敛。
+        // 021：取消 / 截止时间到达后不再发起下一轮模型调用，终态由 018 RunCoordinator 按令牌收敛（035 FR-003 不改该口径）。
         LOG.info("ReAct 因取消或截止提前收尾：profile={} 第 {} 轮", safe(profile.name()), turn);
-        return "";
+        return new ReActOutcome.Finished("");
       }
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
-    return MAX_ITERATIONS_REPLY;
+    return new ReActOutcome.Finished(MAX_ITERATIONS_REPLY, RunStopReason.MAX_ITERATIONS);
   }
 
   /**
@@ -233,8 +263,9 @@ public final class ReActLoop {
         session.appendAssistantMessage(response);
         if (response.toolCalls().isEmpty()) {
           LOG.info("ReAct 收尾：profile={} 第 {} 轮无工具调用", safe(profile.name()), iteration);
+          // 035：最后一轮恰好无工具请求也算自然收尾——本分支先于迭代递增与上限判定，故不会误判成 MAX_ITERATIONS。
           return new ReActLoop.ReActOutcome.Finished(
-              response.content() == null ? "" : response.content());
+              response.content() == null ? "" : response.content(), RunStopReason.NATURAL);
         }
         RunContext turnContext = RunContext.current();
         if (turnContext != null) {
@@ -266,7 +297,7 @@ public final class ReActLoop {
       iteration++;
     }
     LOG.warn("ReAct 转满最大轮数强制收尾：profile={} 上限={}", safe(profile.name()), maxIterations);
-    return new ReActLoop.ReActOutcome.Finished(MAX_ITERATIONS_REPLY);
+    return new ReActLoop.ReActOutcome.Finished(MAX_ITERATIONS_REPLY, RunStopReason.MAX_ITERATIONS);
   }
 
   private static SuspendedRunState snapshotState(

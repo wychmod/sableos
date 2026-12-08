@@ -558,8 +558,31 @@ public final class RunCoordinator implements AutoCloseable {
     }
   }
 
+  /**
+   * 完成一次运行，终态原因固定为自然收尾。
+   *
+   * @param runId 运行标识
+   * @return 终态记录
+   */
   public RunRecord complete(String runId) {
-    return finish(runId, RunStatus.COMPLETED, "COMPLETED", null).record();
+    return complete(runId, RunStopReason.NATURAL);
+  }
+
+  /**
+   * 035：按结构化停止原因完成一次运行。
+   *
+   * <p>只改「正常收尾」的 {@code terminalReason}：{@link RunStopReason#NATURAL} 仍是既有的 {@code COMPLETED} 字符串，
+   * {@link RunStopReason#MAX_ITERATIONS} 写成可辨识的 {@code MAX_ITERATIONS}。取消 / 超时 / 失败各自走 {@link
+   * #cancel} / {@link #timeout} / {@link #fail}，本方法不参与（FR-003）。终态写入点仍只有 {@code finish} 一处，{@code
+   * RUN_TERMINAL} 的唯一性 由同一条件 CAS 保证（FR-004）。
+   *
+   * @param runId 运行标识
+   * @param stopReason 停止原因；null 按 {@link RunStopReason#NATURAL} 处理
+   * @return 终态记录
+   */
+  public RunRecord complete(String runId, RunStopReason stopReason) {
+    RunStopReason reason = stopReason == null ? RunStopReason.NATURAL : stopReason;
+    return finish(runId, RunStatus.COMPLETED, reason.terminalReason(), null).record();
   }
 
   public RunRecord fail(String runId, Throwable error) {

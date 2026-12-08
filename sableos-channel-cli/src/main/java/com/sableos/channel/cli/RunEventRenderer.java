@@ -23,6 +23,15 @@ public final class RunEventRenderer {
   private static final String RED = "\u001B[31m";
   private static final String NEWLINE = "\n";
   private static final String RUN_STATUS_COMPLETED = "COMPLETED";
+  private static final String MAX_ITERATIONS_REASON = "MAX_ITERATIONS";
+
+  /**
+   * 035：撞满轮数时给用户看的中文文案。
+   *
+   * <p>与 {@code ReActLoop.MAX_ITERATIONS_REPLY} 同文但各自持有：前者是写进会话/stdout 的答复正文，这里是终端上的状态提示，
+   * 两者生命周期不同（答复会被存档，提示只在这一屏），不应耦合成一个常量。
+   */
+  private static final String MAX_ITERATIONS_LABEL = "达到最大轮数，已停止";
 
   private final PrintStream out;
   private final TerminalRenderMode renderMode;
@@ -183,11 +192,16 @@ public final class RunEventRenderer {
 
   private void renderTerminal(RunEvent event) {
     String status = asString(event.payload().get("status"));
+    String terminalReason = asString(event.payload().get("terminalReason"));
     String errorMessage = asString(event.payload().get("errorMessage"));
     boolean partial = Boolean.TRUE.equals(event.payload().get("partialOutputIncomplete"));
     if (!RUN_STATUS_COMPLETED.equals(status)) {
       String message = "[运行结束:" + status + "]" + (errorMessage == null ? "" : " " + errorMessage);
       line(renderMode == TerminalRenderMode.TTY_RICH ? RED + message + RESET : message);
+    } else if (MAX_ITERATIONS_REASON.equals(terminalReason)) {
+      // 035：撞满轮数被强制收尾仍是 COMPLETED 终态，但必须让用户看出「被停」和「答完」的区别。
+      String message = "[" + MAX_ITERATIONS_LABEL + "]";
+      line(renderMode == TerminalRenderMode.TTY_RICH ? YELLOW + message + RESET : message);
     }
     if (partial) {
       line("[输出未完成]");

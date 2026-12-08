@@ -34,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -240,6 +241,56 @@ class CliRunEventRenderingAndInputTest {
   /** 模拟 ConsoleUserInteraction 的读行能力：与对话循环共享同一个仲裁器。 */
   private static String ask(TerminalInputArbiter arbiter, String question) {
     return arbiter.readLine(InputRole.ASK_USER, "[Agent 提问] " + question + "\n> ");
+  }
+
+  @Test
+  @DisplayName("035：撞满轮数的 COMPLETED 终态在终端提示「达到最大轮数」，自然答完不提示")
+  void rendersMaxIterationsTerminalDistinctFromNaturalCompletion() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+
+    renderer.onEvent(terminalEvent(2, "COMPLETED", "MAX_ITERATIONS"));
+
+    String printed = buf.toString(StandardCharsets.UTF_8);
+    assertThat(printed).contains("达到最大轮数").doesNotContain("[运行结束:");
+
+    buf.reset();
+    renderer.onEvent(terminalEvent(4, "COMPLETED", "COMPLETED"));
+    assertThat(buf.toString(StandardCharsets.UTF_8)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("035：非完成态仍按原样渲染状态行，原因不覆盖错误文案")
+  void keepsExistingTerminalRenderingForUnchangedReasons() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+
+    renderer.onEvent(terminalEvent(2, "TIMED_OUT", "DEADLINE_EXCEEDED"));
+
+    assertThat(buf.toString(StandardCharsets.UTF_8))
+        .contains("[运行结束:TIMED_OUT]")
+        .doesNotContain("达到最大轮数");
+  }
+
+  private static RunEvent terminalEvent(long seq, String status, String terminalReason) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("status", status);
+    payload.put("terminalReason", terminalReason);
+    payload.put("errorMessage", null);
+    payload.put("partialOutputIncomplete", false);
+    return new RunEvent(
+        "e" + seq,
+        "run-1",
+        "session-1",
+        "trace-1",
+        seq,
+        RunEventType.RUN_TERMINAL,
+        Instant.now(),
+        payload);
   }
 
   private static RunEvent textEvent(long seq, String text) {

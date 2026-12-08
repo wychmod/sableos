@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 class RunCommandTest {
@@ -198,6 +199,72 @@ class RunCommandTest {
     assertThat(stderr.toString(StandardCharsets.UTF_8)).contains("third-party noise");
     assertThat(stdout.toString(StandardCharsets.UTF_8)).doesNotContain("third-party noise");
     assertThat(System.getProperty("SABLEOS_LOG_TARGET")).isEqualTo(originalLogTarget);
+  }
+
+  @Test
+  @DisplayName("035：撞满轮数只追加 stderr 诊断，stdout 的 12 字段契约不变、退出码仍为 0")
+  void maxIterationsWarnsOnStderrWithoutBreakingStdoutContract() throws Exception {
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+    ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(stdout, true, StandardCharsets.UTF_8));
+    System.setErr(new PrintStream(stderr, true, StandardCharsets.UTF_8));
+    RunCommand command =
+        new RunCommand(
+            DEFAULT,
+            MAX,
+            Duration.ofSeconds(1),
+            (request, token, events) ->
+                new SingleRunOutput(
+                    "COMPLETED",
+                    0,
+                    "agent",
+                    "run",
+                    "session",
+                    "trace",
+                    "达到最大轮数，已停止",
+                    null,
+                    null,
+                    1L,
+                    false,
+                    Instant.parse("2026-12-03T00:00:00Z"),
+                    "MAX_ITERATIONS"),
+            code -> {});
+
+    command.agent = "agent";
+    command.message = "hello";
+    command.output = "json";
+
+    int code = command.call();
+
+    assertThat(code).isZero();
+    JsonNode json = MAPPER.readTree(stdout.toString(StandardCharsets.UTF_8));
+    assertThat(json.size()).isEqualTo(12);
+    assertThat(json.has("terminalReason")).isFalse();
+    assertThat(json.get("status").asText()).isEqualTo("COMPLETED");
+    assertThat(stderr.toString(StandardCharsets.UTF_8))
+        .contains("MAX_ITERATIONS")
+        .contains("达到最大轮数");
+  }
+
+  @Test
+  @DisplayName("035：自然答完不产生额外诊断噪音")
+  void naturalCompletionKeepsStderrQuiet() {
+    ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+    System.setErr(new PrintStream(stderr, true, StandardCharsets.UTF_8));
+    RunCommand command =
+        new RunCommand(
+            DEFAULT,
+            MAX,
+            Duration.ofSeconds(1),
+            (request, token, events) -> successOutput(),
+            code -> {});
+    command.agent = "agent";
+    command.message = "hello";
+    command.output = "json";
+
+    assertThat(command.call()).isZero();
+    assertThat(stderr.toString(StandardCharsets.UTF_8)).doesNotContain("MAX_ITERATIONS");
   }
 
   @Test

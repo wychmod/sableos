@@ -4,6 +4,7 @@ import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.provider.ProviderResponse;
 import com.sableos.core.react.ReActLoop;
+import com.sableos.core.run.RunStopReason;
 import com.sableos.core.session.MessageRole;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
@@ -39,7 +40,9 @@ class AgentServiceConcurrencyTest {
     SessionManager store = new InMemoryManager(row);
 
     ReActLoop loop = Mockito.mock(ReActLoop.class);
-    Mockito.when(loop.run(ArgumentMatchers.any(), ArgumentMatchers.any(), ArgumentMatchers.any()))
+    Mockito.when(
+            loop.runWithReason(
+                ArgumentMatchers.any(), ArgumentMatchers.any(), ArgumentMatchers.any()))
         .thenAnswer(
             inv -> {
               Session s = inv.getArgument(0);
@@ -48,7 +51,7 @@ class AgentServiceConcurrencyTest {
               release.await(5, TimeUnit.SECONDS);
               s.appendUserMessage(msg);
               s.appendAssistantMessage(Mockito.mock(ProviderResponse.class));
-              return "reply";
+              return new ReActLoop.ReActOutcome.Finished("reply", RunStopReason.NATURAL);
             });
 
     AgentService service = new AgentService(registry(), loop, store);

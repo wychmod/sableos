@@ -376,7 +376,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         usage,
         durationMs,
         record.partialOutputIncomplete(),
-        finished);
+        finished,
+        record.terminalReason());
   }
 
   private SingleRunError errorOf(RunRecord record) {

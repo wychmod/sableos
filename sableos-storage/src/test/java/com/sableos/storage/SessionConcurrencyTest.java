@@ -9,6 +9,7 @@ import com.sableos.core.agent.AgentService;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.react.ReActLoop;
+import com.sableos.core.run.RunStopReason;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionMessage;
@@ -111,13 +112,13 @@ class SessionConcurrencyTest {
     String sessionId = created.id();
 
     ReActLoop loop = mock(ReActLoop.class);
-    when(loop.run(any(), any(), any()))
+    when(loop.runWithReason(any(), any(), any()))
         .thenAnswer(
             invocation -> {
               Session current = invocation.getArgument(0);
               String message = invocation.getArgument(1);
               current.appendUserMessage(message);
-              return "ok";
+              return new ReActLoop.ReActOutcome.Finished("ok", RunStopReason.NATURAL);
             });
     AgentService agentService = new AgentService(registry("agent"), loop, sessionManager);
 
