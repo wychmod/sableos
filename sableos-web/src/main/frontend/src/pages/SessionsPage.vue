@@ -32,6 +32,7 @@ import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import type {
   RunEvent,
+  RunSummaryView,
   SessionMessage,
   SessionSummary,
   SessionTodoView,
@@ -99,6 +100,8 @@ const liveStatus = ref('')
 const livePartial = ref(false)
 const liveTerminalReason = ref('')
 const liveRunId = ref('')
+// 035：运行结束摘要。只取后端计数，拿不到就保持 null（不冒充 0）。
+const liveSummary = ref<RunSummaryView | null>(null)
 const cancelling = ref(false)
 
 const {
@@ -437,6 +440,7 @@ async function sendMessage(): Promise<void> {
         liveStatus.value = status.status
         livePartial.value = status.partialOutputIncomplete
         liveTerminalReason.value = status.terminalReason ?? ''
+        liveSummary.value = status.summary ?? null
         if (status.waitingRequestId) {
           await restoreWaitingForSession(sessionId)
         }
@@ -533,9 +537,31 @@ function applyLiveEvent(event: RunEvent): void {
     liveStatus.value = String(event.payload.status ?? '')
     livePartial.value = event.payload.partialOutputIncomplete === true
     liveTerminalReason.value = String(event.payload.terminalReason ?? '')
+    liveSummary.value = readSummary(event.payload.summary)
     clearInteraction()
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
+  }
+}
+
+/** 035：RUN_TERMINAL（SSE 与 JSONL 同形）里的 summary；字段缺失或类型不对时返回 null。 */
+function readSummary(raw: unknown): RunSummaryView | null {
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  const keys = [
+    'llmCallCount',
+    'attemptCount',
+    'retryCount',
+    'toolExecutedCount',
+    'toolDeniedCount',
+  ] as const
+  if (!keys.every((key) => typeof value[key] === 'number')) return null
+  return {
+    llmCallCount: value.llmCallCount as number,
+    attemptCount: value.attemptCount as number,
+    retryCount: value.retryCount as number,
+    toolExecutedCount: value.toolExecutedCount as number,
+    toolDeniedCount: value.toolDeniedCount as number,
   }
 }
 
@@ -591,6 +617,7 @@ function resetLiveProgress(): void {
   livePartial.value = false
   liveTerminalReason.value = ''
   liveRunId.value = ''
+  liveSummary.value = null
   clearInteraction()
 }
 
@@ -1066,6 +1093,7 @@ onMounted(async () => {
                 :status="liveStatus"
                 :partial="livePartial"
                 :terminal-reason="liveTerminalReason"
+                :summary="liveSummary"
                 :cancelling="cancelling"
                 @cancel="cancelLiveRun"
               />

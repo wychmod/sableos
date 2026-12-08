@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sableos.core.run.RunEvent;
+import com.sableos.core.run.RunSummary;
 import com.sableos.core.run.SingleRunError;
 import com.sableos.core.run.SingleRunOutput;
 import com.sableos.core.run.SingleRunOutputFormat;
@@ -19,6 +20,9 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>JSON 字段集合固定，缺失值为 {@code null} 也显式输出（绝不使用 NON_NULL）；JSONL 每行立即 flush，且只允许一条 {@code
  * RUN_TERMINAL}。并发工具事件由 {@link ReentrantLock} 串行化，锁内只做内存格式化与小段 IO。
+ *
+ * <p>035：JSON 增加第 13 个字段 {@code summary}（运行摘要）；JSONL 的唯一 {@code RUN_TERMINAL} 负载里由 {@code
+ * DefaultSingleRunService} 注入同一个摘要；TEXT 模式把摘要写成 stderr 的一行，stdout 仍只有正文。
  */
 public final class SingleRunOutputWriter {
 
@@ -83,6 +87,12 @@ public final class SingleRunOutputWriter {
     }
   }
 
+  /**
+   * TEXT 模式：stdout 仍只承载正文（机器可读约定不变），运行摘要走 stderr 的一行可读文本。
+   *
+   * <p>摘要不是「正文」，混进 stdout 会破坏 `reply | ...` 这类管道用法，因此与日志同路：显式写到 {@link System#err}， 不经过本类注入的 {@code
+   * out}（调用方常把 {@code out} 指向 stdout，而 stderr 由命令行自己分流）。
+   */
   private void writeText(SingleRunOutput output) {
     if (output == null || !STATUS_COMPLETED.equals(output.status())) {
       return;
@@ -98,6 +108,27 @@ public final class SingleRunOutputWriter {
     } finally {
       writeLock.unlock();
     }
+    writeSummaryLine(output.summary());
+  }
+
+  /** 运行结束处的单行摘要；无摘要（审计不可用）时不打印，避免伪造零值。 */
+  private void writeSummaryLine(RunSummary summary) {
+    if (summary == null) {
+      return;
+    }
+    String line =
+        "[运行摘要] 模型调用 "
+            + summary.llmCallCount()
+            + " 次，尝试 "
+            + summary.attemptCount()
+            + " 次，重试 "
+            + summary.retryCount()
+            + " 次，工具实际执行 "
+            + summary.toolExecutedCount()
+            + " 次，执行前拒绝 "
+            + summary.toolDeniedCount()
+            + " 次";
+    System.err.println(line);
   }
 
   private void writeJson(SingleRunOutput output) {
@@ -132,9 +163,25 @@ public final class SingleRunOutputWriter {
     } else {
       node.set("usage", usageNode(output.usage()));
     }
+    if (output.summary() == null) {
+      node.putNull("summary");
+    } else {
+      node.set("summary", summaryNode(output.summary()));
+    }
     node.put("durationMs", output.durationMs());
     node.put("partialOutputIncomplete", output.partialOutputIncomplete());
     putInstant(node, "finishedAt", output.finishedAt());
+    return node;
+  }
+
+  /** 035：五项运行摘要，字段名与 web 的 {@code RunSummaryView} 一致。 */
+  private ObjectNode summaryNode(RunSummary summary) {
+    ObjectNode node = mapper.createObjectNode();
+    node.put("llmCallCount", summary.llmCallCount());
+    node.put("attemptCount", summary.attemptCount());
+    node.put("retryCount", summary.retryCount());
+    node.put("toolExecutedCount", summary.toolExecutedCount());
+    node.put("toolDeniedCount", summary.toolDeniedCount());
     return node;
   }
 

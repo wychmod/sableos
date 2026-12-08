@@ -9,6 +9,15 @@ export interface RunEvent {
   payload: Record<string, unknown>
 }
 
+// 035：按 runId 的五项计数，口径见后端 RunSummary（REAL 只代表真正进入工具 execute()）。
+export interface RunSummaryView {
+  llmCallCount: number
+  attemptCount: number
+  retryCount: number
+  toolExecutedCount: number
+  toolDeniedCount: number
+}
+
 export interface RunStatusView {
   runId: string
   sessionId: string
@@ -19,6 +28,7 @@ export interface RunStatusView {
   partialOutputIncomplete: boolean
   waitingRequestId?: string | null
   activeElapsedMs?: number
+  summary?: RunSummaryView | null
 }
 
 export interface ApiEnvelope<T> {

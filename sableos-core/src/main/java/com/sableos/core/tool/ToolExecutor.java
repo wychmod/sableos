@@ -329,9 +329,10 @@ public final class ToolExecutor {
           sessionId, call, toolCallId, result, start, ToolExecutionMode.DENIED);
     }
     if (tool == null) {
+      // 035：「工具不存在」没有进入 execute()，必须落 NOT_EXECUTED，否则按 REAL 统计实际执行次数会多算。
       ToolResult result = ToolResult.failure(UNKNOWN_TOOL_PREFIX + call.name(), false);
       return finishWithoutExecution(
-          sessionId, call, toolCallId, result, start, ToolExecutionMode.REAL);
+          sessionId, call, toolCallId, result, start, ToolExecutionMode.NOT_EXECUTED);
     }
 
     // 对外动作白名单校验在工具入口完成（20 节接线、24 节 WhitelistSandbox 实现）：
@@ -341,9 +342,10 @@ public final class ToolExecutor {
     try {
       input = parseArguments(call.argumentsJson());
     } catch (JsonProcessingException e) {
+      // 035：入参解析失败同样未进入 execute()，落 NOT_EXECUTED（仍是失败审计与可重试原因）。
       ToolResult result = ToolResult.failure(PARSE_FAILURE_PREFIX + e.getOriginalMessage(), true);
       return finishWithoutExecution(
-          sessionId, call, toolCallId, result, start, ToolExecutionMode.REAL);
+          sessionId, call, toolCallId, result, start, ToolExecutionMode.NOT_EXECUTED);
     }
 
     if (runPreHooks && unattended(RunContext.current())) {
@@ -585,8 +587,9 @@ public final class ToolExecutor {
     ToolResult result;
     ToolExecutionMode mode;
     if (interaction.status() == InteractionStatus.ANSWERED) {
+      // 035：ask_user 的答复回填只是一条结果，没有进入任何工具的 execute()，不能算作实际执行。
       result = ToolResult.success(answerText(interaction));
-      mode = ToolExecutionMode.REAL;
+      mode = ToolExecutionMode.NOT_EXECUTED;
     } else if (interaction.status() == InteractionStatus.DENIED) {
       result = ToolResult.failure(denialMessage(interaction), false);
       mode = ToolExecutionMode.DENIED;

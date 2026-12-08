@@ -144,7 +144,7 @@ class ToolExecutorTest {
   }
 
   @Test
-  @DisplayName("未注册工具名按失败处理、不抛异常（FR-008）")
+  @DisplayName("未注册工具名按失败处理、不抛异常（FR-008）；035 起落 NOT_EXECUTED 而非 REAL")
   void execute_unknownToolName_failsWithoutThrowing() {
     when(toolCatalog.find("nope")).thenReturn(null);
 
@@ -156,7 +156,8 @@ class ToolExecutorTest {
     assertThat(entry.toolName()).isEqualTo("nope");
     assertThat(entry.success()).isFalse();
     assertThat(entry.errorMessage()).contains("nope");
-    assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.REAL);
+    // 035 FR-006：工具不存在没有进入 execute()，不能记作实际执行。
+    assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.NOT_EXECUTED);
   }
 
   @Test
@@ -174,6 +175,8 @@ class ToolExecutorTest {
     assertThat(entry.inputJson()).isEqualTo("{not-json");
     assertThat(entry.success()).isFalse();
     assertThat(entry.errorMessage()).contains("解析失败");
+    // 035 FR-006：参数校验失败提前返回，未进入 execute()。
+    assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.NOT_EXECUTED);
   }
 
   @Test

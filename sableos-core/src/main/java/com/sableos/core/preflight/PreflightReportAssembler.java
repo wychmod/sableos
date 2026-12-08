@@ -283,14 +283,20 @@ public final class PreflightReportAssembler {
     return (record.toolCallId() == null ? "" : record.toolCallId()) + "\u0000" + record.id();
   }
 
+  /**
+   * 读历史审计里的执行方式。
+   *
+   * <p>035：缺列 / 无法识别的旧值按 {@link ToolExecutionMode#NOT_EXECUTED} 处理——报告里「真实执行」只认明确的 {@code
+   * REAL}，不把未知一律乐观算作执行过。
+   */
   private static ToolExecutionMode parseMode(String value) {
     if (value == null || value.isBlank()) {
-      return ToolExecutionMode.REAL;
+      return ToolExecutionMode.NOT_EXECUTED;
     }
     try {
       return ToolExecutionMode.valueOf(value.trim());
     } catch (IllegalArgumentException unknown) {
-      return ToolExecutionMode.REAL;
+      return ToolExecutionMode.NOT_EXECUTED;
     }
   }
 

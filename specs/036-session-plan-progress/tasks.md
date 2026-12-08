@@ -33,6 +33,38 @@
 
 - [ ] T013 管理台：多轮任务清单实时更新、清空空态、切换无残留、归档可回看。
 - [ ] T014 Agent：写入部分完成计划 → 重启进程 → 继续同一会话 → 读回原清单并接着做。
-- [ ] T015 场景：跨文件分析 / 首次查找失败改走替代 / 简单查询，三种表现符合 FR-010 ~ FR-013。
+- [ ] T015 场景：[跨文件分析验收案例](#51-t015-跨文件分析验收案例) / 首次查找失败改走替代 / 简单查询，三种表现符合 FR-010 ~ FR-013。
 - [ ] T016 全量 `mvn -B clean verify` 全绿；`vue-tsc` 零错误；`static/admin/**` 由协调者重建后核对。
 - [ ] T017 更新 `docs/reports/SableOS-阶段一待办与-PRD-核查.md` §6.7 的勾选与落点，并在 `spec.md` 状态改为 Implemented。
+
+### 5.1 T015 跨文件分析验收案例
+
+> 会话任务计划与进度 · US3 · P3 · 人工端到端验收。覆盖 [FR-010、FR-011 和 SC-003](./spec.md#requirements) 的跨文件分析场景。本案例待执行。
+
+**前置条件与测试数据。** 启动被测版本，在新会话使用已应用 US3 计划约定的 Agent。该 Agent 能读取本次检出的 SableOS 源码，并已获准使用 `grep`、`glob`、`read_file`、`todo_write`。记下源码提交和模型，以同一提交的注册工具 Schema、实现和测试作为答案基准。
+
+**执行步骤**
+
+1. 在该会话提交以下问题。
+
+   ```text
+   请在当前 SableOS 仓库中比较 grep、glob、read_file、todo_write 四个工具。逐项列出顶层必填和可选参数，说明 read_file 省略 offset 或 limit 时的行为、limit 超过上限时的行为，以及 todo_write 如何更新清单。给出每项结论对应的源码路径与行号。只做分析，源码无需改动。
+   ```
+
+2. 记录 `runId` 和 `sessionId`，按工具调用顺序查看会话里的 `TOOL` 结果。用 `/api/v1/runs/{runId}/audit` 核实实际工具调用，用 `/api/v1/sessions/{sessionId}/todos` 核实最终清单。
+3. 从 `/api/v1/tools` 获取注册工具的 `inputSchema`，核对回答的顶层 `required`，再用源码和已有边界测试核对默认值及执行行为。
+
+**预期答案**
+
+| 工具 | 顶层必填参数 | 顶层可选参数与行为 |
+| --- | --- | --- |
+| `grep` | `pattern`、`path` | 无可选参数。`path` 可为文件或目录，按正则搜索文件内容。 [FileTools.java](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L297) |
+| `glob` | `pattern`、`path` | 无可选参数。`path` 为目录，按通配模式查找文件路径。 [FileTools.java](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L325) |
+| `read_file` | `path` | `offset` 可选，默认从第 1 行开始。`limit` 可选，默认最多返回 2000 行，超过 2000 时按 2000 处理。 [FileTools.java](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L101) · [上限回归用例](../../sableos-tool/src/test/java/com/sableos/tool/builtin/FileToolsTest.java#L180) |
+| `todo_write` | `todos` | 无可选参数。每次传完整清单，按当前会话全量替换，空数组清空。 [TodoTools.java](../../sableos-tool/src/main/java/com/sableos/tool/builtin/TodoTools.java#L57) |
+
+**通过条件**
+
+- Agent 在查文件前实际调用 `todo_write`，计划覆盖定位定义、读取参数、比较核对。每一步写清动作和可检查的完成依据。
+- 调用记录显示已取得四个工具的定义，完成依据出现后才通过 `todo_write` 将对应步骤标为 `completed`。最终清单由会话接口读回。
+- 回答与上表一致，所引源码位置能核实结论。计划、调用和答案三项都通过才算验收通过。以证据和状态更新的先后为准，允许工具调用合并或调整顺序。

@@ -170,10 +170,16 @@ class PreflightPolicyTest {
         fixture.execute("notify", "{\"content\":\"北京 4°C\",\"channel\":\"lesson31-weather\"}");
 
     assertThat(first.success()).isTrue();
+    // 第二次是重复调用：闸口在同一次运行内去重，落 SKIPPED。这才是在后的一行审计。
     assertThat(second.content()).contains("[PREFLIGHT:SKIPPED]");
     assertThat(fixture.deliveryPort.calls()).isEqualTo(1);
     assertThat(fixture.store.delivery(RUN_ID).status()).isEqualTo(TestDeliveryStatus.DELIVERED);
     assertThat(fixture.store.delivery(RUN_ID).targetAlias()).isEqualTo("weather-test");
+    assertThat(fixture.lastAudit().executionMode()).isEqualTo(ToolExecutionMode.SKIPPED);
+    // 035：首次的真实投递由试跑闸口完成、未经过 notify 工具 execute()，同样不计入实际执行次数。
+    assertThat(fixture.auditor.entries())
+        .extracting(ToolInvocationAuditEntry::executionMode)
+        .containsExactly(ToolExecutionMode.NOT_EXECUTED, ToolExecutionMode.SKIPPED);
   }
 
   @Test

@@ -15,21 +15,21 @@
 - [ ] T003 [US1] `ReActOutcome.Finished` 增加结构化停止原因（`RunStopReason`：`NATURAL` / `MAX_ITERATIONS`），两处构造点分别传值；保留只带 `reply` 的兼容构造器，避免破坏既有调用方。
 - [ ] T004 [US1] `RunCoordinator.complete()` 接受停止原因并写入 `terminalReason`；取值为 `COMPLETED`（自然）与 `MAX_ITERATIONS`（轮数上限）。取消 / 超时 / 失败路径**不得改动**。
 - [ ] T005 [US1] CLI（`chat` 与 `sableos run`）与管理台运行结果处展示该原因；前端 `RunStatusView` 类型已含 `terminalReason`，只补展示逻辑与文案。
-- [ ] T006 [US1] 测试：正常答完、达到轮数上限、取消、超时四种路径各一条，断言 `terminalReason` 取值与 `RUN_TERMINAL` 唯一性。
+- [ ] T006 [US1] 测试：覆盖正常答完、达到轮数上限、取消和超时。最后一个允许的模型轮次返回不带工具请求的回答时，终态仍为正常完成。断言 `terminalReason` 取值与 `RUN_TERMINAL` 唯一性。
 
 ## 3. US2 — 按 runId 看运行摘要（P2，FR-005 ~ FR-008）
 
 - [ ] T007 [US2] core 新增 `RunSummary` 值对象（`runId` / `llmCallCount` / `attemptCount` / `retryCount` / `toolExecutedCount` / `toolDeniedCount`）与聚合口。
-- [ ] T008 [US2] 实现聚合：从 `llm_calls` 与 `tool_invocations` 按 `runId` 汇总；`attemptCount` 取 `attempt_index` 最大值或按行计数（二者取一并在 Javadoc 写明），`retryCount = attemptCount - 1`（下限 0）；`toolExecutedCount` 必须排除「工具不存在 / 参数校验失败 / 授权拒绝 / Hook 拒绝」。
+- [ ] T008 [US2] 按 `runId` 汇总 `llm_calls` 和 `tool_invocations`。`attemptCount` 按实际模型请求的审计记录逐条计数，包含失败的尝试。`attempt_index` 在每个模型步骤从 1 开始，结合 `attempt_index` 和 `recovery_action` 逐条识别实际重试，并在 Javadoc 说明统计口径。`toolExecutedCount` 只统计实际进入 `execute()` 的调用。
 - [ ] T009 [US2] 运行终态后暴露摘要（core 端口 + web 端点或并入既有 run 查询；CLI 与管理台消费）。
-- [ ] T010 [US2] 测试：构造一次含模型重试 + 工具执行 + 授权拒绝的运行，逐项核对五个计数；补一条「工具不存在不计入」的用例。
+- [ ] T010 [US2] 测试：同一运行的两个模型步骤各因限流重试一次，断言共 4 次模型尝试、2 次重试。加入工具实际执行和授权拒绝，按审计逐项核对五个计数。另用未知工具验证实际执行数为 0。
 
 ## 4. US3 — 连续重复失败的只读工具提前收尾（P3，FR-009 ~ FR-013）
 
 - [ ] T011 [US3] core 新增运行内重复失败状态（按 `toolName` + 参数指纹 + 失败类别计连续次数），参数指纹复用 022 的 `paramsHash` 口径。
 - [ ] T012 [US3] `ReActLoop` 在工具结果回填后判定阈值；达到即停止并产生可识别的终态原因，携带工具调用 ID 与**脱敏后**的失败摘要。
 - [ ] T013 [US3] `Profile` 增加第 14 个组件（重复失败配置：`enabled` 默认 false + 阈值），保留既有构造器重载；`AgentLoader` 解析 `AGENT.md` 对应字段。
-- [ ] T014 [US3] 测试：重复失败 `grep` 触发停止；更换条件 / 工具成功 / 并发运行独立计数各自一条。
+- [ ] T014 [US3] 测试：用连续返回同类失败的 `grep` 触发停止，终态可回查最后一次失败。阈值前换搜索条件应继续执行，计数从新条件重新开始。另覆盖更换工具、中途成功和并发运行独立计数。
 
 ## 5. 装配、文档与验收
 

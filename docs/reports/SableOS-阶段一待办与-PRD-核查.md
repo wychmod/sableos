@@ -221,14 +221,15 @@ flowchart LR
 
 ### 6.6 Agent 运行收尾与工具调用诊断
 
-> 来自 Agent Loop 课件对照。建议先交付停止原因，再增加运行摘要。重复失败停止从只读工具开始验证，按 Agent 启用。 [课程参考](https://aicodex.cc/student/lesson/26218de5-12a4-4620-b826-292f8022a627)
+> 来自 Agent Loop 课件对照。建议先交付停止原因，再增加运行摘要。重复失败停止从只读工具开始验证，按 Agent 启用。 [循环基础](https://aicodex.cc/student/lesson/26218de5-12a4-4620-b826-292f8022a627) · [继续与停止](https://aicodex.cc/student/lesson/10fc406e-ab85-42fa-a674-9ebac6e5aadb) · [035 实施待办](../../specs/035-run-outcome-tool-diagnostics/tasks.md)
 
 - [ ] **优先补齐结构化停止原因。** `ReActLoop` 正常答完和达到轮数上限目前都可沿 `Finished` 路径得到 `terminalReason=COMPLETED`。沿现有 `terminalReason` 字段和 `RUN_TERMINAL` 事件传递具体原因，CLI 和管理台据此区分正常收尾与达到轮数上限。 [循环收尾](../../sableos-core/src/main/java/com/sableos/core/react/ReActLoop.java#L234) · [运行终态](../../sableos-core/src/main/java/com/sableos/core/run/RunCoordinator.java#L561)
-  - 验收时分别触发正常答完、达到轮数上限、取消和超时，检查运行详情与终态事件能区分原因，每次运行只发布一个终态。
+  - 验收覆盖正常答完、达到轮数上限、取消和超时。最后一个允许的模型轮次若已给出回答且没有工具请求，应记为正常完成。检查运行详情与终态事件一致，每次运行只发布一个终态。
 - [ ] **按 `runId` 显示运行摘要。** 复用模型和工具审计，汇总模型尝试次数、重试次数、工具实际执行次数和执行前拒绝次数。在 CLI 和管理台的运行结束处展示。工具计数以实际进入 `execute()` 为准，现有 `REAL` 审计也可能来自参数校验等提前返回的分支。 [运行审计读取](../../sableos-storage/src/main/java/com/sableos/storage/JpaRunAuditReader.java#L28) · [工具执行边界](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutor.java#L331)
-  - 验收时在同一运行中加入模型重试、工具实际执行和授权拒绝，检查摘要与明细一致，拒绝与其他执行前失败均不计入实际执行次数。
+  - 验收时让同一次运行的两个模型步骤各因限流重试一次，确认共 4 次模型尝试、2 次重试，并核对工具实际执行和授权拒绝的明细。`attempt_index` 在每个步骤从 1 开始，按审计逐条汇总失败尝试和实际发生的重试。
 - [ ] **对连续重复失败的只读工具提前收尾。** 在单次运行中，识别同一工具、等价参数连续返回同一种失败的情况。按配置达到阈值后停止，并在终态关联工具调用 ID 和脱敏失败摘要。 [结构化工具结果](../../sableos-core/src/main/java/com/sableos/core/tool/ToolResult.java#L11)
-  - 验收时用重复失败的 `grep` 触发停止，再覆盖更换搜索条件、工具成功和并发运行各自独立计数的情形。
+  - 验收时用相同 `grep` 请求连续返回同类失败触发停止，确认终态可回查最后一次失败。达到阈值前换搜索条件时应继续，计数从新条件重新开始。另覆盖更换工具、中途成功以及并发运行独立计数。
+  - 后续评估用工具调用记录观察 `A → B → A → B → A` 模式，核对命中是否确实停滞，并把正常回查纳入样例，再决定是否启用提前停止。
 
 ### 6.7 会话任务计划与进度
 

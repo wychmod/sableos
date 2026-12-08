@@ -29,7 +29,8 @@ public final class ToolInvocationFileChangeAuditSink implements FileChangeAuditS
             entry.sessionId(),
             entry.runId(),
             entry.toolCallId(),
-            ToolExecutionMode.REAL,
+            // 035：回退审计行不是一次工具 execute()，落 NOT_EXECUTED 以免计入「工具实际执行次数」。
+            ToolExecutionMode.NOT_EXECUTED,
             entry.toolName(),
             inputJson(entry),
             resultJson(entry),

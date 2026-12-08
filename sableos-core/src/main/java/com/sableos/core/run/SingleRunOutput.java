@@ -3,7 +3,10 @@ package com.sableos.core.run;
 import java.time.Instant;
 
 /**
- * {@code --output json} 的固定 12 字段终态视图。
+ * {@code --output json} 的终态视图。
+ *
+ * <p>035 起在既有 12 字段之外追加第 13 个字段 {@code summary}（{@link RunSummary}）：已受理运行的五项计数，拒绝类结果为 {@code
+ * null}。字段总数固定，缺失值显式输出 {@code null}。
  *
  * @param status COMPLETED / FAILED / TIMED_OUT / CANCELLED / REJECTED
  * @param exitCode 进程退出码
@@ -17,7 +20,8 @@ import java.time.Instant;
  * @param durationMs 端到端耗时（毫秒）
  * @param partialOutputIncomplete 非完成态且曾产生 TEXT_DELTA 时为 true
  * @param finishedAt 终态时间
- * @param terminalReason 035：运行终态原因。只用于 CLI 诊断与展示，<b>不进 {@code --output json} 的 12 字段契约</b>
+ * @param terminalReason 035：运行终态原因。只用于 CLI 诊断与展示
+ * @param summary 035：已受理运行的五项计数；前置拒绝或审计不可用时为 null
  */
 public record SingleRunOutput(
     String status,
@@ -32,24 +36,10 @@ public record SingleRunOutput(
     long durationMs,
     boolean partialOutputIncomplete,
     Instant finishedAt,
-    String terminalReason) {
+    String terminalReason,
+    RunSummary summary) {
 
-  /**
-   * 035 之前的 12 参兼容构造：终态原因按 {@code status} 推导，保证既有调用方与测试无需改动。
-   *
-   * @param status 运行终态名
-   * @param exitCode 进程退出码
-   * @param agent 目标 Agent 名
-   * @param runId 运行标识
-   * @param sessionId 会话标识
-   * @param traceId 链路标识
-   * @param reply 完成态答复
-   * @param error 非完成态公开错误
-   * @param usage 三态用量
-   * @param durationMs 端到端耗时
-   * @param partialOutputIncomplete 输出是否不完整
-   * @param finishedAt 终态时间
-   */
+  /** 033 既有构造兼容（无终态原因、无运行摘要）。 */
   public SingleRunOutput(
       String status,
       int exitCode,
@@ -76,7 +66,44 @@ public record SingleRunOutput(
         durationMs,
         partialOutputIncomplete,
         finishedAt,
-        status);
+        status,
+        null);
+  }
+
+  /**
+   * 035 US1 阶段的 13 参兼容构造：只有终态原因、没有运行摘要。
+   *
+   * <p>US1 与 US2 各自扩展了这一个 record，合并时保留两条兼容路径，避免任何一侧的调用方被迫改动。
+   */
+  public SingleRunOutput(
+      String status,
+      int exitCode,
+      String agent,
+      String runId,
+      String sessionId,
+      String traceId,
+      String reply,
+      SingleRunError error,
+      SingleRunUsage usage,
+      long durationMs,
+      boolean partialOutputIncomplete,
+      Instant finishedAt,
+      String terminalReason) {
+    this(
+        status,
+        exitCode,
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        reply,
+        error,
+        usage,
+        durationMs,
+        partialOutputIncomplete,
+        finishedAt,
+        terminalReason,
+        null);
   }
 
   /** 前置校验拒绝视图。 */

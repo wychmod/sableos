@@ -321,7 +321,8 @@ class FileChangeMigrationAndStoreTest {
               SESSION_ID,
               RUN_A,
               "call-" + toolName,
-              ToolExecutionMode.REAL,
+              // 035：这些是外部 / shell 工具的审计行；执行方式不影响未覆盖探测，用 NOT_EXECUTED 表示非文件提交器路径。
+              ToolExecutionMode.NOT_EXECUTED,
               toolName,
               "{}",
               "{}",

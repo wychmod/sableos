@@ -136,6 +136,12 @@ class DefaultSingleRunServiceTest {
     assertThat(events).hasSize(1);
     assertThat(events.get(0).payload()).containsEntry("reply", "world");
     assertThat(events.get(0).payload()).containsKey("usage");
+    // 035：摘要与 usage 同源，随唯一 RUN_TERMINAL 一起下发。
+    assertThat(output.summary()).isNotNull();
+    assertThat(output.summary().llmCallCount()).isEqualTo(1);
+    assertThat(output.summary().attemptCount()).isEqualTo(1);
+    assertThat(output.summary().retryCount()).isZero();
+    assertThat(events.get(0).payload()).containsKey("summary");
     verify(sessions)
         .openOwned(
             "cli-run",
@@ -269,6 +275,22 @@ class DefaultSingleRunServiceTest {
     assertThat(output.status()).isEqualTo("FAILED");
     assertThat(output.exitCode()).isEqualTo(1);
     assertThat(output.error().code()).isEqualTo(SingleRunError.UNATTENDED_INTERACTION_UNSUPPORTED);
+  }
+
+  @Test
+  // 035：运行行完全不可见时没有可归属的审计，摘要保持 null——不伪造零值，也不在终态负载里塞空摘要。
+  void failAfterAcceptWithoutVisibleRunOmitsSummary() {
+    when(agentService.process(session, "hello")).thenReturn("");
+    when(coordinator.find(RUN_ID)).thenReturn(java.util.Optional.empty());
+    List<RunEvent> events = new ArrayList<>();
+
+    SingleRunOutput output =
+        service.execute(request("hello", null), new CancellationToken(), events::add);
+
+    assertThat(output.status()).isEqualTo("FAILED");
+    assertThat(output.summary()).isNull();
+    assertThat(events).hasSize(1);
+    assertThat(events.get(0).payload()).doesNotContainKey("summary");
   }
 
   @Test

@@ -57,6 +57,9 @@ public final class RunCoordinator implements AutoCloseable {
   private volatile boolean open = true;
   private volatile InteractionPolicy configuredPolicy = InteractionPolicy.defaults();
 
+  /** 035：唯一 RUN_TERMINAL 负载里附带的运行摘要；null 表示未装配（如轻量单测），此时负载不带 summary。 */
+  private volatile RunSummaryReader summaryReader;
+
   public RunCoordinator(
       RunStore store,
       RunEventBus bus,
@@ -121,6 +124,18 @@ public final class RunCoordinator implements AutoCloseable {
   /** 本进程的默认运行预算；030 试跑据此取与 60 秒中的较小值。 */
   public Duration defaultTimeout() {
     return defaultTimeout;
+  }
+
+  /**
+   * 035：安装运行摘要读取口，让唯一 {@code RUN_TERMINAL} 负载自带五项计数，消费方无需再查审计接口。
+   *
+   * <p>{@code RunCoordinator} 在 core，摘要读取口也在 core（{@link RunSummaryReader}），因此不越过依赖方向； 未安装时终端负载不含
+   * {@code summary} 键，行为与 034 及以前一致。
+   *
+   * @param reader 按 runId 汇总的执行器；null 时清除
+   */
+  public void installRunSummaryReader(RunSummaryReader reader) {
+    this.summaryReader = reader;
   }
 
   /**
@@ -657,7 +672,21 @@ public final class RunCoordinator implements AutoCloseable {
         synthetic,
         Math.max(record.lastSeq(), 1),
         RunEventType.RUN_TERMINAL,
-        terminalPayload(record));
+        terminalPayload(record, summaryOf(record.runId())));
+  }
+
+  /** 035：读取摘要；读取失败不影响终态发布，摘要退化为 null。 */
+  private RunSummary summaryOf(String runId) {
+    RunSummaryReader reader = summaryReader;
+    if (reader == null) {
+      return null;
+    }
+    try {
+      return reader.readByRunId(runId);
+    } catch (RuntimeException unavailable) {
+      LOG.warn("运行摘要读取失败（终态照常发布）：runId={}", safe(runId));
+      return null;
+    }
   }
 
   @Override
@@ -732,7 +761,8 @@ public final class RunCoordinator implements AutoCloseable {
         won = false;
       }
       if (won) {
-        RunEvent terminal = event(run, seq, RunEventType.RUN_TERMINAL, terminalPayload(record));
+        RunEvent terminal =
+            event(run, seq, RunEventType.RUN_TERMINAL, terminalPayload(record, summaryOf(runId)));
         bus.publish(terminal);
         LOG.info(
             "运行终态：runId={} status={} reason={}", safe(runId), safe(status.name()), safe(reason));
@@ -844,13 +874,17 @@ public final class RunCoordinator implements AutoCloseable {
     return payload;
   }
 
-  private static Map<String, Object> terminalPayload(RunRecord record) {
+  private static Map<String, Object> terminalPayload(RunRecord record, RunSummary summary) {
     Map<String, Object> payload = new LinkedHashMap<>();
     payload.put("status", record.status().name());
     payload.put("terminalReason", record.terminalReason());
     payload.put("errorMessage", record.errorMessage());
     payload.put("partialOutputIncomplete", record.partialOutputIncomplete());
     payload.put("finishedAt", record.finishedAt() == null ? null : record.finishedAt().toString());
+    if (summary != null) {
+      // 035：摘要只增不改既有 5 个键，消费方按需读取。
+      payload.put("summary", summary);
+    }
     return payload;
   }
 
