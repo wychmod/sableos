@@ -26,6 +26,7 @@ import com.sableos.web.api.dto.LlmCallAuditView;
 import com.sableos.web.api.dto.RunAuditView;
 import com.sableos.web.api.dto.RunCancelView;
 import com.sableos.web.api.dto.RunStatusView;
+import com.sableos.web.api.dto.RunSummaryView;
 import com.sableos.web.api.dto.StartRunRequest;
 import com.sableos.web.api.dto.ToolInvocationAuditView;
 import com.sableos.web.common.ApiResponse;
@@ -62,6 +63,7 @@ public class RunApiController {
   private final RunCoordinator coordinator;
   private final RunEventBus bus;
   private final RunAuditReader auditReader;
+  private final com.sableos.core.run.RunSummaryReader summaryReader;
   private final AccessAuthorizer authorizer;
   private final InteractionService interactionService;
   private final AsyncTaskExecutor executor;
@@ -76,6 +78,7 @@ public class RunApiController {
       RunCoordinator coordinator,
       RunEventBus bus,
       RunAuditReader auditReader,
+      com.sableos.core.run.RunSummaryReader summaryReader,
       AccessAuthorizer authorizer,
       InteractionService interactionService,
       @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
@@ -88,6 +91,10 @@ public class RunApiController {
     this.coordinator = coordinator;
     this.bus = bus;
     this.auditReader = auditReader;
+    this.summaryReader =
+        summaryReader == null
+            ? new com.sableos.core.run.AuditRunSummaryReader(auditReader)
+            : summaryReader;
     this.authorizer = authorizer;
     this.interactionService = interactionService;
     this.executor = executor;
@@ -308,7 +315,17 @@ public class RunApiController {
         text(record.deadlineAt()),
         text(record.finishedAt()),
         record.waitingRequestId(),
-        coordinator.activeElapsedMs(record.runId()));
+        coordinator.activeElapsedMs(record.runId()),
+        summaryOf(record.runId()));
+  }
+
+  /** 035：运行摘要。审计读取失败不让状态查询整体失败——摘要退化为 {@code null}，状态字段照常返回。 */
+  private RunSummaryView summaryOf(String runId) {
+    try {
+      return RunSummaryView.from(summaryReader.readByRunId(runId));
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
   }
 
   private static LlmCallAuditView toLlm(RunAuditReader.LlmCallAuditRecord call) {

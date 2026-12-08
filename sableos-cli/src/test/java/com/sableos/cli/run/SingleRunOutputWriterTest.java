@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.run.RunEvent;
 import com.sableos.core.run.RunEventType;
+import com.sableos.core.run.RunSummary;
 import com.sableos.core.run.SingleRunError;
 import com.sableos.core.run.SingleRunOutput;
 import com.sableos.core.run.SingleRunOutputFormat;
@@ -25,7 +26,7 @@ class SingleRunOutputWriterTest {
   private static final Instant FINISHED = Instant.parse("2026-12-03T10:15:31.005Z");
 
   @Test
-  void jsonAlwaysEmitsAllTwelveFieldsAndDistinguishesNullFromZero() throws Exception {
+  void jsonAlwaysEmitsAllThirteenFieldsAndDistinguishesNullFromZero() throws Exception {
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     SingleRunOutputWriter writer =
         new SingleRunOutputWriter(new PrintStream(bytes, true, StandardCharsets.UTF_8));
@@ -45,10 +46,11 @@ class SingleRunOutputWriterTest {
                 120, null, 120, 0, null, 1, List.of("completionTokens", "cacheWriteTokens")),
             428L,
             false,
-            FINISHED));
+            FINISHED,
+            new RunSummary("run_1", 4, 4, 2, 1, 1)));
 
     JsonNode json = MAPPER.readTree(bytes.toString(StandardCharsets.UTF_8));
-    assertThat(json.size()).isEqualTo(12);
+    assertThat(json.size()).isEqualTo(13);
     assertThat(json.has("error")).isTrue();
     assertThat(json.get("error").isNull()).isTrue();
     assertThat(json.get("reply").asText()).isEqualTo("done");
@@ -88,6 +90,7 @@ class SingleRunOutputWriterTest {
     assertThat(json.get("sessionId").isNull()).isTrue();
     assertThat(json.get("traceId").isNull()).isTrue();
     assertThat(json.get("usage").isNull()).isTrue();
+    assertThat(json.get("summary").isNull()).isTrue();
     assertThat(json.get("error").get("code").asText()).isEqualTo("AGENT_NOT_FOUND");
   }
 

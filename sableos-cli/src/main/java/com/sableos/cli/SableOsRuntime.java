@@ -256,4 +256,18 @@ public class SableOsRuntime {
       HookExecutionRepository repository, PlatformTransactionManager transactionManager) {
     return new JpaHookExecutionAuditor(repository, transactionManager);
   }
+
+  /**
+   * 035：按 runId 的运行摘要。创建时即装进唯一的 {@link RunCoordinator}，让每次运行的 {@code RUN_TERMINAL} 负载自带五项计数 （SSE /
+   * JSONL / CLI 消费方无需再查审计接口）。
+   */
+  @Bean
+  public com.sableos.core.run.RunSummaryReader runSummaryReader(
+      com.sableos.core.run.RunAuditReader runAuditReader,
+      com.sableos.core.run.RunCoordinator runCoordinator) {
+    com.sableos.core.run.RunSummaryReader reader =
+        new com.sableos.core.run.AuditRunSummaryReader(runAuditReader);
+    runCoordinator.installRunSummaryReader(reader);
+    return reader;
+  }
 }

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import MarkdownMessage from './MarkdownMessage.vue'
 import { t } from '../i18n'
+import type { RunSummaryView } from '../types/api'
 
 export interface ToolProgress {
   toolCallId: string
@@ -18,6 +19,8 @@ const props = defineProps<{
   status: string
   partial: boolean
   cancelling: boolean
+  // 035：运行结束处的摘要；未拿到（审计不可用或尚未收敛）时为 null，不展示也不伪造零值。
+  summary?: RunSummaryView | null
 }>()
 
 const emit = defineEmits<{
@@ -64,6 +67,28 @@ const statusLabel = computed(() => {
         <span v-if="tool.summary">{{ tool.summary }}</span>
       </li>
     </ul>
+    <dl v-if="summary" class="run-progress__summary">
+      <div>
+        <dt>{{ t('模型调用') }}</dt>
+        <dd class="mono">{{ summary.llmCallCount }}</dd>
+      </div>
+      <div>
+        <dt>{{ t('尝试') }}</dt>
+        <dd class="mono">{{ summary.attemptCount }}</dd>
+      </div>
+      <div>
+        <dt>{{ t('重试') }}</dt>
+        <dd class="mono">{{ summary.retryCount }}</dd>
+      </div>
+      <div>
+        <dt>{{ t('工具实际执行') }}</dt>
+        <dd class="mono">{{ summary.toolExecutedCount }}</dd>
+      </div>
+      <div>
+        <dt>{{ t('执行前拒绝') }}</dt>
+        <dd class="mono">{{ summary.toolDeniedCount }}</dd>
+      </div>
+    </dl>
   </section>
 </template>
 
@@ -99,5 +124,24 @@ const statusLabel = computed(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.run-progress__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 12px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line, #d7d2c8);
+}
+
+.run-progress__summary dt {
+  font-size: 12px;
+  color: var(--muted, #6b655c);
+}
+
+.run-progress__summary dd {
+  margin: 2px 0 0;
+  font-weight: 600;
 }
 </style>

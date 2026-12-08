@@ -38,6 +38,10 @@ public final class DefaultSingleRunService implements SingleRunService {
   private static final Logger LOG = LoggerFactory.getLogger(DefaultSingleRunService.class);
   private static final String OPERATOR_PREFIX = "local:";
   private static final int ERROR_LIMIT = 512;
+
+  /** 035：RUN_TERMINAL 负载里的摘要键（协调器与 CLI 终态增强共用同一字面量）。 */
+  private static final String PAYLOAD_SUMMARY = "summary";
+
   private static final List<String> TOKEN_FIELDS =
       List.of(
           "promptTokens", "completionTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens");
@@ -51,6 +55,9 @@ public final class DefaultSingleRunService implements SingleRunService {
   private final SensitiveDataSanitizer sanitizer;
   private final Clock clock;
 
+  /** 035：终态摘要与 {@code usage} 同源读取，避免两次审计快照不一致。 */
+  private final RunSummaryReader runSummaryReader;
+
   public DefaultSingleRunService(
       ProfileRegistry profileRegistry,
       SessionManager sessionManager,
@@ -60,12 +67,41 @@ public final class DefaultSingleRunService implements SingleRunService {
       RunAuditReader runAuditReader,
       SensitiveDataSanitizer sanitizer,
       Clock clock) {
+    this(
+        profileRegistry,
+        sessionManager,
+        agentService,
+        runCoordinator,
+        runEventBus,
+        runAuditReader,
+        new AuditRunSummaryReader(runAuditReader),
+        sanitizer,
+        clock);
+  }
+
+  /**
+   * 035 装配：在既有终态视图里追加运行摘要。
+   *
+   * @param runSummaryReader 按 runId 汇总五项计数；null 时按 {@code runAuditReader} 现建一个，口径一致
+   */
+  public DefaultSingleRunService(
+      ProfileRegistry profileRegistry,
+      SessionManager sessionManager,
+      AgentService agentService,
+      RunCoordinator runCoordinator,
+      RunEventBus runEventBus,
+      RunAuditReader runAuditReader,
+      RunSummaryReader runSummaryReader,
+      SensitiveDataSanitizer sanitizer,
+      Clock clock) {
     this.profileRegistry = Objects.requireNonNull(profileRegistry, "profileRegistry 不能为空");
     this.sessionManager = Objects.requireNonNull(sessionManager, "sessionManager 不能为空");
     this.agentService = Objects.requireNonNull(agentService, "agentService 不能为空");
     this.runCoordinator = Objects.requireNonNull(runCoordinator, "runCoordinator 不能为空");
     this.runEventBus = Objects.requireNonNull(runEventBus, "runEventBus 不能为空");
     this.runAuditReader = Objects.requireNonNull(runAuditReader, "runAuditReader 不能为空");
+    this.runSummaryReader =
+        runSummaryReader == null ? new AuditRunSummaryReader(runAuditReader) : runSummaryReader;
     this.sanitizer = sanitizer == null ? new SensitiveDataSanitizer(List.of()) : sanitizer;
     this.clock = clock == null ? Clock.systemUTC() : clock;
   }
@@ -288,15 +324,19 @@ public final class DefaultSingleRunService implements SingleRunService {
     }
   }
 
-  /** 汇总终态视图；审计读取失败不改变已确定的运行终态，仅让 usage 保持 null。 */
+  /** 汇总终态视图；审计读取失败不改变已确定的运行终态，仅让 usage 与 summary 保持 null。 */
   private SingleRunOutput outputOf(RunRecord record, String reply) {
     SingleRunUsage usage = null;
+    RunSummary summary = null;
     try {
-      usage = aggregateUsage(runAuditReader.readByRunId(record.runId()).llmCalls());
+      // 一次读快照同时喂给用量与摘要，保证两者看的是同一批审计行。
+      RunAuditReader.RunAuditSnapshot snapshot = runAuditReader.readByRunId(record.runId());
+      usage = aggregateUsage(snapshot.llmCalls());
+      summary = RunSummary.aggregate(snapshot);
     } catch (RuntimeException ignored) {
-      // 终态与退出码优先；用量审计不可用时由 usage=null 明示，不伪造零值。
+      // 终态与退出码优先；审计不可用时由 usage=null / summary=null 明示，不伪造零值。
     }
-    return toOutput(record, reply, usage);
+    return toOutput(record, reply, usage, summary);
   }
 
   /** JSONL 的唯一终态出口：正常与异常收尾共用，保证 enrich 后的 RUN_TERMINAL 恰好一次。 */
@@ -344,6 +384,10 @@ public final class DefaultSingleRunService implements SingleRunService {
     payload.put("errorMessage", output.error() == null ? null : output.error().message());
     payload.put("partialOutputIncomplete", output.partialOutputIncomplete());
     payload.put("finishedAt", finished.toString());
+    if (output.summary() != null) {
+      // 035：合成终态也带摘要（enrich 会覆盖为同一值，这里保证不依赖 enrich 顺序）。
+      payload.put(PAYLOAD_SUMMARY, output.summary());
+    }
     return new RunEvent(
         RunIds.newEventId(),
         runId,
@@ -355,7 +399,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         payload);
   }
 
-  private SingleRunOutput toOutput(RunRecord record, String reply, SingleRunUsage usage) {
+  private SingleRunOutput toOutput(
+      RunRecord record, String reply, SingleRunUsage usage, RunSummary summary) {
     RunStatus status = record.status();
     SingleRunExitCode exitCode = SingleRunExitCode.fromStatus(status);
     SingleRunError error = errorOf(record);
@@ -376,7 +421,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         usage,
         durationMs,
         record.partialOutputIncomplete(),
-        finished);
+        finished,
+        summary);
   }
 
   private SingleRunError errorOf(RunRecord record) {
@@ -414,6 +460,11 @@ public final class DefaultSingleRunService implements SingleRunService {
     Map<String, Object> payload = new LinkedHashMap<>(terminal.payload());
     payload.put("reply", output.reply());
     payload.put("usage", output.usage());
+    // 035：摘要随唯一 RUN_TERMINAL 一起下发，JSONL 消费方无需再查审计接口。
+    // 协调器已带 summary 时保留它（同一 runId 同一口径），避免把已序列化的 Map 再覆盖一层。
+    if (!payload.containsKey(PAYLOAD_SUMMARY) && output.summary() != null) {
+      payload.put(PAYLOAD_SUMMARY, output.summary());
+    }
     payload.put("durationMs", output.durationMs());
     payload.put("exitCode", output.exitCode());
     payload.put("error", output.error());

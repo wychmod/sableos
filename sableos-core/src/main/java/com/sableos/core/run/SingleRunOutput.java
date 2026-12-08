@@ -3,7 +3,10 @@ package com.sableos.core.run;
 import java.time.Instant;
 
 /**
- * {@code --output json} 的固定 12 字段终态视图。
+ * {@code --output json} 的终态视图。
+ *
+ * <p>035 起在既有 12 字段之外追加第 13 个字段 {@code summary}（{@link RunSummary}）：已受理运行的五项计数，拒绝类结果为 {@code
+ * null}。字段总数固定，缺失值显式输出 {@code null}。
  *
  * @param status COMPLETED / FAILED / TIMED_OUT / CANCELLED / REJECTED
  * @param exitCode 进程退出码
@@ -17,6 +20,7 @@ import java.time.Instant;
  * @param durationMs 端到端耗时（毫秒）
  * @param partialOutputIncomplete 非完成态且曾产生 TEXT_DELTA 时为 true
  * @param finishedAt 终态时间
+ * @param summary 已受理运行的五项计数；前置拒绝或审计不可用时为 null
  */
 public record SingleRunOutput(
     String status,
@@ -30,7 +34,38 @@ public record SingleRunOutput(
     SingleRunUsage usage,
     long durationMs,
     boolean partialOutputIncomplete,
-    Instant finishedAt) {
+    Instant finishedAt,
+    RunSummary summary) {
+
+  /** 033 既有构造兼容（无运行摘要）。 */
+  public SingleRunOutput(
+      String status,
+      int exitCode,
+      String agent,
+      String runId,
+      String sessionId,
+      String traceId,
+      String reply,
+      SingleRunError error,
+      SingleRunUsage usage,
+      long durationMs,
+      boolean partialOutputIncomplete,
+      Instant finishedAt) {
+    this(
+        status,
+        exitCode,
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        reply,
+        error,
+        usage,
+        durationMs,
+        partialOutputIncomplete,
+        finishedAt,
+        null);
+  }
 
   /** 前置校验拒绝视图。 */
   public static SingleRunOutput rejected(String agent, SingleRunError error, Instant finishedAt) {

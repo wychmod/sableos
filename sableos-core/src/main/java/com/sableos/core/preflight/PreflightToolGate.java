@@ -236,12 +236,13 @@ public final class PreflightToolGate {
   }
 
   private static Result deliveredResult(TestDeliveryStatus status, String reason) {
+    // 035：试跑测试投递由本闸口直接完成，没有经过 notify 工具的 execute()，不能据此算作工具实际执行。
     if (status == TestDeliveryStatus.DELIVERED) {
-      return new Result(ToolExecutionMode.REAL, ToolResult.success("测试接收器已确认"), false);
+      return new Result(ToolExecutionMode.NOT_EXECUTED, ToolResult.success("测试接收器已确认"), false);
     }
     String summary = reason == null ? status.name() : reason;
     return new Result(
-        ToolExecutionMode.REAL, ToolResult.failure("测试投递未送达：" + summary, false), false);
+        ToolExecutionMode.NOT_EXECUTED, ToolResult.failure("测试投递未送达：" + summary, false), false);
   }
 
   private static String activeProfileName() {

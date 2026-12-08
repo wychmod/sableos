@@ -28,7 +28,7 @@ import { loadProfiles, profiles, profilesError, profilesLoading } from '../compo
 import { refreshTick } from '../composables/useRefreshSignal'
 import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
-import type { RunEvent, SessionMessage, SessionSummary, SessionView } from '../types/api'
+import type { RunEvent, RunSummaryView, SessionMessage, SessionSummary, SessionView } from '../types/api'
 import { t } from '../i18n'
 import { formatDateTime } from '../utils/format'
 
@@ -75,6 +75,8 @@ const liveTools = ref<ToolProgress[]>([])
 const liveStatus = ref('')
 const livePartial = ref(false)
 const liveRunId = ref('')
+// 035：运行结束摘要。只取后端计数，拿不到就保持 null（不冒充 0）。
+const liveSummary = ref<RunSummaryView | null>(null)
 const cancelling = ref(false)
 
 const {
@@ -360,6 +362,7 @@ async function sendMessage(): Promise<void> {
         const status = await getRunStatus(liveRunId.value)
         liveStatus.value = status.status
         livePartial.value = status.partialOutputIncomplete
+        liveSummary.value = status.summary ?? null
         if (status.waitingRequestId) {
           await restoreWaitingForSession(sessionId)
         }
@@ -446,9 +449,31 @@ function applyLiveEvent(event: RunEvent): void {
   if (event.type === 'RUN_TERMINAL') {
     liveStatus.value = String(event.payload.status ?? '')
     livePartial.value = event.payload.partialOutputIncomplete === true
+    liveSummary.value = readSummary(event.payload.summary)
     clearInteraction()
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
+  }
+}
+
+/** 035：RUN_TERMINAL（SSE 与 JSONL 同形）里的 summary；字段缺失或类型不对时返回 null。 */
+function readSummary(raw: unknown): RunSummaryView | null {
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  const keys = [
+    'llmCallCount',
+    'attemptCount',
+    'retryCount',
+    'toolExecutedCount',
+    'toolDeniedCount',
+  ] as const
+  if (!keys.every((key) => typeof value[key] === 'number')) return null
+  return {
+    llmCallCount: value.llmCallCount as number,
+    attemptCount: value.attemptCount as number,
+    retryCount: value.retryCount as number,
+    toolExecutedCount: value.toolExecutedCount as number,
+    toolDeniedCount: value.toolDeniedCount as number,
   }
 }
 
@@ -503,6 +528,7 @@ function resetLiveProgress(): void {
   liveStatus.value = ''
   livePartial.value = false
   liveRunId.value = ''
+  liveSummary.value = null
   clearInteraction()
 }
 
@@ -967,6 +993,7 @@ onMounted(async () => {
                 :tools="liveTools"
                 :status="liveStatus"
                 :partial="livePartial"
+                :summary="liveSummary"
                 :cancelling="cancelling"
                 @cancel="cancelLiveRun"
               />
