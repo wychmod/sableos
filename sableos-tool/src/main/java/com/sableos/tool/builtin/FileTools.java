@@ -302,13 +302,15 @@ public class FileTools {
           if (!Files.isRegularFile(Path.of(path))) {
             throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
           }
-          String updated;
+          FileEditTransformer.EditResult applied;
           try {
-            updated = FileEditTransformer.applyEdit(before, oldString, newString);
+            applied = FileEditTransformer.apply(before, oldString, newString);
           } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(e.getMessage() + ": " + path);
+            // 038：失败文案是多行的（含候选行号与下一步指引），路径另起一行，避免接在指引句尾被误读。
+            throw new IllegalArgumentException(e.getMessage() + "\n路径: " + path);
           }
-          return new ContentTransformResult(updated, "已编辑: " + path);
+          return new ContentTransformResult(
+              applied.content(), FileEditTransformer.formatEditResult(path, applied));
         });
   }
 
@@ -340,7 +342,7 @@ public class FileTools {
           FileEditTransformer.MultiEditResult applied =
               FileEditTransformer.applyMultiEdit(before, edits);
           return new ContentTransformResult(
-              applied.content(), FileEditTransformer.formatMultiEditResult(path, applied.counts()));
+              applied.content(), FileEditTransformer.formatMultiEditResult(path, applied));
         });
   }
 
