@@ -115,7 +115,15 @@ public class ProfileCommand implements Runnable {
               + "---\n\n"
               + "你是 "
               + name
-              + "。TODO：在这里写任务指令（正文会全量注入 system prompt）。\n";
+              + "。TODO：在这里写任务指令（正文会全量注入 system prompt）。\n"
+              + "\n"
+              + "## 任务计划约定\n"
+              + "\n"
+              + "- 跨文件、需要多步验证的任务，先用 `todo_write` 写出计划，再动手。\n"
+              + "- 每一步写清「做什么」和「完成依据」（例如具体文件、测试名、命令输出）。\n"
+              + "- 完成依据还没产生时，不要把该步标记为完成。\n"
+              + "- 遇到阻塞时，在步骤里写明原因和替代路径，不要静默跳过。\n"
+              + "- 简单问题可以直接处理，不必强行建计划。\n";
       try {
         Files.createDirectories(dir);
         Files.writeString(markdown, skeleton, StandardCharsets.UTF_8);
