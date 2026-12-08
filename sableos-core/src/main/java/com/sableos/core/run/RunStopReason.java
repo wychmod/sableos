@@ -16,7 +16,15 @@ public enum RunStopReason {
   NATURAL("COMPLETED"),
 
   /** 转满 {@code maxIterations} 仍未收尾，被强制停止；写入独立的终态原因 {@code MAX_ITERATIONS}。 */
-  MAX_ITERATIONS("MAX_ITERATIONS");
+  MAX_ITERATIONS("MAX_ITERATIONS"),
+
+  /**
+   * 同一个只读工具、等价参数、同一种失败连续出现并达到阈值，被提前停止（035 FR-009 ~ FR-012）。
+   *
+   * <p>仍是 {@code COMPLETED} 终态（模型路径正常收敛，没有异常），但原因必须可辨识；触发停止的工具调用 ID 与脱敏后的失败摘要随终态记录的 {@code
+   * errorMessage} 一起回查（FR-010），不塞进 {@code terminal_reason} —— 该列是 {@code VARCHAR(64)}，放不下调用 ID 与摘要。
+   */
+  REPEATED_FAILURE("REPEATED_FAILURE");
 
   private final String terminalReason;
 
@@ -27,9 +35,14 @@ public enum RunStopReason {
   /**
    * 写入 {@code runs.terminal_reason} 的稳定字符串。
    *
-   * @return {@code COMPLETED}（自然收尾，与 018 既有取值一致）或 {@code MAX_ITERATIONS}
+   * @return {@code COMPLETED}（自然收尾，与 018 既有取值一致）、{@code MAX_ITERATIONS} 或 {@code REPEATED_FAILURE}
    */
   public String terminalReason() {
     return terminalReason;
+  }
+
+  /** 该原因下终态记录的 {@code errorMessage} 是否携带诊断明细（目前只有 {@link #REPEATED_FAILURE}）。 */
+  public boolean carriesDetail() {
+    return this == REPEATED_FAILURE;
   }
 }

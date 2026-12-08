@@ -596,8 +596,25 @@ public final class RunCoordinator implements AutoCloseable {
    * @return 终态记录
    */
   public RunRecord complete(String runId, RunStopReason stopReason) {
+    return complete(runId, stopReason, null);
+  }
+
+  /**
+   * 035 US3：按停止原因完成一次运行，并携带诊断明细。
+   *
+   * <p>{@link RunStopReason#REPEATED_FAILURE} 需要在终态回查「是哪一次工具调用触发的、失败内容是什么」（FR-010）， 而 {@code
+   * terminal_reason} 只有 {@code VARCHAR(64)}，放不下调用 ID 与摘要，故明细走既有的 {@code errorMessage}
+   * 列（与失败路径共用同一列，写入前同样脱敏 + CRLF 净化 + 截断）。自然收尾与轮数上限的明细为 null，列保持既有语义。
+   *
+   * @param runId 运行标识
+   * @param stopReason 停止原因；null 按 {@link RunStopReason#NATURAL} 处理
+   * @param detail 终态诊断明细（仅 {@link RunStopReason#REPEATED_FAILURE} 需要）；其余原因传 null，避免把「成功收尾」写成带错误 的样子
+   * @return 终态记录
+   */
+  public RunRecord complete(String runId, RunStopReason stopReason, String detail) {
     RunStopReason reason = stopReason == null ? RunStopReason.NATURAL : stopReason;
-    return finish(runId, RunStatus.COMPLETED, reason.terminalReason(), null).record();
+    String carried = reason.carriesDetail() ? detail : null;
+    return finish(runId, RunStatus.COMPLETED, reason.terminalReason(), carried).record();
   }
 
   public RunRecord fail(String runId, Throwable error) {

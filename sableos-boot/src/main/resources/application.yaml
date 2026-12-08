@@ -139,6 +139,20 @@ sableos:
       - APPROVER
       - ADMIN
 
+  # --- 035 US3 只读工具连续重复失败提前收尾 ---
+  # 开关与阈值不在 application.yaml，而在每个 Agent 自己的 AGENT.md frontmatter：
+  #   repeated_failure:
+  #     enabled: true       # 缺省 false，即 035 之前的行为
+  #     threshold: 3        # 必须 ≥ 2；缺省 3
+  # 判据是「同一只读工具 + 等价参数指纹（复用 022 的 paramsHash）+ 同一种失败类别」的连续次数，
+  # 任一变化或一次成功即清零；计数按运行隔离。
+  #
+  # 下面两项只作为运维参考的默认值说明（代码内常量为唯一事实源，改这里不会生效）：
+  #   Profile.RepeatedFailureConfig.DEFAULT_THRESHOLD = 3
+  #   Profile.RepeatedFailureConfig.MIN_THRESHOLD     = 2
+  # 启用前的评估建议：用 tool_invocations 记录观察 A → B → A → B → A 这类交替重复是否被误判，
+  # 并把正常回查（同工具、不同参数）纳入样例，再决定是否对某个 Agent 打开。
+
   # --- 受控子 Agent 委派（023）---
   # 三项条件门禁默认关闭；开启前必须满足对应前置（跨 Agent 需 AGENT.md 的 allowed_targets，
   # 并行写入需 025 TaskWorkspace 已装配——写工单会先分配任务目录，拿不到即拒绝）。
