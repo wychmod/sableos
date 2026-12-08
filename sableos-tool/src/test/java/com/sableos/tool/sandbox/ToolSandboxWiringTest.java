@@ -71,6 +71,10 @@ class ToolSandboxWiringTest {
               "com.sableos.tool.builtin.TodoTools.todoWrite(java.util.List)",
               "只读写当前会话的任务清单存储（024 起为 session_todos 表），不产生文件、进程或网络动作，没有涉外目标可供校验"),
           Map.entry(
+              "com.sableos.tool.builtin.TodoTools.readTodos()",
+              "036 US2：只读当前会话的任务清单快照（SessionTodoStore.get），不产生文件、进程或网络动作，没有涉外目标可供校验；"
+                  + "会话边界硬锁定在 TraceContext 的当前会话，不接受调用方传入会话 ID"),
+          Map.entry(
               "com.sableos.tool.builtin.WebFetchTools.webFetch(java.lang.String, java.lang.Integer)",
               "先拒绝非 http(s) 再 enforce（file/ftp 即使沙箱放行也不能发请求）；"
                   + "每一次重定向都对绝对 URL 再 enforce。首条访问因此不是 enforce，"

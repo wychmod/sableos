@@ -55,6 +55,7 @@ class ToolBeanScanStartupTest {
           "web_search",
           "web_fetch",
           "todo_write",
+          "read_todos",
           "team_task_list",
           "team_task_create",
           "team_task_claim",
