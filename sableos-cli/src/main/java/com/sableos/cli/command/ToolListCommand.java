@@ -28,7 +28,7 @@ public class ToolListCommand implements Runnable {
       {"read_file", "读取文本文件的指定行范围，返回带行号的内容"},
       {"write_file", "把内容写入指定路径的文件（覆盖写）"},
       {"list_dir", "列出指定目录下的文件和子目录名"},
-      {"shell", "执行已在白名单中的可执行文件（参数原样、不经 Shell 解释）"},
+      {"shell", "执行白名单内的可执行文件（argv 直传）：返回 exitCode / stdout / stderr / 终止状态"},
       {"http_get", "发起一个 HTTP GET 请求，返回响应体"},
       {"http_post", "发起一个 HTTP POST 请求（JSON body），返回响应体"},
       {"edit_file", "把文件中一段唯一出现的旧文本替换为新文本（局部编辑）"},
