@@ -45,6 +45,7 @@ class FileEditLocatorTest {
     assertTrue(message.contains("候选行号: 2（共 1 处）"), message);
     assertTrue(message.contains("先用 read_file 回读"), "必须给出回读指引: " + message);
     assertTrue(message.contains("从源码重新选取旧文本"), message);
+    assertTrue(message.endsWith("\n路径: " + file), "路径另起一行，不接在指引句尾: " + message);
     assertArrayEquals(before, Files.readAllBytes(file), "失败必须零写入");
   }
 

@@ -306,7 +306,8 @@ public class FileTools {
           try {
             applied = FileEditTransformer.apply(before, oldString, newString);
           } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(e.getMessage() + ": " + path);
+            // 038：失败文案是多行的（含候选行号与下一步指引），路径另起一行，避免接在指引句尾被误读。
+            throw new IllegalArgumentException(e.getMessage() + "\n路径: " + path);
           }
           return new ContentTransformResult(
               applied.content(), FileEditTransformer.formatEditResult(path, applied));
