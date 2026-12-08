@@ -238,8 +238,10 @@ class RunCommandTest {
 
     assertThat(code).isZero();
     JsonNode json = MAPPER.readTree(stdout.toString(StandardCharsets.UTF_8));
-    assertThat(json.size()).isEqualTo(12);
+    // 035 US2 起 --output json 为 13 字段（新增 summary）；终态原因仍只走 stderr，不进 stdout 契约。
+    assertThat(json.size()).isEqualTo(13);
     assertThat(json.has("terminalReason")).isFalse();
+    assertThat(json.has("summary")).isTrue();
     assertThat(json.get("status").asText()).isEqualTo("COMPLETED");
     assertThat(stderr.toString(StandardCharsets.UTF_8))
         .contains("MAX_ITERATIONS")
