@@ -259,14 +259,16 @@ public final class AgentService {
       ReActLoop.ReActOutcome outcome = reActLoop.runInterruptible(session, userMessage, profile);
       return completeOutcome(session, profile, outcome, runId);
     }
-    String reply = reActLoop.run(session, userMessage, profile);
+    ReActLoop.ReActOutcome.Finished finished =
+        reActLoop.runWithReason(session, userMessage, profile);
+    String reply = finished.reply();
     if (queued && cancelledOrExpired()) {
       runCoordinator.convergeFromToken(runId);
       return reply == null ? "" : reply;
     }
     sessionStore.save(session);
     if (queued) {
-      runCoordinator.complete(runId);
+      runCoordinator.complete(runId, finished.stopReason());
     }
     notifyMemoryExtraction(session, profile, runId);
     return reply;
@@ -338,13 +340,14 @@ public final class AgentService {
       suspend(session, suspended.state(), suspended.signal(), runId);
       return "";
     }
-    String reply = ((ReActLoop.ReActOutcome.Finished) outcome).reply();
+    ReActLoop.ReActOutcome.Finished finished = (ReActLoop.ReActOutcome.Finished) outcome;
+    String reply = finished.reply();
     if (cancelledOrExpired()) {
       runCoordinator.convergeFromToken(runId);
       return reply == null ? "" : reply;
     }
     sessionStore.save(session);
-    runCoordinator.complete(runId);
+    runCoordinator.complete(runId, finished.stopReason());
     notifyMemoryExtraction(session, profile, runId);
     return reply;
   }

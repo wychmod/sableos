@@ -10,6 +10,7 @@ export const en: Record<string, string> = {
   '访问令牌': 'Access token',
   'Bearer 令牌': 'Bearer token',
   '已完成': 'Completed',
+  '达到最大轮数，已停止': 'Max iterations reached; stopped',
   '超时': 'Timed out',
   '已取消': 'Cancelled',
   '运行中': 'Running',

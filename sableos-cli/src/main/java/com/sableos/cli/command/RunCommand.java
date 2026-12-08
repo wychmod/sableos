@@ -38,6 +38,10 @@ public class RunCommand implements Callable<Integer> {
 
   static final String LOG_TARGET_PROPERTY = "SABLEOS_LOG_TARGET";
   static final String UNATTENDED_PROPERTY = "sableos.interaction.unattended";
+
+  /** 035：撞满轮数的终态原因，与 {@code RunStopReason.MAX_ITERATIONS} 同值。 */
+  static final String MAX_ITERATIONS_REASON = "MAX_ITERATIONS";
+
   private static final SensitiveDataSanitizer SANITIZER = new SensitiveDataSanitizer(List.of());
 
   @Option(
@@ -133,6 +137,7 @@ public class RunCommand implements Callable<Integer> {
       SingleRunExecutor runtime = executor == null ? this::runSpring : executor;
       SingleRunOutput result = runtime.execute(request, cancellationToken, events);
       writer.writeFinal(stage.format(), result);
+      reportMaxIterationsWarning(result);
       exitCode = result.exitCode();
     } catch (SessionBusyException busy) {
       SingleRunError error =
@@ -166,6 +171,19 @@ public class RunCommand implements Callable<Integer> {
     }
     machineOut.flush();
     return exitCode;
+  }
+
+  /**
+   * 035：撞满轮数时在 stderr 补一句人类可读的诊断。
+   *
+   * <p>只写 stderr：033 的 {@code --output text} 契约要求 stdout 只有答复正文，{@code json} 的 12 个顶层字段也不允许追加，
+   * 所以「这次是被轮数上限停下的」只能走诊断流；它不冒充错误，退出码仍是 0。
+   */
+  private static void reportMaxIterationsWarning(SingleRunOutput result) {
+    if (result == null || !MAX_ITERATIONS_REASON.equals(result.terminalReason())) {
+      return;
+    }
+    System.err.println("sableos run: 提示 - " + MAX_ITERATIONS_REASON + "（达到最大轮数，已停止）");
   }
 
   private SingleRunOutput runSpring(

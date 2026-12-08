@@ -20,6 +20,7 @@ import com.sableos.core.run.RunEventBus;
 import com.sableos.core.run.RunMode;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.run.RunStatus;
+import com.sableos.core.run.RunStopReason;
 import com.sableos.core.run.RunStore;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.session.Session;
@@ -39,23 +40,49 @@ class AgentServiceRunTest {
   private static final Instant START = Instant.parse("2026-12-03T00:00:00Z");
   private static final String PROFILE = "ops-agent";
 
+  /**
+   * 撞满轮数时 {@code ReActLoop} 交给调用方的答复文案。
+   *
+   * <p>生产常量 {@code ReActLoop.MAX_ITERATIONS_REPLY} 是包内可见的，本类在别的包，因此这里复述同一文案： 本用例断言的是「答复原样透传 + 原因写成
+   * MAX_ITERATIONS」，不是文案本身，文案口径由 {@code ReActLoopStopReasonTest} 钉住。
+   */
+  private static final String MAX_ITERATIONS_REPLY = "达到最大轮数，已停止";
+
   @Test
   void completedRunIsSavedBeforeTheTerminalEvent() {
     Harness harness = harness();
-    when(harness.loop.run(any(), any(), any())).thenReturn("done");
+    when(harness.loop.runWithReason(any(), any(), any()))
+        .thenReturn(new ReActLoop.ReActOutcome.Finished("done", RunStopReason.NATURAL));
     Session session = session();
 
     String reply = run(harness, session, "你好");
 
     assertThat(reply).isEqualTo("done");
     assertThat(harness.store.only().status()).isEqualTo(RunStatus.COMPLETED);
+    assertThat(harness.store.only().terminalReason()).isEqualTo("COMPLETED");
     verify(harness.sessions).save(session);
+  }
+
+  @Test
+  void maxIterationsOutcomeIsWrittenToTerminalReason() {
+    Harness harness = harness();
+    when(harness.loop.runWithReason(any(), any(), any()))
+        .thenReturn(
+            new ReActLoop.ReActOutcome.Finished(
+                MAX_ITERATIONS_REPLY, RunStopReason.MAX_ITERATIONS));
+
+    String reply = run(harness, session(), "死循环");
+
+    // 撞满轮数仍是 COMPLETED 终态，但原因必须可辨识（035 FR-001 / FR-002）。
+    assertThat(reply).isEqualTo(MAX_ITERATIONS_REPLY);
+    assertThat(harness.store.only().status()).isEqualTo(RunStatus.COMPLETED);
+    assertThat(harness.store.only().terminalReason()).isEqualTo("MAX_ITERATIONS");
   }
 
   @Test
   void failureKeepsPartialOutputAndSkipsHistory() {
     Harness harness = harness();
-    when(harness.loop.run(any(), any(), any()))
+    when(harness.loop.runWithReason(any(), any(), any()))
         .thenAnswer(
             invocation -> {
               RunContext.current().markTextEmitted();
@@ -75,14 +102,14 @@ class AgentServiceRunTest {
   @Test
   void cancelThenNextMessageKeepsOrder() {
     Harness harness = harness();
-    when(harness.loop.run(any(), any(), any()))
+    when(harness.loop.runWithReason(any(), any(), any()))
         .thenAnswer(
             invocation -> {
               RunContext.current().markTextEmitted();
               harness.coordinator.cancel(RunContext.current().runId());
-              return "partial";
+              return new ReActLoop.ReActOutcome.Finished("partial", RunStopReason.NATURAL);
             })
-        .thenReturn("second");
+        .thenReturn(new ReActLoop.ReActOutcome.Finished("second", RunStopReason.NATURAL));
     Session session = session();
 
     String first = run(harness, session, "先取消");
