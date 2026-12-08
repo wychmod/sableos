@@ -229,8 +229,8 @@ flowchart LR
 - [x] **按 `runId` 显示运行摘要。** 复用模型和工具审计，汇总模型尝试次数、重试次数、工具实际执行次数和执行前拒绝次数。在 CLI 和管理台的运行结束处展示。工具计数以实际进入 `execute()` 为准，现有 `REAL` 审计也可能来自参数校验等提前返回的分支。 [运行审计读取](../../sableos-storage/src/main/java/com/sableos/storage/JpaRunAuditReader.java#L28) · [工具执行边界](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutor.java#L331)
   - 验收时让同一次运行的两个模型步骤各因限流重试一次，确认共 4 次模型尝试、2 次重试，并核对工具实际执行和授权拒绝的明细。`attempt_index` 在每个步骤从 1 开始，按审计逐条汇总失败尝试和实际发生的重试。
   - **落点（2026-12-08）**：`RunSummary` / `RunSummaryReader` / `AuditRunSummaryReader`，五项计数严格按 `runId` 聚合；`retryCount` 按 `recovery_action` 逐条识别而非取 `attempt_index` 最大值。新增 `ToolExecutionMode.NOT_EXECUTED`，把「工具不存在 / 入参非法 / 人工答复回填」移出 `REAL`，使 `REAL ⇔ 真正进入 execute()` 成为可依赖判据。摘要并入 `GET /api/v1/runs/{runId}` 的 `summary` 字段与 `RUN_TERMINAL` 负载；`--output json` 扩为 13 字段。运行时实测：一次 mock 运行给出 `llmCallCount=2 / attemptCount=2 / retryCount=0 / toolExecutedCount=1`。
-- [ ] **对连续重复失败的只读工具提前收尾。** 在单次运行中，识别同一工具、等价参数连续返回同一种失败的情况。按配置达到阈值后停止，并在终态关联工具调用 ID 和脱敏失败摘要。 [结构化工具结果](../../sableos-core/src/main/java/com/sableos/core/tool/ToolResult.java#L11)
-  - **复核（2026-12-08）：未实现。** 全仓无 `consecutive` / `repeatFailure` 相关代码。该项需新增 `Profile` 第 14 个组件与 `ReActLoop` 停止条件，单独排在 035 US3（见 [specs/035 tasks T011–T015](../../specs/035-run-outcome-tool-diagnostics/tasks.md)）。
+- [x] **对连续重复失败的只读工具提前收尾。** 在单次运行中，识别同一工具、等价参数连续返回同一种失败的情况。按配置达到阈值后停止，并在终态关联工具调用 ID 和脱敏失败摘要。 [结构化工具结果](../../sableos-core/src/main/java/com/sableos/core/tool/ToolResult.java#L11)
+  - **落点（2026-12-08）**：`RepeatedFailureState` 按 `toolName` + 022 `paramsHash` + 规范化失败类别计连续次数，任一变化或一次成功即清零，按运行隔离；只对只读工具生效。`Profile` 增第 14 组件 `RepeatedFailureConfig`（默认关闭，阈值默认 3、下界 2）并补齐构造器重载；`AgentLoader` 解析 `AGENT.md` 的 `repeated_failure` 段。停止时 `RunStopReason.REPEATED_FAILURE` 经 `complete(runId, reason, detail)` 把工具调用 ID 与脱敏摘要写入 `errorMessage`。CLI chat 与管理台运行进度面板均已展示该原因与明细。运行时实测：`threshold: 1` 被拒（「必须 ≥ 2」），配置校验生效。
   - 验收时用相同 `grep` 请求连续返回同类失败触发停止，确认终态可回查最后一次失败。达到阈值前换搜索条件时应继续，计数从新条件重新开始。另覆盖更换工具、中途成功以及并发运行独立计数。
   - 后续评估用工具调用记录观察 `A → B → A → B → A` 模式，核对命中是否确实停滞，并把正常回查纳入样例，再决定是否启用提前停止。
 
@@ -247,6 +247,26 @@ flowchart LR
 - [x] **让 Agent 在接续长任务时读回会话清单。** 复用 `SessionTodoStore.get(sessionId)`，为启用计划能力的 Agent 提供按当前会话读取清单的只读工具。继续已有任务时，先确认已完成、进行中和待处理的步骤，再选择下一步。 [会话清单存储契约](../../sableos-core/src/main/java/com/sableos/core/task/SessionTodoStore.java#L21)
   - 验收时写入部分完成的计划，重启进程并继续同一会话，检查 Agent 能读回原清单并接着处理剩余项。另验证空清单、跨会话隔离和只读行为。
   - **落点（2026-12-08）**：`TodoTools` 新增 `read_todos`——**零入参**（运行时核对 `inputSchema` 为 `properties:{}` / `required:[]`），会话只取 `TraceContext` 当前会话、绝不从参数接收（与 `todo_write` 同一口径）；空清单返回 `items:[]` 加 `note`。`@ToolAttributes(readOnly=true, sideEffectClass=READ_ONLY)`，已进 `ToolSandboxWiringTest.EXEMPTIONS` 与内置工具清单。五组用例覆盖读回 / 空清单 / 跨会话隔离 / 只读不变状态 / 注解契约。
+
+### 6.8 工具契约与写入验收
+
+> 来自 Tool Calling 课件对照。复用现有工具注册、受保护写入和运行审计。 [课程参考](https://aicodex.cc/student/lesson/160c746c-b493-44b1-9f5b-3eedef54a44b) · [现有写入保护](#76-代码-agent-工作流)
+
+- [ ] **优先补清文件工具的使用场景。** 在 `write_file` 的模型可见描述里写清适合新建或整文件覆盖，单处局部修改用 `edit_file`，同一文件内多处精确替换可用 `multi_edit`。 [文件工具定义](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L210)
+  - 验收时检查注册后的工具描述，并分别给 Agent 一道新建文件和一道只改一处的任务，核对实际工具选择。
+- [ ] **验证工具声明与执行行为一致。** 复用 `SableToolContractTest` 的注册基线与各工具现有用例，先核对高频文件工具注册后的 `required`、可选参数默认值、缺参或类型错误的反馈，以及空结果的含义。按现有覆盖补缺口。 [工具契约测试](../../sableos-tool/src/test/java/com/sableos/tool/SableToolContractTest.java#L32) · [读取工具边界用例](../../sableos-tool/src/test/java/com/sableos/tool/builtin/FileToolsTest.java#L118) · [036 T015 契约问答](../../specs/036-session-plan-progress/tasks.md#51-t015-跨文件分析验收案例)
+  - 验收从运行时注册的 Schema 取必填与可选字段，用实际工具输出核对默认行为和错误反馈。覆盖搜索无命中与搜索执行失败两个场景。
+- [ ] **验收一次完整的「修改 → 查看差异 → 跑目标测试」。** 在隔离的练习仓库交给 Agent 一处有目标测试的小修改，使用现有文件工具和获准的 `shell` 命令。按同一 `runId` 核对真实写入、Git 差异和目标测试结果。 [运行审计](../../sableos-web/src/main/java/com/sableos/web/api/RunApiController.java#L186) · [工具执行模式](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutionMode.java#L4)
+  - 验收以预期文件差异、目标测试的成功状态及输出为依据。用试跑或跳过的记录做对照，核对验收结论能区分实际改动与模拟结果。
+
+### 6.9 搜索读取与目录排除
+
+> 来自「搜索内容与列出文件」课件对照。 [课程参考](https://aicodex.cc/student/lesson/30564b1b-1e45-4bcd-ba1e-ff79dc54a5e1)
+
+- [ ] **优先让 `grep` 逐行读取。** 参考 `read_file` 的缓冲读取方式，扫描时只保留有限的匹配行。沿用全局 200 条上限，确认第 201 条有效命中后再提示截断。若某个文件后段解码失败，丢弃该文件已收集的命中，按现有跳过语义继续搜索。 [读取窗口](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L161) · [grep 匹配实现](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L480)
+  - 验收覆盖大文件、恰好 200 条、超过 200 条，以及前段命中但后段存在非法 UTF-8 的文件。核对结果内容、行号和截断提示。
+- [ ] **给 `grep` 和 `glob` 增加可配置的目录排除规则。** 两个工具共用排除口径，在遍历进入匹配的子目录前就跳过该目录，适用于依赖目录和构建目录。搜索结果提示本次使用了哪些排除规则。 [grep 与 glob 入口](../../sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java#L297)
+  - 验收对同一测试目录分别使用空配置与显式排除配置。核对两个工具都跳过指定子树，其他目录里的命中照常返回。仅在排除子树中存在匹配时，结果应显示当前范围内无匹配，并带上排除说明。
 
 ## 7. MewCode Java 对照新增及补充待办
 
