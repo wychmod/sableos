@@ -28,6 +28,7 @@ import type {
   SessionPageView,
   SessionSearchQuery,
   SessionSummary,
+  SessionTodoView,
   SessionView,
   SystemInfo,
   ToolView,
@@ -152,6 +153,16 @@ export function archiveSession(id: string): Promise<null> {
     method: 'DELETE',
     timeoutMs: 15_000,
   })
+}
+
+/**
+ * 024 / 036：读取会话当前任务清单（只读）。
+ *
+ * <p>清单的唯一写入入口仍是 {@code todo_write} 工具，本接口不提供写能力。归档会话在有权时
+ * 仍可回看——后端按 018 的会话访问边界判权（401 / 403 / 404），前端不得提前拦截。
+ */
+export function getSessionTodos(sessionId: string): Promise<SessionTodoView> {
+  return request<SessionTodoView>(`${sessionPath(sessionId)}/todos`, { timeoutMs: 15_000 })
 }
 
 export function invokeAgent(name: string, message: string): Promise<ReplyView> {

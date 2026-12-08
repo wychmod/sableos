@@ -700,4 +700,19 @@ export const en: Record<string, string> = {
   '无运行关联': 'No run association',
   '本页没有模型调用记录。': 'No model calls on this page.',
   '本页没有工具调用记录。': 'No tool calls on this page.',
+
+  // ---------------------------------------------------------------- 036 US1：会话任务清单
+  '任务清单': 'Task list',
+  '待办': 'Pending',
+  '进行中': 'In progress',
+  '已完成 {done}/{total}': '{done}/{total} done',
+  '进行中：{text}': 'In progress: {text}',
+  'Agent 尚未为当前会话写入计划。': 'The agent has not written a plan for this session yet.',
+  '还没有任务清单': 'No task list yet',
+  'Agent 为复杂任务写出计划后，这里会按顺序显示每一项与完成情况。':
+    'Once the agent plans a complex task, each step and its status will show up here in order.',
+  '{count} 项': '{count} items',
+  '刷新任务清单': 'Refresh task list',
+  '任务清单加载中': 'Loading task list',
+  '无法加载任务清单': 'Could not load the task list',
 }
