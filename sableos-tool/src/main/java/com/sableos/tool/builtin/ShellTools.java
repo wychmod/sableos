@@ -67,10 +67,11 @@ public class ShellTools {
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   /**
-   * 排空子进程输出的虚拟线程执行器（宪法 VII）。
+   * 排空子进程输出的虚拟线程执行器（宪法 VII），全类共享一个实例。
    *
-   * <p>{@code AutoCloseable}: {@code VirtualThreadPerTaskExecutor} 未关闭时每个任务结束都会向 JVM
-   * 注册一个清理动作，长进程会攒住。 这里在 {@code finally} 里关（{@code close()} 不等待在途任务，与「超时后不再等管道」的语义一致）。
+   * <p><b>刻意不关闭</b>：{@link ExecutorService#close()} 会无限期等待在途任务结束，而「攥着管道的残留子进程」正是 039 要在预算内放手的对象——一旦
+   * close，无界等待就被引回来了（{@link #awaitBounded} 里 {@code cancel} 也有同样的陷阱，故同样不用）。 排空线程在 {@code killTree}
+   * 关掉写端后读到 EOF 自然退出，不需要显式清理。
    */
   @SuppressWarnings("PMD.ThreadPoolCreationRule") // Java 21 虚拟线程无池参数可配，非 P3C 针对的固定线程池反模式。
   private static final ExecutorService DRAINER = Executors.newVirtualThreadPerTaskExecutor();
