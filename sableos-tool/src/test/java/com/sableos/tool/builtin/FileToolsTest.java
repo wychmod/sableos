@@ -305,7 +305,14 @@ class FileToolsTest {
 
     String result = tools.editFile(file.toString(), "old", "new");
 
-    assertEquals("已编辑: " + file, result);
+    assertEquals(
+        String.join(
+            "\n",
+            "已编辑: " + file,
+            "位置: 第 1 行（替换前，1 起算）",
+            "行数: 旧片段 1 行 → 新片段 1 行（行数不变）",
+            "回读: read_file offset=1 limit=1（替换后内容所在范围）"),
+        result);
     assertEquals("name: new\nport: 8080\n", Files.readString(file));
   }
 
@@ -430,7 +437,8 @@ class FileToolsTest {
                         new FileTools.Edit("bar", "baz", false))));
     assertTrue(disabled.getMessage().contains("第 2 个"));
     assertTrue(disabled.getMessage().contains("多处匹配"));
-    assertTrue(disabled.getMessage().contains("第 2 次出现"));
+    assertTrue(disabled.getMessage().contains("匹配行号: 2, 2（共 2 处）"));
+    assertTrue(disabled.getMessage().contains("扩大前后文无效"), "同一行内多处命中，扩大前后文没有意义，必须改换更长的旧文本");
     assertArrayEquals(before, Files.readAllBytes(file));
 
     IllegalArgumentException defaulted =
