@@ -28,14 +28,28 @@ public final class TraceIds {
 
   private TraceIds() {}
 
-  /** 生成新的 trace-id：32 位小写 hex，保证非全零（全零在 W3C 中是非法值）。 */
+  /**
+   * 生成新的 trace-id：32 位小写 hex，保证非全零（全零在 W3C 中是非法值）。
+   *
+   * <p><b>撤销条件已复核通过（2026-12-10）</b>：原抑制写的「一旦新增按 traceId 查询的对外端点，必须改用安全随机源」 按字面已触发——`GET
+   * /api/v1/audit/traces/{traceId}` 随 018–034 落地。复核结论是<b>仍可用 {@link
+   * ThreadLocalRandom}</b>，理由是该端点的访问控制不建立在 traceId 的不可预测性上： {@code AuditQueryApiController#byTrace}
+   * 先 {@code AccessAuthorizer.requireAuthenticated}（未认证 401）， 再逐条按「主体能否看到该记录所属会话」过滤（越权 403 /
+   * 不可见直接剔除）。知道一个 traceId 只能拿到空切片或 403，枚举 traceId 也换不到任何越权数据。
+   *
+   * <p>反向约束（下次动这里前必读）：<b>不得</b>把 traceId 本身当作访问凭证（例如「知道 traceId 即可读审计」的
+   * 分享链接、无鉴权导出），一旦出现这种用法，本抑制立即失效，必须改用 {@code SecureRandom} 并同时接受 它在 {@code synchronized} 内做阻塞
+   * IO、钉住虚拟线程的代价（AGENTS.md §5.2）。
+   */
   @SuppressFBWarnings(
       value = "PREDICTABLE_RANDOM",
       justification =
           "trace-id 是关联标识而非安全凭证：HTTP 入口本就接受客户端提供的 traceparent / X-Trace-Id，"
-              + "不可预测性不构成任何安全边界。反之 SecureRandom.nextBytes 在 synchronized 内做阻塞 IO，"
+              + "不可预测性不构成任何安全边界。按 traceId 查询的端点（GET /api/v1/audit/traces/{traceId}）"
+              + "靠认证 + 按会话可见性过滤授权，不依赖 traceId 不可猜测（2026-12-10 复核，详见上方 Javadoc）。"
+              + "反之 SecureRandom.nextBytes 在 synchronized 内做阻塞 IO，"
               + "在 JDK 21 虚拟线程上会钉住载体线程（AGENTS.md §5.2），而本方法位于每个请求的热路径。"
-              + "撤销条件：一旦新增「按 traceId 查询」的对外端点，必须改用安全随机源。")
+              + "撤销条件：一旦 traceId 本身被当作访问凭证（无鉴权分享链接 / 导出），必须改用安全随机源。")
   public static String newTraceId() {
     long high;
     long low;

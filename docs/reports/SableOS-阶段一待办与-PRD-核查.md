@@ -168,8 +168,9 @@ flowchart LR
 - [x] **网页版 `ask_user`。** 模型反问时，问题出现在对话页，用户回答后回到同一次运行。等待请求按运行与会话定位，涵盖超时、重复提交和取消。无人值守的定时任务和 webhook 仍保持「不支持、立刻失败」。
   - 落点（2026-12-07）：**022（V11）**。`GET /api/v1/sessions/{id}/waiting` 定位等待请求，`POST /api/v1/interactions/{requestId}/respond` 答复；`InteractionDrawer.vue` 与 `useRunInteractions` 负责呈现与提交；重复决策幂等、超时 `EXPIRED`、取消 `CANCELLED`；`ToolExecutor` 在 `cli_run` 或 `unattended=true` 时快速失败、零等待行（033 复用该路径）。
 - [x] **计划和工具审批。** 在网页版 `ask_user` 的等待机制上增加审批类型。审批记录绑定本次运行、请求和具体动作，展示计划或待执行工具及参数摘要。批准后重新校验工具权限与白名单，拒绝、过期或取消时结束该请求。已认证的审批人身份和权限复用第 5 节的治理能力，执行时限与等待时限在专项规格中明确。
-  - 落点（2026-12-07）：`InteractionType.APPROVAL` + `ExecutionPhase` 状态机；审批记录绑定 `runId` / `requestId` / `toolName` / `logicalTarget` / `resolvedTarget` / `targetVersion` / `paramsHash` / `paramsSummary`；`ToolExecutor#executeApproved` 按取消 → 授权 → 目标版本 / 参数 → 沙箱 → `DISPATCHING` 顺序复检；审批人按 `InteractionPolicy.approverRoles()` 判定。
-  - 残留缺口：**022 验收报告自己标注 TC-022-02 / 03 / 06「尚无独立自动化用例」**，`ToolExecutorApprovalTest` 只覆盖「目标解析失败即拒」与「批准后回写 `tool_invocations.id`」两点，批准后漂移与非重启对账仍缺断言。详见 `AGENTS.md` §10-A 的「022 验收留证缺口」。
+  - 落点（2026-12-07）：`InteractionType.APPROVAL` + `ExecutionPhase` 状态机；审批记录绑定 `runId` / `requestId` / `toolName` / `logicalTarget` / `resolvedTarget` / `targetVersion` / `paramsHash` / `paramsSummary`；`ToolExecutor#executeApproved` 按 PRE_TOOL（装了 Hook 时）→ 取消 → 授权 → 目标版本 / 参数 → 沙箱 → `DISPATCHING` 顺序复检；审批人按 `InteractionPolicy.approverRoles()` 判定。
+  - 复核（2026-12-08）：**TC-022-02 / 03 的自动化留证已补齐**（[040](../../specs/040-approval-recheck-evidence/spec.md)）。`ToolExecutorApprovalTest` 2 → 15 条：TC-022-02 断言挂起时 `ResolvedTarget` 五字段逐项相等、载荷往返等价；TC-022-03 覆盖授权撤销（`AUTHORIZATION_REVOKED`）、漂移三态与漂移重审（`TARGET_DRIFT`）、沙箱拒绝（`SANDBOX_DENIED`）、`[DENIED:CANCELLED]` / `[DENIED:TIMED_OUT]` 前缀，每条都断言 `tool.execute()` 零调用、至少一条失败审计、零派发。零生产代码改动，随默认构建执行（未打 integration tag）。
+  - **残留缺口（2026-12-08 复核发现，未修）**：① `executeApproved` 的取消检查（`ToolExecutor.java:640-643`）抛在 `closeInteraction` / `auditedFailure` **之前**，因此该路径无失败审计、交互行停在 `PRE_EXEC`；② 全仓无扫描 `APPROVED + PRE_EXEC` 的对账方（`reconcileOnStartup` 只处理 `PENDING` 与 `DISPATCHING/UNKNOWN`），被取消或批准后崩溃的请求会留下永久悬空行；③ `onRunCancelled` 只查 `status='PENDING'`，已批准未执行的请求关不掉。三处均与 022 FR-007「批准先成立后取消仍能停止尚未开始的工具」的**留痕**部分不符（「停」是停住了，「关行 + 落审计」没有）。已登记 `AGENTS.md` §10-A。
 - [x] **等待与继续的执行边界。** 当前同步调用最长 60 秒，`AgentService` 在整轮持有会话锁。交互运行需要可恢复的等待状态，避免等待人类时占住同步请求或会话锁。继续时校验仍是同一待处理请求，并延续同一会话的写入串行化。验证超时、归档或重复答复时的处理。
   - 落点（2026-12-07）：`RunCoordinator.markWaiting` 把运行切 `WAITING_INPUT` 并暂停活动预算，工作线程立即退出、**释放会话锁**；恢复时按剩余活动预算刷新本段截止；等待中会话拒绝新运行（409）；`SuspendedRunState` 持久化挂起快照供重启恢复（重启对账的自动化留证仍见上一条）。
 - [x] **沿用现有失败约定。** 空态、发送中、超长输入（32768 字符）、错误文案与 `traceId` 诊断，和现在的会话页一致。
@@ -288,12 +289,15 @@ flowchart LR
 
 > 来自「执行命令并读取结果」课件对照，补齐目标测试的过程留证。 [课程参考](https://aicodex.cc/student/lesson/5cc857f8-1ba1-4517-8516-aa8b1ef9dc7f) · [写入与测试验收](#68-工具契约与写入验收)
 
-- [ ] **优先保留退出码和两路输出。** 给 `shell` 提供机器可读的命令结果，分别记录 `exitCode`、`stdout`、`stderr` 和终止状态。按实际退出状态判断成败，保留有输出的两个通道。 [现有结果处理](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L99)
+- [x] **优先保留退出码和两路输出。** 给 `shell` 提供机器可读的命令结果，分别记录 `exitCode`、`stdout`、`stderr` 和终止状态。按实际退出状态判断成败，保留有输出的两个通道。 [现有结果处理](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L99)
   - 验收覆盖退出码为 `0` 且 `stderr` 有警告，以及非零退出且失败详情只写到 `stdout`。核对 Agent 能同时获得成败和诊断内容。
-- [ ] **在采集阶段限制输出的内存占用。** 为 `stdout` 和 `stderr` 分别设置保留上限。超限后继续并行排空管道，只保留有界的日志头尾，并标记哪一路被截断。 [现有管道读取](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L85) · [当前缓冲方式](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L120)
+  - **落点（2026-12-08）**：`ShellTools` 返回固定键 JSON（`exitCode` / `stdout` / `stderr` / `terminationStatus` / `stdoutTruncated` / `stderrTruncated`，记录体在 `ShellTools.CommandResult`）。成败只看退出码——`completed` 在 `exitCode != 0` 时抛**不可重试**的 `ToolFailureException`，且失败消息是「一行人话 + 完整结果 JSON」，**两路输出都在**（此前 `stderr.get()` 后直接抛，`stdout` 被丢弃）。`terminationStatus` 取 `EXITED` / `TIMED_OUT` / `INTERRUPTED`，超时与中断同样保留已收集输出。用例 `ShellToolsTest#shell_exitZeroWithStderrWarningSucceeds` / `#shell_nonZeroExitKeepsStdoutDetail` / `#shell_terminationStatusesAreDistinct`。
+- [x] **在采集阶段限制输出的内存占用。** 为 `stdout` 和 `stderr` 分别设置保留上限。超限后继续并行排空管道，只保留有界的日志头尾，并标记哪一路被截断。 [现有管道读取](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L85) · [当前缓冲方式](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L120)
   - 验收用同时写满两路的大输出命令，确认命令能正常结束、保留量受限、末尾诊断可见，且截断标记对应正确的通道。
-- [ ] **让整次 `shell` 调用共用一个截止时间。** 等待进程结束、收集输出和有界清理都使用同一份剩余时间。到达期限时保留已收集的输出和明确的超时状态，并触发现有进程树清理。 [现有等待与清理](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L88)
+  - **落点（2026-12-08）**：`ShellTools.drain(InputStream, int)` 用「头部 `maxBytes/2` + 环形尾部其余」两段保留，中间读入即丢但**照常排空**（停读会让子进程写阻塞、被误判超时）。截断标记由尾部累计写入量判定，**恰好填满一轮不标记**——`drain_truncationBoundaryIsExact` 直接对字节流钉住这条边界。标记严格按通道，未超限的一路恒为 `false`。上限来自 `sableos.tools.shell.stdout-max-bytes` / `stderr-max-bytes`（默认各 64 KiB，`ShellToolProperties` 防御性校验，< 2 或 timeout ≤ 0 在启动期快速失败）。用例 `#shell_largeOutputIsBoundedOnBothStreams` / `#shell_truncationFlagIsPerChannel` / `#shell_largeOutputStillDrainsSoProcessDoesNotBlock`。
+- [x] **让整次 `shell` 调用共用一个截止时间。** 等待进程结束、收集输出和有界清理都使用同一份剩余时间。到达期限时保留已收集的输出和明确的超时状态，并触发现有进程树清理。 [现有等待与清理](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L88)
   - 验收覆盖命令超时、命令接近截止时间退出但输出仍在收尾两种场景。核对调用能在预算内收尾，并保留可用的诊断信息。
+  - **落点（2026-12-08）**：`shell` 起进程后立刻以 `System.nanoTime()` 落一个 `deadline`，`process.waitFor` 与两路 `awaitBounded(future, remaining(deadline))` 都只拿**剩余预算**；剩余 ≤ 0 时 `Future#get(0)` 立即超时、不退化成无界等待（此前 `stdout.get()` / `stderr.get()` 无参数，命令已退出但残留子进程攥着管道就会挂到进程树自然死掉）。超时路径先 `killTree`（子孙 → 自身）再在 `KILL_GRACE`（200 ms）内收已读内容。`awaitBounded` 刻意**不** `cancel(true)`：`InputStream.read` 不响应中断，真正让排空线程停下的是 `killTree` 关掉写端；`DRAINER` 也刻意不 `close()`，因为 `ExecutorService.close()` 会无限期等在途任务，等于把无界等待引回来。用例 `#shell_timeoutKeepsCollectedOutput` / `#shell_exitedButPipeHeldReturnsWithinBudget`（父进程立刻退出、派生进程继承管道的跨平台夹具）。
 
 ## 7. MewCode Java 对照新增及补充待办
 
