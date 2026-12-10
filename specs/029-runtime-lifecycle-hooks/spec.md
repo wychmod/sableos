@@ -4,9 +4,7 @@
 
 **Created**: 2026-12-03
 
-**Status**: Draft
-
-**完成状态**: 已完成（Implemented），Harness 已执行，见 [acceptance-report.md](acceptance-report.md)。
+**Status**: Implemented
 
 **Input**: [阶段一待办第 7 节](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#71-功能索引与兼容性核查) 第 12 项。
 
