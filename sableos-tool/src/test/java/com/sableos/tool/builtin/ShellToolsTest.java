@@ -358,14 +358,21 @@ class ShellToolsTest {
     long killGraceMillis = ShellTools.KILL_GRACE.toMillis();
     ShellTools scoped = new ShellTools(new PermissiveSandbox(), Duration.ofMillis(budgetMillis));
 
-    // 夹具：父进程立刻退出，但它派生了一个（继承管道的）长命子进程。
-    //   Unix：sh -c "sleep 30 & echo exited"  —— sh 立即退出，sleep 继承 stdout
-    //   Windows：cmd /c "start /b ping -n 30 127.0.0.1" —— cmd 立即退出，ping 继承 stdout
-    // 两条路径都不依赖 GNU coreutils / PowerShell，OS 原生即可。
+    // 夹具的关键点：**父进程在预算内退出，但管道写端仍被另一个进程持有**。
+    //   Unix：`sh -c "echo exited; exec sleep 30"` —— echo 之后 sh 把自己换成 sleep，
+    //         PID 不变、管道写端一直开着。进程直到 30 秒才「结束」，故 waitFor(800ms) 必然超时。
+    //   Windows：`cmd /c "start /b ping -n 30 127.0.0.1 & exit"` —— cmd 立即退出，
+    //         但 ping 继承 stdout、把管道撑着。
+    //
+    // 为什么不用 `sh -c "sleep 30 & echo exited"`：那个写法在 Linux 上**测不到无界等待**。
+    // `sleep 30 &` 是 sh 的异步子任务，父 shell 退出后 JDK 的 ProcessPipeInputStream 会在
+    // 读线程里走 processExited() → processExited drain → EOF，stdout 于预算内就返回，
+    // 命令看起来正常完成（CI 的 ubuntu-latest 就是这么判这条用例失败的）。
+    // 用 exec 让长命进程**本身就是**被等待的那个进程，超时才真正落在这条路径上。
     String[] command =
         WINDOWS
-            ? new String[] {"cmd", "/c", "start /b ping -n 30 127.0.0.1"}
-            : new String[] {"sh", "-c", "sleep 30 & echo exited"};
+            ? new String[] {"cmd", "/c", "echo exited & start /b ping -n 30 127.0.0.1 & exit"}
+            : new String[] {"sh", "-c", "echo exited; exec sleep 30"};
 
     long start = System.nanoTime();
     ToolFailureException ex =
@@ -376,7 +383,10 @@ class ShellToolsTest {
     assertThat(elapsedMillis)
         .as("必须在预算内返回，不得等到攥管道的子进程自然结束")
         .isLessThan(budgetMillis + killGraceMillis + 3_000L);
-    assertThat(jsonIn(ex.getMessage()).path("terminationStatus").asText()).isEqualTo("TIMED_OUT");
+    JsonNode payload = jsonIn(ex.getMessage());
+    assertThat(payload.path("terminationStatus").asText()).isEqualTo("TIMED_OUT");
+    // FR-009：超时必须保留已收集的输出——echo 的那一行在 killTree 之前就已进入管道。
+    assertThat(payload.path("stdout").asText()).contains("exited");
   }
 
   @Test
