@@ -1,5 +1,7 @@
 # 第 31 节业务 Agent 与首版验收
 
+**Status**: Implemented
+
 ## 需求
 
 - FR-001 通过动态 Agent API 录入单文件天气 Agent，每天北京时间 08:00 查北京天气、给穿搭建议并推送。
