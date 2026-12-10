@@ -28,6 +28,10 @@ public final class DefaultInteractionServiceImpl implements InteractionService {
   private static final Logger LOG = LoggerFactory.getLogger(DefaultInteractionServiceImpl.class);
   private static final int MAX_ANSWER_TEXT = 8192;
   private static final int MAX_NOTE = 2000;
+
+  /** 启动对账单批上限：过期未执行的批准请求不应无限捞，剩下的下一轮（重启或下次扫描）继续。 */
+  private static final int RECONCILE_BATCH_LIMIT = 200;
+
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
   private final InteractionStore interactionStore;
@@ -129,6 +133,7 @@ public final class DefaultInteractionServiceImpl implements InteractionService {
 
   @Override
   public void onRunCancelled(String runId, String cancelledByPrincipalId) {
+    // ① 尚未决策（PENDING）的请求：走唯一合法的离开 PENDING 的 CAS。
     interactionStore
         .findPendingByRunId(runId)
         .ifPresent(
@@ -145,10 +150,29 @@ public final class DefaultInteractionServiceImpl implements InteractionService {
                       "RUN_CANCELLED",
                       clock.instant());
               if (!closed) {
-                LOG.debug(
-                    "取消联动未赢得 CAS：requestId={}", pending.requestId().replaceAll("[\r\n]", "_"));
+                LOG.debug("取消联动未赢得 CAS：requestId={}", safe(pending.requestId()));
               }
             });
+
+    // ② 已批准、尚未派发（APPROVED + PRE_EXEC）的请求：022 FR-007 要求「批准先成立后，
+    //    取消仍能停止尚未开始的工具」。执行前的取消确实拦住了动作（ToolExecutor 复检），
+    //    但此前交互行会永久停在 PRE_EXEC——既没有终态也没有原因，重启对账也捞不到它。
+    //    这里把它收成 CANCELLED / NONE / RUN_CANCELLED，让「停住了」和「留痕了」同时成立。
+    for (RunInteraction approved : interactionStore.findApprovedPreExecByRunId(runId)) {
+      boolean closed =
+          interactionStore.markExecutionClosed(
+              approved.requestId(),
+              ExecutionPhase.NONE,
+              ExecutionOutcome.NONE,
+              "RUN_CANCELLED",
+              clock.instant());
+      if (closed) {
+        LOG.info("取消联动收口已批准的未执行请求：runId={} requestId={}", safe(runId), safe(approved.requestId()));
+      } else {
+        // 未赢下条件更新 = 已被别的路径（派发 / 对账 / 并发取消）收口，属正常竞争，不重试。
+        LOG.debug("取消联动未收口已批准请求（已被并发收口）：requestId={}", safe(approved.requestId()));
+      }
+    }
   }
 
   @Override
@@ -166,6 +190,7 @@ public final class DefaultInteractionServiceImpl implements InteractionService {
 
   @Override
   public void reconcileOnStartup() {
+    reconcileExpiredApprovedPreExec();
     for (RunRecord run : runStore.findAllWaiting()) {
       if (run.suspendedStateJson() == null || run.suspendedStateJson().isBlank()) {
         runStore.transitionToTerminal(
@@ -289,6 +314,39 @@ public final class DefaultInteractionServiceImpl implements InteractionService {
                 : "CONFLICTING_DECISION";
     throw new InteractionConflictException(
         interaction.requestId(), interaction.status(), code, "交互请求已作出不同决定");
+  }
+
+  /**
+   * 收口「已批准、已过期、却仍停在 PRE_EXEC」的请求。
+   *
+   * <p>这些行的来源有两个：批准后进程在执行前崩溃；或取消联动在旧版本里没能收口（见 {@link #onRunCancelled}）。它们既不在 {@code findAllWaiting}
+   * 的可见范围（运行可能已终态），也不会被 {@code findDispatchingUnknown} 的对账覆盖。
+   *
+   * <p>判据是 <b>已过期</b>而不是「仍在 PRE_EXEC」：批准动作的有效期就是执行许可的有效期，过期即不得再执行； 未过期的行保留原状，由 {@link
+   * #onRunCancelled} 或正常运行路径处理。
+   *
+   * <p>用带前置条件的条件更新收口（{@code markExecutionClosed} 只改非终态行），因此与并发派发 / 取消竞争时
+   * 不会覆盖别人的结论；赢不到就说明已被处理，属正常，不重试也不报错。
+   */
+  private void reconcileExpiredApprovedPreExec() {
+    int limit = Math.max(1, RECONCILE_BATCH_LIMIT);
+    List<RunInteraction> candidates =
+        interactionStore.findExpiredApprovedPreExec(clock.instant(), limit);
+    for (RunInteraction stale : candidates) {
+      boolean closed =
+          interactionStore.markExecutionClosed(
+              stale.requestId(),
+              ExecutionPhase.NONE,
+              ExecutionOutcome.NONE,
+              "APPROVAL_EXPIRED_BEFORE_EXEC",
+              clock.instant());
+      if (closed) {
+        LOG.warn(
+            "启动对账收口过期未执行的批准请求：runId={} requestId={}", safe(stale.runId()), safe(stale.requestId()));
+      } else {
+        LOG.debug("对账未收口（已被并发处理）：requestId={}", safe(stale.requestId()));
+      }
+    }
   }
 
   private boolean expire(RunInteraction interaction) {
@@ -423,6 +481,14 @@ public final class DefaultInteractionServiceImpl implements InteractionService {
 
   private static boolean blank(String value) {
     return value == null || value.isBlank();
+  }
+
+  /**
+   * 日志净化：{@code runId} / {@code requestId} 虽是服务端生成，但取消接口的路径参数来自调用方， 入日志前一律去掉换行（findsecbugs 的 {@code
+   * CRLF_INJECTION_LOGS} 只认字面量正则写法，勿抽成常量）。
+   */
+  private static String safe(String value) {
+    return value == null ? "" : value.replaceAll("[\r\n]", "_");
   }
 
   /** 运行不存在。 */

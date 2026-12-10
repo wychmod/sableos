@@ -224,6 +224,16 @@ class DefaultInteractionServiceTest {
     }
 
     @Override
+    public List<RunInteraction> findApprovedPreExecByRunId(String runId) {
+      return List.of();
+    }
+
+    @Override
+    public List<RunInteraction> findExpiredApprovedPreExec(Instant now, int limit) {
+      return List.of();
+    }
+
+    @Override
     public boolean casTransitionFromPending(
         String requestId,
         long expectedVersion,

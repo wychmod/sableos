@@ -21,6 +21,15 @@ public interface RunInteractionRepository extends JpaRepository<RunInteractionEn
   List<RunInteractionEntity> findByExecutionPhaseAndExecutionOutcome(
       String executionPhase, String executionOutcome);
 
+  /** APPROVED 且停在 PRE_EXEC 的请求：已批准、尚未派发（取消联动与过期对账用）。 */
+  List<RunInteractionEntity> findByRunIdAndStatusAndExecutionPhaseOrderByCreatedAtAsc(
+      String runId, String status, String executionPhase);
+
+  /** 已过期、却仍停在 PRE_EXEC 的批准请求；单次扫描有上限，避免启动期一把捞全表。 */
+  List<RunInteractionEntity>
+      findByStatusAndExecutionPhaseAndExpiresAtLessThanEqualOrderByExpiresAtAsc(
+          String status, String executionPhase, Instant now, Pageable pageable);
+
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Transactional(rollbackFor = Exception.class)
   @Query(

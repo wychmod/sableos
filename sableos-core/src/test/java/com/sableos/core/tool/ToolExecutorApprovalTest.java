@@ -157,6 +157,17 @@ class ToolExecutorApprovalTest {
           }
 
           @Override
+          public java.util.List<RunInteraction> findApprovedPreExecByRunId(String runId) {
+            return java.util.List.of();
+          }
+
+          @Override
+          public java.util.List<RunInteraction> findExpiredApprovedPreExec(
+              java.time.Instant now, int limit) {
+            return java.util.List.of();
+          }
+
+          @Override
           public boolean casTransitionFromPending(
               String requestId,
               long expectedVersion,
@@ -335,9 +346,23 @@ class ToolExecutorApprovalTest {
 
     verify(tool, never()).execute(ArgumentMatchers.any());
     assertThat(store.dispatchingCalls()).isZero();
-    // 未断言 closes()：取消分支在 closeInteraction / auditedFailure 之前就抛出（ToolExecutor:642），
-    // 交互行保持 PRE_EXEC、也没有失败审计，与 spec FR-008 不符。此偏差已在 040 报告登记，由协调者定夺；
-    // 这里刻意不把现状钉死，修好之后本用例仍应通过。
+    // 2026-12-10 修复后钉死：取消必须先收口交互行、落一条失败审计，再把运行信号抛出。
+    // 修复前这里一行都不落，交互行永久停在 PRE_EXEC（与 022 FR-007 冲突）。
+    assertThat(store.closes())
+        .singleElement()
+        .satisfies(
+            close -> {
+              assertThat(close.phase()).isEqualTo(ExecutionPhase.PRE_EXEC);
+              assertThat(close.outcome()).isEqualTo(ExecutionOutcome.NONE);
+              assertThat(close.reason()).isEqualTo("RUN_CANCELLED");
+            });
+    assertThat(audits())
+        .singleElement()
+        .satisfies(
+            entry -> {
+              assertThat(entry.success()).isFalse();
+              assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.DENIED);
+            });
   }
 
   @Test
@@ -362,6 +387,19 @@ class ToolExecutorApprovalTest {
 
     verify(tool, never()).execute(ArgumentMatchers.any());
     assertThat(store.dispatchingCalls()).isZero();
+    // 超时与取消走同一条收口路径，reason 也同为 RUN_CANCELLED（交互行的原因只区分「被取消」这一事实，
+    // 取消还是超时由抛出的异常类型表达，两者不重复记录）。
+    assertThat(store.closes())
+        .singleElement()
+        .satisfies(
+            close -> {
+              assertThat(close.phase()).isEqualTo(ExecutionPhase.PRE_EXEC);
+              assertThat(close.outcome()).isEqualTo(ExecutionOutcome.NONE);
+              assertThat(close.reason()).isEqualTo("RUN_CANCELLED");
+            });
+    assertThat(audits())
+        .singleElement()
+        .satisfies(entry -> assertThat(entry.executionMode()).isEqualTo(ToolExecutionMode.DENIED));
   }
 
   @Test
@@ -838,6 +876,16 @@ class ToolExecutorApprovalTest {
 
     @Override
     public List<RunInteraction> findDispatchingUnknown() {
+      return List.of();
+    }
+
+    @Override
+    public List<RunInteraction> findApprovedPreExecByRunId(String runId) {
+      return List.of();
+    }
+
+    @Override
+    public List<RunInteraction> findExpiredApprovedPreExec(Instant now, int limit) {
       return List.of();
     }
 

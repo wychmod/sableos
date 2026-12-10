@@ -25,9 +25,11 @@ import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileContext;
 import com.sableos.core.provider.ToolCallRequest;
 import com.sableos.core.run.CancellationToken;
+import com.sableos.core.run.RunCancelledException;
 import com.sableos.core.run.RunContext;
 import com.sableos.core.run.RunEvent;
 import com.sableos.core.run.RunEventType;
+import com.sableos.core.run.RunTimedOutException;
 import com.sableos.core.run.SingleRunService;
 import com.sableos.core.run.UnattendedInteractionException;
 import com.sableos.core.security.SensitiveDataSanitizer;
@@ -556,6 +558,26 @@ public final class ToolExecutor {
   }
 
   /**
+   * 022：在已落审计与交互行收口之后，把取消 / 超时还原成原本的运行信号异常。
+   *
+   * <p>为什么不能省掉这一步：{@code AgentService} 正是靠 {@link RunCancelledException} / {@link
+   * RunTimedOutException} 把运行收成 {@code CANCELLED} / {@code TIMED_OUT}。若改成返回一个失败结果， 调用链会继续走 ReAct
+   * 的失败分支，终态就错了。
+   *
+   * <p>只用 {@link CancellationToken#cause()} 判类别、不调 {@code throwIfCancelled()}——后者抛出的消息与
+   * 审计文案不同源，这里要保证「审计里写的」和「抛出去的是同一件事」。
+   */
+  private static void throwIfCancellationSignal(RunContext context) {
+    if (context == null || context.cancellationToken() == null) {
+      return;
+    }
+    if (context.cancellationToken().cause() == CancellationToken.Cause.TIMED_OUT) {
+      throw new RunTimedOutException("运行超过受理时限");
+    }
+    throw new RunCancelledException("运行已取消");
+  }
+
+  /**
    * 022：交互运行中的工具执行。ask_user 与需审批动作在此挂起，其余保持既有执行语义。
    *
    * @param sessionId 会话标识
@@ -638,8 +660,17 @@ public final class ToolExecutor {
       }
     }
     RunContext context = RunContext.current();
-    if (context != null && context.cancellationToken() != null) {
-      context.cancellationToken().throwIfCancelled();
+    // 取消 / 超时：先收口交互行、落一条失败审计，再把异常抛给上层。
+    // 此前这里直接 throwIfCancelled()，抛点位于 closeInteraction / auditedFailure 之前，
+    // 结果是动作确实没执行，但交互行永久停在 PRE_EXEC、tool_invocations 一行都不落——
+    // 「停住了」却没有留痕，与 022 FR-007 冲突，重启对账也捞不到这行。
+    String cancellation = cancellationMessage();
+    if (cancellation != null) {
+      closeInteraction(
+          interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "RUN_CANCELLED");
+      auditedFailure(sessionId, call, cancellation, false);
+      // 审计与交互行都已落库，异常语义保持原样：上层（AgentService）据此把运行收成 CANCELLED / TIMED_OUT。
+      throwIfCancellationSignal(context);
     }
     ToolAuthorizationDecision decision = authorize(call.name(), null);
     if (!decision.allowed()) {
