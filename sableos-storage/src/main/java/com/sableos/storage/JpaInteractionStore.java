@@ -105,6 +105,29 @@ public class JpaInteractionStore implements InteractionStore {
   }
 
   @Override
+  public List<RunInteraction> findApprovedPreExecByRunId(String runId) {
+    return repository
+        .findByRunIdAndStatusAndExecutionPhaseOrderByCreatedAtAsc(
+            runId, InteractionStatus.APPROVED.name(), ExecutionPhase.PRE_EXEC.name())
+        .stream()
+        .map(JpaInteractionStore::toRecord)
+        .toList();
+  }
+
+  @Override
+  public List<RunInteraction> findExpiredApprovedPreExec(Instant now, int limit) {
+    return repository
+        .findByStatusAndExecutionPhaseAndExpiresAtLessThanEqualOrderByExpiresAtAsc(
+            InteractionStatus.APPROVED.name(),
+            ExecutionPhase.PRE_EXEC.name(),
+            now,
+            PageRequest.of(0, Math.max(1, limit)))
+        .stream()
+        .map(JpaInteractionStore::toRecord)
+        .toList();
+  }
+
+  @Override
   public boolean casTransitionFromPending(
       String requestId,
       long expectedVersion,

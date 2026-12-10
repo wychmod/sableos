@@ -69,6 +69,89 @@ class DispatchingReconciliationTest {
     assertThat(run.terminalReason()).isEqualTo("EXTERNAL_ACTION_OUTCOME_UNKNOWN");
   }
 
+  @Test
+  @DisplayName("取消联动收口已批准但未执行的请求：APPROVED+PRE_EXEC 不再永久悬空")
+  void cancelClosesApprovedPreExecRows() {
+    Harness harness = harness();
+    harness.runs.insert(running("run-3"));
+    harness.interactions.insert(approvedPreExec("req-3", "run-3", NOW.plusSeconds(900)));
+
+    harness.service(NO_EVIDENCE).onRunCancelled("run-3", "user-1");
+
+    RunInteraction updated = harness.interactions.findById("req-3").orElseThrow();
+    assertThat(updated.executionPhase()).isEqualTo(ExecutionPhase.NONE);
+    assertThat(updated.executionOutcome()).isEqualTo(ExecutionOutcome.NONE);
+    assertThat(updated.invalidationReason()).isEqualTo("RUN_CANCELLED");
+    // 运行本身不受影响：取消联动只管交互行，终态归 RunCoordinator。
+    assertThat(harness.runs.findById("run-3").orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
+  }
+
+  @Test
+  @DisplayName("启动对账收口已过期的批准请求：未执行的批准动作不得再执行")
+  void startupReconcileClosesExpiredApprovedPreExec() {
+    Harness harness = harness();
+    harness.runs.insert(running("run-4"));
+    // 已过期（expiresAt 早于固定时钟 NOW）→ 应被收口。
+    harness.interactions.insert(approvedPreExec("req-4", "run-4", NOW.minusSeconds(1)));
+
+    harness.service(NO_EVIDENCE).reconcileOnStartup();
+
+    RunInteraction updated = harness.interactions.findById("req-4").orElseThrow();
+    assertThat(updated.executionPhase()).isEqualTo(ExecutionPhase.NONE);
+    assertThat(updated.invalidationReason()).isEqualTo("APPROVAL_EXPIRED_BEFORE_EXEC");
+  }
+
+  @Test
+  @DisplayName("启动对账不碰未过期的批准请求：仍在有效期内就留给正常执行路径")
+  void startupReconcileLeavesUnexpiredApprovedRows() {
+    Harness harness = harness();
+    harness.runs.insert(running("run-5"));
+    harness.interactions.insert(approvedPreExec("req-5", "run-5", NOW.plusSeconds(900)));
+
+    harness.service(NO_EVIDENCE).reconcileOnStartup();
+
+    RunInteraction untouched = harness.interactions.findById("req-5").orElseThrow();
+    assertThat(untouched.executionPhase()).isEqualTo(ExecutionPhase.PRE_EXEC);
+    assertThat(untouched.invalidationReason()).isNull();
+  }
+
+  /** 已批准、尚未派发的一行：status=APPROVED + executionPhase=PRE_EXEC。 */
+  private static RunInteraction approvedPreExec(String requestId, String runId, Instant expiresAt) {
+    return new RunInteraction(
+        requestId,
+        runId,
+        "s",
+        "trace",
+        InteractionType.APPROVAL,
+        InteractionStatus.APPROVED,
+        "u",
+        Set.of(),
+        Set.of("ADMIN"),
+        "call-1",
+        "notify",
+        "ops",
+        "https://hooks.example/a",
+        "v1",
+        "hash",
+        "channel=ops",
+        "{}",
+        "approver",
+        null,
+        null,
+        NOW,
+        ExecutionPhase.PRE_EXEC,
+        ExecutionOutcome.NONE,
+        null,
+        null,
+        2L,
+        expiresAt,
+        NOW,
+        NOW);
+  }
+
+  private static final ActionReconciliationProbe.ReconciliationResult NO_EVIDENCE =
+      new ActionReconciliationProbe.ReconciliationResult(ExecutionOutcome.UNKNOWN, null, "NONE");
+
   private static Harness harness() {
     return new Harness(new MemoryRuns(), new MemoryInteractions());
   }
@@ -250,6 +333,37 @@ class DispatchingReconciliationTest {
         if (row.executionPhase() == ExecutionPhase.DISPATCHING
             && row.executionOutcome() == ExecutionOutcome.UNKNOWN) {
           found.add(row);
+        }
+      }
+      return found;
+    }
+
+    @Override
+    public List<RunInteraction> findApprovedPreExecByRunId(String runId) {
+      List<RunInteraction> found = new ArrayList<>();
+      for (RunInteraction row : rows.values()) {
+        if (runId.equals(row.runId())
+            && row.status() == InteractionStatus.APPROVED
+            && row.executionPhase() == ExecutionPhase.PRE_EXEC) {
+          found.add(row);
+        }
+      }
+      return found;
+    }
+
+    @Override
+    public List<RunInteraction> findExpiredApprovedPreExec(Instant now, int limit) {
+      // 启动对账的收口顺序依赖它先于 DISPATCHING/UNKNOWN 扫描；这里按「已批准 + 仍 PRE_EXEC + 已过期」筛，
+      // 与生产仓储的查询条件逐条对齐，避免测试桩放松判据。
+      List<RunInteraction> found = new ArrayList<>();
+      for (RunInteraction row : rows.values()) {
+        if (row.status() == InteractionStatus.APPROVED
+            && row.executionPhase() == ExecutionPhase.PRE_EXEC
+            && !now.isBefore(row.expiresAt())) {
+          found.add(row);
+          if (found.size() >= limit) {
+            break;
+          }
         }
       }
       return found;
