@@ -83,7 +83,10 @@ class ToolInvocationRepositoryTest {
     assertThat(success.isSuccess()).isTrue();
     assertThat(success.getSessionId()).isEqualTo("s-1");
     assertThat(success.getToolName()).isEqualTo("http_get");
-    assertThat(success.getInputJson()).isEqualTo("{\"city\":\"bj\"}");
+    // 048：入库前按工具白名单最小化——原文不再是落库形态，但目标字段与指纹必须留着。
+    assertThat(success.getInputJson()).contains("\"minimized\":true");
+    assertThat(success.getInputJson()).contains("\"paramsHash\":");
+    assertThat(success.getInputJson()).doesNotContain("bj");
     assertThat(success.getResultJson()).isEqualTo("{\"temp\":20}");
     assertThat(success.getErrorMessage()).isNull();
     assertThat(success.getDurationMs()).isEqualTo(123L);

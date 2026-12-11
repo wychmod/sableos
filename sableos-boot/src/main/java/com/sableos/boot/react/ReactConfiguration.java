@@ -48,8 +48,14 @@ public class ReactConfiguration {
 
   @Bean
   public ToolInvocationAuditor toolInvocationAuditor(
-      ToolInvocationRepository toolInvocationRepository) {
-    return new JpaToolInvocationAuditor(toolInvocationRepository);
+      ToolInvocationRepository toolInvocationRepository,
+      org.springframework.beans.factory.ObjectProvider<SensitiveDataSanitizer> sanitizerProvider) {
+    // 048：审计入库前的最小化要与全容器唯一的脱敏器同源，否则保留字段里的秘密擦不掉。
+    // 用 ObjectProvider 是因为 storage 模块自身的 Spring 测试上下文没有这个 bean。
+    SensitiveDataSanitizer sanitizer = sanitizerProvider.getIfAvailable();
+    return sanitizer == null
+        ? new JpaToolInvocationAuditor(toolInvocationRepository)
+        : JpaToolInvocationAuditor.withSanitizer(toolInvocationRepository, sanitizer);
   }
 
   @Bean

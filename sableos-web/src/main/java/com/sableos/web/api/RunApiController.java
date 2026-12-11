@@ -359,7 +359,9 @@ public class RunApiController {
         call.success(),
         call.errorMessage(),
         call.durationMs(),
-        text(call.createdAt()));
+        text(call.createdAt()),
+        call.inputMinimized(),
+        call.inputSummary());
   }
 
   /** 有界队列把事件写进 SSE。断线只关闭自己。 */

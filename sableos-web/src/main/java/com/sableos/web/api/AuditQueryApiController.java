@@ -276,7 +276,10 @@ public class AuditQueryApiController {
         call.success(),
         call.errorMessage(),
         call.durationMs(),
-        text(call.createdAt()));
+        text(call.createdAt()),
+        // 048：只暴露最小化摘要，原始入参从不出现在响应里。
+        call.inputMinimized(),
+        call.inputSummary());
   }
 
   private static String text(Instant instant) {

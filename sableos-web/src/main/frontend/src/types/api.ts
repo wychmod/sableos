@@ -592,7 +592,12 @@ export interface LlmCallAuditView {
   createdAt: string | null
 }
 
-/** 一条工具调用审计（ToolInvocationAuditView）；不含未脱敏的原文。 */
+/**
+ * 一条工具调用审计（ToolInvocationAuditView）；不含入参原文。
+ *
+ * 048：`inputSummary` 只承载已最小化的入参摘要（目标路径 / 参数指纹 / 操作摘要），`inputMinimized` 标明该行是否已
+ * 按 048 的口径收紧过。历史原始行是 `false` / `null`——本接口从不回显入参原文。
+ */
 export interface ToolInvocationAuditView {
   id: number
   runId: string | null
@@ -604,6 +609,8 @@ export interface ToolInvocationAuditView {
   errorMessage: string | null
   durationMs: number
   createdAt: string | null
+  inputMinimized: boolean
+  inputSummary: string | null
 }
 
 /** 模型审计分页切片（LlmCallAuditSliceView）；nextCursor 仅 hasMore 为真时非空。 */
