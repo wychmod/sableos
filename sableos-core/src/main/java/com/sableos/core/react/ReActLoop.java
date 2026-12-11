@@ -521,10 +521,17 @@ public final class ReActLoop {
     if (recoveryCoordinator != null) {
       com.sableos.core.recovery.ProviderRecoveryCoordinator.StepExecutionResult step =
           recoveryCoordinator.executeModelStep(
-              turn, session, profile, (text, streaming) -> emitText(turn, text, streaming));
+              turn,
+              session,
+              profile,
+              (text, streaming) -> emitText(turn, text, streaming),
+              () -> emitModelRequested(turn));
       return new ModelStep(step.finalPromptBuild(), step.response());
     }
+    // 041：预算组装放在事件之前——组装失败（BudgetExceededException）意味着零次模型调用，
+    // 先宣告「正在请求模型」再失败会误导用户。
     PromptBuildResult built = promptBuilder.buildWithBudget(session, profile);
+    emitModelRequested(turn);
     ProviderResponse response =
         providerService.chatStream(
             session.id(),
@@ -533,6 +540,17 @@ public final class ReActLoop {
             (text, streaming) -> emitText(turn, text, streaming),
             token());
     return new ModelStep(built, response);
+  }
+
+  /** 041：本轮即将发起模型调用；非终态事件，无运行上下文时静默跳过。 */
+  private static void emitModelRequested(int turn) {
+    RunContext context = RunContext.current();
+    if (context == null || context.eventSink() == null) {
+      return;
+    }
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("turn", turn);
+    context.eventSink().emit(RunEventType.MODEL_REQUESTED, payload);
   }
 
   private record ModelStep(PromptBuildResult build, ProviderResponse response) {}

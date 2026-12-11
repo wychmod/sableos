@@ -384,6 +384,41 @@ class ProviderRecoveryCoordinatorTest {
   }
 
   @Test
+  @DisplayName("041：恢复路径的每次物理尝试前都回调一次，次数与尝试次数一致")
+  void beforeAttemptRunsOncePerPhysicalAttempt() {
+    ScriptedProvider provider =
+        new ScriptedProvider(
+            failure(rateLimit(Duration.ofSeconds(1), true)), response("恢复成功", FinishReason.STOP));
+    AdvancingSleeper sleeper = new AdvancingSleeper(clock);
+    List<String> callbacks = new ArrayList<>();
+    try (RunContext.Scope ignored = runContext(Duration.ofSeconds(5), new CancellationToken())) {
+      StepExecutionResult result =
+          coordinator(provider, enabledPolicy(), sleeper)
+              .executeModelStep(1, session, profile, null, () -> callbacks.add("attempt"));
+
+      assertThat(result.attemptsUsed()).isEqualTo(2);
+      // 重试期间「正在请求模型」不能消失：每次真实请求前都要回调。
+      assertThat(callbacks).hasSize(2);
+      assertThat(provider.calls).isEqualTo(2);
+    }
+  }
+
+  @Test
+  @DisplayName("041：四参入口不传回调时行为不变（零回调、零异常）")
+  void legacyFourArgEntryKeepsBehaviour() {
+    ScriptedProvider provider = new ScriptedProvider(response("直接成功", FinishReason.STOP));
+    AdvancingSleeper sleeper = new AdvancingSleeper(clock);
+    try (RunContext.Scope ignored = runContext(Duration.ofSeconds(5), new CancellationToken())) {
+      StepExecutionResult result =
+          coordinator(provider, enabledPolicy(), sleeper)
+              .executeModelStep(1, session, profile, null);
+
+      assertThat(result.attemptsUsed()).isEqualTo(1);
+      assertThat(result.response().content()).isEqualTo("直接成功");
+    }
+  }
+
+  @Test
   @DisplayName("TC-032-04：截断且含残缺工具调用时拒绝恢复、零续写调用")
   void incompleteToolCallAbortsWithoutContinuation() {
     ProviderResponse truncated =

@@ -19,6 +19,11 @@ export const en: Record<string, string> = {
   '输出未完成': 'Output incomplete',
   '正在取消': 'Cancelling',
   '执行中': 'Running',
+  // ---------------------------------------------------------------- 041：运行阶段与截断标记
+  '正在请求模型': 'Waiting for the model',
+  '正在处理工具请求': 'Handling tool request',
+  '已批准执行': 'Approved; executing',
+  '预览已截断': 'Preview truncated',
   '刷新中': 'Refreshing',
   '保存': 'Save',
   '保存中…': 'Saving…',

@@ -25,7 +25,10 @@ import {
   writeWorkspaceFile,
 } from '../api/endpoints'
 import MarkdownMessage from '../components/MarkdownMessage.vue'
-import RunProgressPanel, { type ToolProgress } from '../components/RunProgressPanel.vue'
+import RunProgressPanel, {
+  type RunStage,
+  type ToolProgress,
+} from '../components/RunProgressPanel.vue'
 import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import { t } from '../i18n'
@@ -217,6 +220,9 @@ const liveTerminalReason = ref('')
 const liveTerminalDetail = ref('')
 const liveRunId = ref('')
 const cancelling = ref(false)
+// 041：非终态阶段与「正文是否仍由运行面板渲染」，与 SessionsPage 同口径。
+const liveStage = ref<RunStage>('')
+const liveTextVisible = ref(true)
 
 const {
   activeInteraction,
@@ -242,19 +248,33 @@ const canSendSession = computed(
     sessionInput.value.trim().length > 0,
 )
 
-async function loadSession(): Promise<void> {
+/**
+ * 载入该 Agent 的固定会话。
+ *
+ * @param handOverLiveText 为 true 时（发消息后的刷新）不清空运行面板状态：041 的正文交接要靠
+ *     `liveText` 与历史比对后才能决定收起，先行清空会把这段回答彻底丢掉。
+ * @return 是否成功载入
+ */
+async function loadSession(handOverLiveText = false): Promise<boolean> {
   sessionLoading.value = true
   sessionError.value = null
-  resetLiveProgress()
+  if (!handOverLiveText) {
+    resetLiveProgress()
+  }
   try {
     session.value = await getAgentSession(agentName.value)
-    const pending = await restoreWaitingInteraction(session.value.id)
-    if (pending) {
-      liveRunId.value = pending.runId
-      liveStatus.value = 'WAITING_INPUT'
+    if (!handOverLiveText) {
+      const pending = await restoreWaitingInteraction(session.value.id)
+      if (pending) {
+        liveRunId.value = pending.runId
+        liveStatus.value = 'WAITING_INPUT'
+        liveStage.value = 'WAITING_INPUT'
+      }
     }
+    return true
   } catch (error) {
     sessionError.value = normalizeError(error)
+    return false
   } finally {
     sessionLoading.value = false
   }
@@ -268,6 +288,8 @@ function resetLiveProgress(): void {
   liveTerminalReason.value = ''
   liveTerminalDetail.value = ''
   liveRunId.value = ''
+  liveStage.value = ''
+  liveTextVisible.value = true
   clearInteraction()
 }
 
@@ -294,6 +316,7 @@ async function sendSession(): Promise<void> {
           if (pending) {
             liveRunId.value = pending.runId
             liveStatus.value = 'WAITING_INPUT'
+            liveStage.value = 'WAITING_INPUT'
           }
         }
       }
@@ -301,7 +324,11 @@ async function sendSession(): Promise<void> {
       await sendAgentSessionMessage(agentName.value, content)
     }
     sessionInput.value = ''
-    await loadSession()
+    // 041：与 SessionsPage 同口径——只有「刷新成功 + 历史里确实有本次回答」才收起面板正文。
+    const loaded = await loadSession(true)
+    if (loaded && isLiveAnswerInHistory()) {
+      liveTextVisible.value = false
+    }
   } catch (error) {
     reportError(normalizeError(error), { toast: true })
   } finally {
@@ -337,15 +364,22 @@ function applyLiveEvent(event: RunEvent): void {
     event.type !== 'TOOL_STARTED' &&
     event.type !== 'TOOL_FINISHED' &&
     event.type !== 'RUN_WAITING' &&
-    event.type !== 'RUN_RESUMED'
+    event.type !== 'RUN_RESUMED' &&
+    // 041：非终态阶段事件；其余未知类型仍然跳过。
+    event.type !== 'MODEL_REQUESTED'
   ) {
     return
   }
   liveRunId.value = event.runId
+  if (event.type === 'MODEL_REQUESTED') {
+    liveStage.value = 'MODEL_REQUESTED'
+  }
   if (event.type === 'TEXT_DELTA' && typeof event.payload.text === 'string') {
     liveText.value += event.payload.text
+    liveStage.value = ''
   }
   if (event.type === 'TOOL_STARTED') {
+    liveStage.value = 'TOOL_RUNNING'
     liveTools.value = [
       ...liveTools.value,
       {
@@ -355,6 +389,8 @@ function applyLiveEvent(event: RunEvent): void {
         success: null,
         summary: String(event.payload.argumentPreview ?? ''),
         durationMs: null,
+        truncated: false,
+        decisionStatus: null,
       },
     ]
   }
@@ -369,16 +405,21 @@ function applyLiveEvent(event: RunEvent): void {
             summary: String(event.payload.summary ?? ''),
             durationMs:
               typeof event.payload.durationMs === 'number' ? event.payload.durationMs : null,
+            truncated: event.payload.truncated === true,
           }
         : tool,
     )
   }
   if (event.type === 'RUN_WAITING') {
     liveStatus.value = 'WAITING_INPUT'
+    liveStage.value =
+      event.payload.interactionType === 'APPROVAL' ? 'WAITING_APPROVAL' : 'WAITING_INPUT'
     void handleWaitingEvent(event)
   }
   if (event.type === 'RUN_RESUMED') {
     liveStatus.value = 'RUNNING'
+    liveStage.value = decisionStage(event.payload.decisionStatus)
+    retagPendingTool(event)
     clearInteraction()
   }
   if (event.type === 'RUN_TERMINAL') {
@@ -386,10 +427,42 @@ function applyLiveEvent(event: RunEvent): void {
     livePartial.value = event.payload.partialOutputIncomplete === true
     liveTerminalReason.value = String(event.payload.terminalReason ?? '')
     liveTerminalDetail.value = String(event.payload.errorMessage ?? '')
+    liveStage.value = ''
     clearInteraction()
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
   }
+}
+
+/** 041：RUN_RESUMED 的审批结论 → 面板阶段（与 SessionsPage 同口径）。 */
+function decisionStage(decision: unknown): RunStage {
+  if (decision === 'APPROVED') return 'APPROVED_EXECUTING'
+  if (decision === 'DENIED') return 'DENIED'
+  return ''
+}
+
+/** 041：把审批结论回填到对应工具条目；挂起时还没有 TOOL_STARTED，找不到属正常。 */
+function retagPendingTool(event: RunEvent): void {
+  const decision = event.payload.decisionStatus
+  const toolCallId = String(event.payload.toolCallId ?? '')
+  if (decision !== 'APPROVED' && decision !== 'DENIED') return
+  liveTools.value = liveTools.value.map((tool) =>
+    tool.toolCallId === toolCallId && tool.decisionStatus == null
+      ? { ...tool, decisionStatus: decision }
+      : tool,
+  )
+}
+
+/** 041：本次运行的正文是否已进入会话历史（与 SessionsPage 同口径）。 */
+function isLiveAnswerInHistory(): boolean {
+  const expected = liveText.value.trim()
+  if (!expected) return false
+  if (liveStatus.value !== 'COMPLETED' || livePartial.value) return false
+  const current = session.value
+  if (!current) return false
+  return current.messages.some(
+    (message) => message.role === 'ASSISTANT' && (message.content ?? '').trim() === expected,
+  )
 }
 
 async function cancelLiveRun(): Promise<void> {
@@ -696,6 +769,8 @@ onMounted(() => {
             :partial="livePartial"
             :terminal-reason="liveTerminalReason"
             :terminal-detail="liveTerminalDetail"
+            :stage="liveStage"
+            :text-visible="liveTextVisible"
             :cancelling="cancelling"
             @cancel="cancelLiveRun"
           />
