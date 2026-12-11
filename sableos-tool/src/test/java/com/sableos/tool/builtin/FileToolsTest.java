@@ -3,6 +3,8 @@ package com.sableos.tool.builtin;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,13 +52,57 @@ class FileToolsTest {
     Path file = dir.resolve("note.txt");
     Files.writeString(file, "你好，SableOS\nkey: value\na\tb\n");
 
-    String result = tools.readFile(file.toString(), null, null);
+    String result = bodyOnly(tools.readFile(file.toString(), null, null));
 
     assertEquals(
         numbered(1, "你好，SableOS") + "\n" + numbered(2, "key: value") + "\n" + numbered(3, "a\tb"),
         result);
     assertFalse(result.contains("…"), "末页不追加截断提示");
     assertFalse(result.contains("继续"));
+  }
+
+  @Test
+  @DisplayName("044：read_file 结果尾部带路径 / 行范围 / 内容版本；正文剥离后与原来逐字节一致")
+  void readFile_carriesVersionMetadata(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("calc.txt");
+    Files.writeString(file, "return a + b\nsecond\n");
+
+    String raw = tools.readFile(file.toString(), null, null);
+
+    com.sableos.core.filechange.ReadFileVersionTag.Parsed parsed =
+        com.sableos.core.filechange.ReadFileVersionTag.parse(raw).orElseThrow();
+    assertEquals(
+        numbered(1, "return a + b") + "\n" + numbered(2, "second"), parsed.strippedContent());
+    assertEquals(file.toString(), parsed.record().path());
+    assertEquals(1, parsed.record().startLine());
+    assertEquals(2, parsed.record().endLine());
+    assertEquals(
+        com.sableos.core.filechange.FilePaths.sha256(
+            com.sableos.core.filechange.FilePaths.resolveRealPath(file.toAbsolutePath())),
+        parsed.record().sha256());
+    assertEquals(Files.size(file), parsed.record().sizeBytes());
+    assertNotNull(parsed.record().readAt());
+    // 直接调用工具（无执行器上下文）时按调用绑定的标识为空
+    assertNull(parsed.record().toolCallId());
+  }
+
+  @Test
+  @DisplayName("044：执行器上下文里的 toolCallId 随结果带出（同一会话先后读同一文件可分别标记）")
+  void readFile_recordsExecutorToolCallId(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve("calc.txt");
+    Files.writeString(file, "return a + b\n");
+
+    String raw;
+    com.sableos.core.tool.ToolInvocationContext.setToolCallId("call-xyz");
+    try {
+      raw = tools.readFile(file.toString(), null, null);
+    } finally {
+      com.sableos.core.tool.ToolInvocationContext.clear();
+    }
+
+    com.sableos.core.filechange.ReadFileVersionTag.Parsed parsed =
+        com.sableos.core.filechange.ReadFileVersionTag.parse(raw).orElseThrow();
+    assertEquals("call-xyz", parsed.record().toolCallId());
   }
 
   @Test
@@ -119,7 +165,7 @@ class FileToolsTest {
     Path file = dir.resolve("long.txt");
     writeLines(file, MAX_READ_LINES + 1);
 
-    String result = tools.readFile(file.toString(), null, null);
+    String result = bodyOnly(tools.readFile(file.toString(), null, null));
 
     assertEquals(numbered(1, "line-1"), firstLine(result));
     assertTrue(result.contains(numbered(MAX_READ_LINES, "line-" + MAX_READ_LINES)));
@@ -134,7 +180,7 @@ class FileToolsTest {
     Path file = dir.resolve("exact.txt");
     writeLines(file, MAX_READ_LINES);
 
-    String result = tools.readFile(file.toString(), null, null);
+    String result = bodyOnly(tools.readFile(file.toString(), null, null));
 
     assertTrue(result.endsWith(numbered(MAX_READ_LINES, "line-" + MAX_READ_LINES)));
     assertFalse(result.contains("…"));
@@ -146,7 +192,7 @@ class FileToolsTest {
     Path file = dir.resolve("window.txt");
     writeLines(file, 5);
 
-    String result = tools.readFile(file.toString(), 2, 2);
+    String result = bodyOnly(tools.readFile(file.toString(), 2, 2));
 
     assertEquals(
         numbered(2, "line-2") + "\n" + numbered(3, "line-3") + "\n" + continuation(5, 2, 3),
@@ -159,7 +205,7 @@ class FileToolsTest {
     Path file = dir.resolve("tail.txt");
     writeLines(file, 5);
 
-    String result = tools.readFile(file.toString(), 4, 10);
+    String result = bodyOnly(tools.readFile(file.toString(), 4, 10));
 
     assertEquals(numbered(4, "line-4") + "\n" + numbered(5, "line-5"), result);
     assertFalse(result.contains("…"));
@@ -172,7 +218,7 @@ class FileToolsTest {
     Path file = dir.resolve("short.txt");
     writeLines(file, 5);
 
-    assertEquals("（文件共 5 行，起始行 6 超出范围）", tools.readFile(file.toString(), 6, null));
+    assertEquals("（文件共 5 行，起始行 6 超出范围）", bodyOnly(tools.readFile(file.toString(), 6, null)));
   }
 
   @Test
@@ -181,7 +227,7 @@ class FileToolsTest {
     Path file = dir.resolve("clamp.txt");
     writeLines(file, MAX_READ_LINES + 500);
 
-    String result = tools.readFile(file.toString(), 1, MAX_READ_LINES + 3000);
+    String result = bodyOnly(tools.readFile(file.toString(), 1, MAX_READ_LINES + 3000));
 
     assertTrue(result.contains(numbered(1, "line-1")));
     assertTrue(result.contains(numbered(MAX_READ_LINES, "line-" + MAX_READ_LINES)));
@@ -205,8 +251,8 @@ class FileToolsTest {
     Path file = dir.resolve("empty.txt");
     Files.writeString(file, "");
 
-    assertEquals("（空文件）", tools.readFile(file.toString(), null, null));
-    assertEquals("（文件共 0 行，起始行 5 超出范围）", tools.readFile(file.toString(), 5, 10));
+    assertEquals("（空文件）", bodyOnly(tools.readFile(file.toString(), null, null)));
+    assertEquals("（文件共 0 行，起始行 5 超出范围）", bodyOnly(tools.readFile(file.toString(), 5, 10)));
   }
 
   @Test
@@ -254,7 +300,7 @@ class FileToolsTest {
     Path file = dir.resolve("huge.txt");
     writeLines(file, 100_000);
 
-    String result = tools.readFile(file.toString(), null, null);
+    String result = bodyOnly(tools.readFile(file.toString(), null, null));
 
     assertTrue(result.length() < MAX_RETURN_CHARS, "实际长度 " + result.length());
     assertTrue(result.contains(numbered(1, "line-1")));
@@ -862,6 +908,11 @@ class FileToolsTest {
       body.append("line-").append(i).append('\n');
     }
     Files.writeString(file, body.toString());
+  }
+
+  /** 044：read_file 结果尾部带有版本元信息；断言正文时先剥离（元信息本身由专项用例覆盖）。 */
+  private static String bodyOnly(String result) {
+    return com.sableos.core.filechange.ReadFileVersionTag.strip(result);
   }
 
   private static String numbered(int lineNumber, String text) {

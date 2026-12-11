@@ -460,7 +460,7 @@ public final class ToolExecutor {
     }
 
     try {
-      ToolResult result = withAgentContext(() -> tool.execute(input));
+      ToolResult result = withAgentContext(toolCallId, () -> tool.execute(input));
       return finishExecuted(sessionId, call, toolCallId, tool, result, start);
     } catch (RuntimeException e) {
       ToolResult result = ToolResult.failure(EXECUTION_FAILURE_PREFIX + e.getMessage(), true);
@@ -1036,18 +1036,21 @@ public final class ToolExecutor {
   }
 
   /**
-   * 在「当前 Agent + 当前任务工作区」上下文里执行工具。
+   * 在「当前 Agent + 当前工具调用 + 当前任务工作区」上下文里执行工具。
    *
-   * <p>Agent 名来自 {@link ProfileContext#current()}（第 30 节 per-agent 记忆）；任务工作区来自当前运行的 {@code ACTIVE}
-   * 绑定（025 FR-006）。两者执行完（含异常）一律恢复原值，避免线程复用串台。
+   * <p>Agent 名来自 {@link ProfileContext#current()}（第 30 节 per-agent 记忆）；工具调用标识供工具把「本次结果绑定的版本」 按
+   * {@code toolCallId} 带出（044）；任务工作区来自当前运行的 {@code ACTIVE} 绑定（025 FR-006）。执行的线程就是真正跑 {@code
+   * execute()} 的线程（并行派发时是工作线程），三者执行完（含异常）一律恢复原值，避免线程复用串台。
    */
-  private ToolResult withAgentContext(Supplier<ToolResult> action) {
+  private ToolResult withAgentContext(String toolCallId, Supplier<ToolResult> action) {
     Profile profile = ProfileContext.current();
     ToolExecutionContext.setAgentName(profile == null ? null : profile.name());
+    ToolInvocationContext.setToolCallId(toolCallId);
     try (com.sableos.core.filechange.TaskWorkspaceContext.Scope ignored =
         com.sableos.core.filechange.TaskWorkspaceContext.open(resolveTaskWorkspace())) {
       return action.get();
     } finally {
+      ToolInvocationContext.clear();
       ToolExecutionContext.clear();
     }
   }

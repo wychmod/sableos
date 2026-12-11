@@ -151,7 +151,12 @@ public final class ProviderBackedSessionSummarizer implements SessionSummarizer 
     return switch (message.role()) {
       case USER -> "User: " + text(message.content());
       case ASSISTANT -> "Assistant: " + text(message.content());
-      case TOOL -> "Tool[" + text(message.toolName()) + "]: " + text(message.content());
+        // 044：摘要请求同样不携带版本元信息（机读数据对压缩没有价值）。
+      case TOOL ->
+          "Tool["
+              + text(message.toolName())
+              + "]: "
+              + StaleReadNotice.stripMeta(text(message.content()));
     };
   }
 

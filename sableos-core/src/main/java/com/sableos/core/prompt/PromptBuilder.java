@@ -72,6 +72,12 @@ public final class PromptBuilder {
   /** 受控片段收缩阶梯数：默认节选装不下时逐级减半首尾字符数，最多再试这么多级。 */
   static final int SNIPPET_SHRINK_STEPS = 4;
 
+  /** 044：一次组装内待核验文件路径的初始缓存容量（按需增长，避免每次组装都扩容）。 */
+  private static final int STALENESS_PROBE_INITIAL_CAPACITY = 16;
+
+  /** 044：需要核验版本的工具名。 */
+  private static final String READ_FILE_TOOL = "read_file";
+
   private final ContextLoader contextLoader;
   private final ToolCatalog toolCatalog;
   private final MemoryProvider memoryProvider;
@@ -93,6 +99,9 @@ public final class PromptBuilder {
 
   /** 021：按需发现状态（会话隔离）；仅在启用发现且过滤服务存在时参与可见集计算。 */
   private final com.sableos.core.tool.SessionToolDiscoveryState toolDiscoveryState;
+
+  /** 044：旧 {@code read_file} 结果与当前文件内容的核验器；null 时全部标「无法确认版本」。 */
+  private final ReadStalenessChecker readStalenessChecker;
 
   /**
    * 向后兼容构造器：固定条数截断路径，不做预算与摘要。
@@ -208,6 +217,47 @@ public final class PromptBuilder {
       SessionSummarizer summarizer,
       com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
       com.sableos.core.tool.SessionToolDiscoveryState toolDiscoveryState) {
+    this(
+        contextLoader,
+        toolCatalog,
+        memoryProvider,
+        zone,
+        policy,
+        tokenEstimator,
+        refStore,
+        summaryStore,
+        summarizer,
+        toolAuthorizationService,
+        toolDiscoveryState,
+        null);
+  }
+
+  /**
+   * 044 完整装配：额外注入旧 {@code read_file} 结果核验器。
+   *
+   * <p>核验器为 null 时所有带版本元信息的读取结果都标「无法确认版本」（安全默认：宁可提示模型重新读取，也不把旧内容当成
+   * 当前事实）。不装配任何核验器时，未带元信息的旧会话消息原样进入上下文，行为与 044 之前完全一致。
+   *
+   * @param readStalenessChecker 旧读取结果核验器（可空）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：readStalenessChecker 与既有协作者同性质（注入的只读服务），本类不返回它，也不暴露其内部状态。"
+              + "撤销条件：新增暴露该字段的 getter 或 public 字段。")
+  public PromptBuilder(
+      ContextLoader contextLoader,
+      ToolCatalog toolCatalog,
+      MemoryProvider memoryProvider,
+      ZoneId zone,
+      ContextBudgetPolicy policy,
+      TokenEstimator tokenEstimator,
+      ToolResultRefStore refStore,
+      SessionSummaryStore summaryStore,
+      SessionSummarizer summarizer,
+      com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
+      com.sableos.core.tool.SessionToolDiscoveryState toolDiscoveryState,
+      ReadStalenessChecker readStalenessChecker) {
     this.contextLoader = contextLoader;
     this.toolCatalog = toolCatalog;
     this.memoryProvider = memoryProvider;
@@ -222,6 +272,7 @@ public final class PromptBuilder {
     this.summarizer = summarizer;
     this.toolAuthorizationService = toolAuthorizationService;
     this.toolDiscoveryState = toolDiscoveryState;
+    this.readStalenessChecker = readStalenessChecker;
   }
 
   /** 本实例的 token 估算器；未装配时为 null（调用方据此跳过用量回传）。 */
@@ -253,11 +304,14 @@ public final class PromptBuilder {
       content.append(SECTION_SEPARATOR).append(memory.strip());
     }
 
+    // 044：固定条数路径也做「旧 read_file 结果 vs 当前文件」标注（同一路径一次组装只核验一次）。
+    Map<String, ReadStalenessChecker.CurrentFile> probeCache =
+        new HashMap<>(STALENESS_PROBE_INITIAL_CAPACITY);
     for (int index = 0; index < history.size(); index++) {
       if (index == currentTurn) {
         content.append(SECTION_SEPARATOR).append(CURRENT_TASK_MARKER);
       }
-      content.append(SECTION_SEPARATOR).append(render(history.get(index)));
+      content.append(SECTION_SEPARATOR).append(renderForModel(history.get(index), probeCache));
     }
 
     List<SableTool> availableTools = visibleTools(session, profile);
@@ -301,7 +355,8 @@ public final class PromptBuilder {
             : (policy != null ? policy : ContextBudgetPolicy.defaults());
     TokenEstimator estimator =
         tokenEstimator != null ? tokenEstimator : new CalibratingTokenEstimator(effectivePolicy);
-    BudgetContext context = new BudgetContext(session, profile, effectivePolicy, estimator);
+    BudgetContext context =
+        new BudgetContext(session, profile, effectivePolicy, estimator, readStalenessChecker);
     if (context.window().availableInputTokens() <= 0) {
       throw budgetExceeded(emptyBreakdown(context));
     }
@@ -364,8 +419,18 @@ public final class PromptBuilder {
     private final int lastUserIndex;
     private final int currentUnitIndex;
 
+    /** 044：本次组装的旧读取结果核验缓存（规范化真实路径 → 当前文件版本）；未装配核验器时为 null。 */
+    private final Map<String, ReadStalenessChecker.CurrentFile> stalenessCache;
+
+    /** 044：本次组装的核验器；null 表示不核验（旧消息原样进入上下文）。 */
+    private final ReadStalenessChecker stalenessChecker;
+
     BudgetContext(
-        Session session, Profile profile, ContextBudgetPolicy policy, TokenEstimator estimator) {
+        Session session,
+        Profile profile,
+        ContextBudgetPolicy policy,
+        TokenEstimator estimator,
+        ReadStalenessChecker stalenessChecker) {
       this.session = session;
       this.profile = profile;
       this.policy = policy;
@@ -377,6 +442,31 @@ public final class PromptBuilder {
       this.units = HistoryUnit.slice(messages);
       this.lastUserIndex = PromptBuilder.lastUserIndex(messages);
       this.currentUnitIndex = unitIndexContaining(units, lastUserIndex);
+      this.stalenessChecker = stalenessChecker;
+      this.stalenessCache =
+          stalenessChecker == null ? null : new HashMap<>(STALENESS_PROBE_INITIAL_CAPACITY);
+    }
+
+    /**
+     * 044：磁盘当前版本（同一真实路径在一次组装里只真的读一次盘）。
+     *
+     * <p>每条读取结果各自带摘要，因此「同一路径先后读到旧 / 新版本」会各自与<b>同一份当前版本</b>比较，不会被后来的读取 连带判成最新。
+     */
+    ReadStalenessChecker.CurrentFile currentFile(String realPath) {
+      if (stalenessChecker == null || stalenessCache == null) {
+        return null;
+      }
+      String key = realPath == null ? "" : realPath;
+      ReadStalenessChecker.CurrentFile cached = stalenessCache.get(key);
+      if (cached != null) {
+        return cached;
+      }
+      ReadStalenessChecker.CurrentFile resolved = stalenessChecker.currentFile(realPath);
+      if (resolved == null) {
+        resolved = ReadStalenessChecker.CurrentFile.unverifiable();
+      }
+      stalenessCache.put(key, resolved);
+      return resolved;
     }
 
     Session session() {
@@ -421,6 +511,10 @@ public final class PromptBuilder {
 
     int currentUnitIndex() {
       return currentUnitIndex;
+    }
+
+    ReadStalenessChecker stalenessChecker() {
+      return stalenessChecker;
     }
 
     BudgetBreakdown breakdown(
@@ -740,12 +834,13 @@ public final class PromptBuilder {
       String structuredContent;
       if (message.role() == MessageRole.TOOL) {
         int perResultLimit = perResultLimit(context, availableTokens);
-        String original = render(message);
-        structuredContent = text(message.content());
+        // 044：先剥离尾部版本元信息（机读数据，不占模型上下文），再按本条的核验结论决定是否加状态说明。
+        String toolContent = annotatedToolContent(context, message);
+        String original = "Tool[" + text(message.toolName()) + "]: " + toolContent;
+        structuredContent = toolContent;
         if (estimate(context, original) > perResultLimit) {
           PendingRef pending = draftRef(context, message);
-          String snippet =
-              snippetWithin(context, pending.draft(), text(message.content()), availableTokens);
+          String snippet = snippetWithin(context, pending.draft(), toolContent, availableTokens);
           if (estimate(context, snippet) < estimate(context, original)) {
             pendingRefs.add(pending);
             structuredContent = snippet;
@@ -772,6 +867,52 @@ public final class PromptBuilder {
     }
     List<ChatMessage> messages = toChatMessages(unit, renderedParts, contentParts);
     return new RenderedUnit(out.toString(), messages, tokens, pendingRefs);
+  }
+
+  /**
+   * 044：构造一条工具结果的<b>模型可见副本</b>。
+   *
+   * <ul>
+   *   <li>一律剥离尾部版本元信息（机读数据，不占模型上下文）；
+   *   <li>只核验<b>本次真正要发出的</b> {@code read_file} 结果（被裁掉的历史单元根本不会走到这里）；
+   *   <li>同一真实路径在一次组装里只真的读一次盘（{@link BudgetContext#currentFile} 缓存）；
+   *   <li>已变更 / 已删除 / 无法确认时追加固定状态说明，未变更时逐字节保持原样；
+   *   <li>不读消息自身以外的任何全局状态：这里拿到的只是模型可见副本，会话与审计原文都不改。
+   * </ul>
+   */
+  private String annotatedToolContent(BudgetContext context, SessionMessage message) {
+    return modelVisibleToolContent(message, context.stalenessChecker(), context::currentFile);
+  }
+
+  /**
+   * 044：工具结果的模型可见正文（剥离元信息 + 按核验结论加状态说明）。
+   *
+   * @param probe 路径 → 当前版本的取值（同一次组装内去重由调用方保证）
+   */
+  private String modelVisibleToolContent(
+      SessionMessage message,
+      ReadStalenessChecker checker,
+      java.util.function.Function<String, ReadStalenessChecker.CurrentFile> probe) {
+    String content = text(message.content());
+    if (message.role() != MessageRole.TOOL || !READ_FILE_TOOL.equals(text(message.toolName()))) {
+      return content;
+    }
+    java.util.Optional<com.sableos.core.filechange.ReadFileVersionTag.Parsed> parsed =
+        com.sableos.core.filechange.ReadFileVersionTag.parse(content);
+    if (parsed.isEmpty()) {
+      // 旧会话（没有版本元信息）：原样进入上下文，绝不因为「读不到版本」就每轮重读磁盘。
+      return content;
+    }
+    String body = parsed.get().strippedContent();
+    if (checker == null) {
+      return body;
+    }
+    com.sableos.core.filechange.ReadVersionRecord record = parsed.get().record();
+    ReadStalenessChecker.Verification verification =
+        ReadStalenessChecker.statusOf(record.sha256(), probe.apply(record.realPath()));
+    String notice =
+        StaleReadNotice.format(verification, record.path(), record.startLine(), record.endLine());
+    return notice == null ? body : body + LINE_BREAK + notice;
   }
 
   /**
@@ -834,6 +975,26 @@ public final class PromptBuilder {
   /** 旧会话兼容表达：保留全部既有事实，并明确标注不是可配对的调用记录。 */
   private static String compatText(List<String> renderedParts) {
     return "[历史记录（旧会话兼容表达，非原生工具配对）]" + LINE_BREAK + String.join(LINE_BREAK, renderedParts);
+  }
+
+  /**
+   * 044：固定条数路径的单条渲染（工具结果剥离版本元信息并按核验结论加状态说明，其余角色同 {@link #render}）。
+   *
+   * @param probeCache 本次组装的路径 → 当前版本缓存（按 {@code realPath} 去重）
+   */
+  private String renderForModel(
+      SessionMessage message, Map<String, ReadStalenessChecker.CurrentFile> probeCache) {
+    if (message.role() != MessageRole.TOOL) {
+      return render(message);
+    }
+    String annotated =
+        modelVisibleToolContent(
+            message,
+            readStalenessChecker,
+            realPath ->
+                probeCache.computeIfAbsent(
+                    realPath == null ? "" : realPath, readStalenessChecker::currentFile));
+    return "Tool[" + text(message.toolName()) + "]: " + annotated;
   }
 
   /** 把必需段、摘要、历史与当前轮组装为结构化消息（system 段承载系统提示、记忆、摘要与任务边界）。 */
@@ -1368,7 +1529,11 @@ public final class PromptBuilder {
       case ASSISTANT:
         return renderAssistant(message);
       case TOOL:
-        return "Tool[" + text(message.toolName()) + "]: " + text(message.content());
+        // 044：固定条数路径也剥离版本元信息（机读数据不占模型上下文）。
+        return "Tool["
+            + text(message.toolName())
+            + "]: "
+            + StaleReadNotice.stripMeta(text(message.content()));
       default:
         throw new IllegalStateException("未知的消息角色：" + message.role());
     }

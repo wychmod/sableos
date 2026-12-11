@@ -101,7 +101,11 @@ public class ReactConfiguration {
       com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
       com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState,
       org.springframework.beans.factory.ObjectProvider<com.sableos.core.prompt.SessionSummarizer>
-          sessionSummarizer) {
+          sessionSummarizer,
+      // 044：旧 read_file 结果的核验器。用 ObjectProvider 可选注入——无文件保护装配的轻量上下文
+      // （如只跑提示词的单测切片）仍能启动，此时按「无法确认版本」的安全默认处理。
+      org.springframework.beans.factory.ObjectProvider<com.sableos.core.prompt.ReadStalenessChecker>
+          readStalenessChecker) {
     // 未配置时回落 JVM 默认时区（兼容现有部署）；配置了就按 IANA 名解析。
     // 不用 TimeZone.getTimeZone——它对非法 ID 静默回落 GMT，配错时区却毫无提示（同 AgentScheduler 的踩坑记录）。
     ZoneId zone =
@@ -119,7 +123,8 @@ public class ReactConfiguration {
         sessionSummaryStore,
         sessionSummarizer.getIfAvailable(),
         toolAuthorizationService,
-        sessionToolDiscoveryState);
+        sessionToolDiscoveryState,
+        readStalenessChecker.getIfAvailable());
   }
 
   /** 021：执行期授权交集。022 起再接入审批目标解析、沙箱预检与执行阶段 CAS。 */

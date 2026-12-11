@@ -101,6 +101,42 @@ class ToolExecutorTest {
   }
 
   @Test
+  @DisplayName("044：执行期间可读到当前 toolCallId，执行后立即清除（read_file 结果按调用绑定版本）")
+  void execute_exposesToolCallIdDuringCall() {
+    java.util.concurrent.atomic.AtomicReference<String> seen =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    SableTool probe =
+        new SableTool() {
+          @Override
+          public String getName() {
+            return "probe";
+          }
+
+          @Override
+          public String getDescription() {
+            return "读取当前工具调用标识";
+          }
+
+          @Override
+          public String getInputSchema() {
+            return "{\"type\":\"object\"}";
+          }
+
+          @Override
+          public ToolResult execute(com.fasterxml.jackson.databind.JsonNode input) {
+            seen.set(ToolInvocationContext.currentToolCallId());
+            return ToolResult.success("ok");
+          }
+        };
+    when(toolCatalog.find("probe")).thenReturn(probe);
+
+    executor().execute(SESSION_ID, new ToolCallRequest("call-044", "probe", "{}"));
+
+    assertThat(seen.get()).isEqualTo("call-044");
+    assertThat(ToolInvocationContext.currentToolCallId()).isNull();
+  }
+
+  @Test
   @DisplayName("工具成功写审计 success=true（结果内容落 resultJson）")
   void execute_success_auditsSuccessTrue() {
     StubTool tool = new StubTool("http_get", ToolResult.success("{\"temp\":20}"), null);
