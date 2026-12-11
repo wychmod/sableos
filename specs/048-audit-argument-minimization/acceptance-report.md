@@ -24,7 +24,7 @@
 | `paramsHash` 与 022 审批口径同值 | ✅ 断言等于 `CompositeTargetVersionResolver.paramsHash` 的返回值 |
 | 未知工具不原样落库 | ✅ `ToolAuditArgumentMinimizerTest.unknownToolKeepsKeysOnly` |
 | 零新增 Flyway 迁移 | ✅ `git status` 无 `db/migration/**` 变更 |
-| 全量门禁绿 | ✅ Surefire 1761（0 失败 / skipped 1）+ Failsafe 8（0 失败），10/10 模块 SUCCESS |
+| 全量门禁绿 | ✅ Surefire 1762（0 失败 / skipped 1）+ Failsafe 8（0 失败），10/10 模块 SUCCESS |
 
 ---
 
@@ -36,7 +36,7 @@
 | `sableos-storage/.../JpaToolInvocationAuditor.java` | `save(...)` 在 `setInputJson` 前调 `minimizer.minimize(...)`；新增 2 参构造 + `withSanitizer(...)` 静态工厂 |
 | `sableos-boot/.../react/ReactConfiguration.java` | `toolInvocationAuditor` bean 用 `ObjectProvider<SensitiveDataSanitizer>` 取全容器唯一的脱敏器（storage 模块测试上下文没有该 bean 时退回默认） |
 | `sableos-core/.../run/RunAuditReader.java` | `ToolInvocationAuditRecord` 追加 `inputMinimized` / `inputSummary`，保留 12 参兼容构造 |
-| `sableos-storage/.../JpaRunAuditReader.java` · `JpaSessionAuditReader.java` | 读到行时按 `"minimized": true` 判定，`inputSummary` 只在已最小化行回填且再过一次脱敏 |
+| `sableos-storage/.../JpaRunAuditReader.java` · `JpaSessionAuditReader.java` | 读到行时按 `isMinimized(...)` 判定（要求 `minimized` + `paramsHash` + `operation` 三键齐全，防止历史行伪造出单键 `minimized:true` 导致原始入参被当摘要回显），`inputSummary` 只在已最小化行回填且再过一次脱敏 |
 | `sableos-web/.../api/dto/ToolInvocationAuditView.java` | 追加两字段，保留 10 参兼容构造 |
 | `sableos-web/.../api/{AuditQueryApiController,RunApiController,WorkOrderApiController}.java` | 三个映射器补两参 |
 | `sableos-web/src/main/frontend/src/types/api.ts` | TS 接口同步（页面零改动） |
@@ -114,10 +114,10 @@ mvn -q -B verify -Dowasp.skip=true
 | 类 | 模块 | 条数 | 覆盖 |
 | --- | --- | --- | --- |
 | `ToolAuditArgumentMinimizerTest` | core | 18 | 白名单逐工具、计数摘要、凭据键、argv 脱敏、URL 去 query、未知工具、非法 JSON、null/空白、完整性（全部内置工具已登记）、`isMinimized`/`hasExplicitRule` |
-| `ToolInvocationArgumentMinimizationTest` | storage | 6 | 真 SQLite + 真 Flyway：write_file / edit_file / multi_edit / rollback / null 入参 / 历史行不回显 |
+| `ToolInvocationArgumentMinimizationTest` | storage | 7 | 真 SQLite + 真 Flyway：write_file / edit_file / multi_edit / rollback / null 入参 / 历史行不回显 / 历史行伪造 `minimized:true` 仍判未最小化 |
 | `AuditArgumentMinimizationIT` | boot | 2 | 整机 + 真端口：write_file / edit_file 三处一致（审批摘要 / DB / 查询响应）+ runId / toolCallId 对账 |
 
-**新增合计 26 条。** 另有 1 条既有用例被收紧（`ToolInvocationRepositoryTest`，见第 6 节）。
+**新增合计 27 条。** 另有 1 条既有用例被收紧（`ToolInvocationRepositoryTest`，见第 6 节）。
 
 ### 门禁
 
@@ -130,15 +130,15 @@ Reactor: 10/10 模块 SUCCESS（core / provider / tool / storage / memory / chan
 
 | 指标 | 实测 | 说明 |
 | --- | --- | --- |
-| Surefire | **1761** 项，0 失败、0 错误、skipped 1 | skipped 1 是 `ArtifactRetentionPostgresIT` 无 PostgreSQL 时 `assumeTrue` |
+| Surefire | **1762** 项，0 失败、0 错误、skipped 1 | skipped 1 是 `ArtifactRetentionPostgresIT` 无 PostgreSQL 时 `assumeTrue` |
 | Failsafe | **8** 项，0 失败、0 错误 | 与基线一致 |
 | 口径 | `python` 汇总 `target/surefire-reports/TEST-*.xml` 的 `tests` 属性（不读 `.txt`） | `@Nested` 全量计入 |
-| 本分支基线（去掉本规格新增的 26 条） | **1735** | 见下方说明 |
-| 本规格新增 | **+26** | 18 + 6 + 2 |
+| 本分支基线（去掉本规格新增的 27 条） | **1735** | 见下方说明 |
+| 本规格新增 | **+27** | 18 + 7 + 2 |
 
 > **基线口径差异（已核实，非本规格引起）**：`AGENTS.md` §5.3 与任务书写的是「Surefire 1683」，
 > 但 `wychmod/spec-048` 这个分支上、**本规格改动之前**的实测值已是 **1735**（042 的 1695 与 046 的 1709
-> 之后又叠加了 041 / 042 / 046 之外的其他用例）。因此本报告用「分支基线 1735」作为对照，而 1761 ≥ 1683
+> 之后又叠加了 041 / 042 / 046 之外的其他用例）。因此本报告用「分支基线 1735」作为对照，而 1762 ≥ 1683
 > 的任务要求同样成立。差异原因属于文档口径滞后，已在此记录，未改动 `AGENTS.md`（归协调者）。
 
 ## 8. 已知遗留与差异

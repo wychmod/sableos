@@ -48,7 +48,7 @@
 - 历史行不迁移、不回填
 - CRLF 净化保持 `value.replaceAll("[\r\n]", "_")` 字面写法
 
-**Scale/Scope**: 3 个用户故事；core 1 个新类 + 1 个记录类型；storage 1 个写入点 + 2 个读取器；web 1 个 DTO + 3 个映射器；前端 1 个 TS 接口；新增测试 26 条（core 18 / storage 6 / boot 2）
+**Scale/Scope**: 3 个用户故事；core 1 个新类 + 1 个记录类型；storage 1 个写入点 + 2 个读取器；web 1 个 DTO + 3 个映射器；前端 1 个 TS 接口；新增测试 27 条（core 18 / storage 7 / boot 2）
 
 ## Constitution Check
 
@@ -153,6 +153,11 @@ sableos-boot/src/test/java/com/sableos/boot/
 
 **为什么 `minimized: true` 是行内标记而不是靠时间戳猜**：历史行没有这个键，读取侧判 `false` 即可，
 不需要知道本次改动是哪天上线的。迁移到 PostgreSQL 回放时也一致（数据在库里，不在代码里）。
+
+**为什么判定要求「三键齐全」而不是只看 `minimized: true`**：历史行的内容就是模型给我们的原始入参，
+模型可以自己写出 `{"minimized": true}`。若读取侧只认这一个键，那种历史行就会被判成「已最小化」，然后
+把原始入参当作 `inputSummary` 回显出去——一个由数据本身触发的 fail-open。因此 `isMinimized` 同时要求
+`minimized:true`、非空 `paramsHash` 与非空 `operation`（本规格的两种输出形状恒带这三键）。
 
 **为什么 `paramsHash` 用原文算**：审批 022 绑定的是模型给出的原始入参（`ResolvedTarget.paramsHash`），
 审计侧要用同一算法、同一输入才能证明「审批参数 == 审计参数」。用最小化后的内容算会得到另一个指纹，

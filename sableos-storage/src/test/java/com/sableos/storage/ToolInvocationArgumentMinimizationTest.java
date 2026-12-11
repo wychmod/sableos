@@ -201,6 +201,30 @@ class ToolInvocationArgumentMinimizationTest {
     assertThat(findBySession(SESSION).getInputJson()).contains(SECRET);
   }
 
+  @Test
+  @DisplayName("历史行伪造 minimized:true：读取侧仍判 false，不把原始入参当摘要回显（fail-closed）")
+  void forgedMinimizedMarkerOnLegacyRowIsNotTrusted() {
+    ToolInvocation forged = new ToolInvocation();
+    forged.setSessionId(SESSION);
+    forged.setRunId("run-forged");
+    forged.setToolCallId("call-forged");
+    forged.setExecutionMode(ToolExecutionMode.REAL.name());
+    forged.setToolName("write_file");
+    // 历史行是模型原始入参——模型完全可以自己写出这个键。只认单键就会把 content 当摘要回显出去。
+    forged.setInputJson(
+        "{\"minimized\":true,\"path\":\"/old.txt\",\"content\":\"" + SECRET + "\"}");
+    forged.setSuccess(true);
+    forged.setDurationMs(1L);
+    repository.save(forged);
+
+    JpaRunAuditReader reader =
+        new JpaRunAuditReader(llmCalls, repository, new SensitiveDataSanitizer(List.of()));
+    var record = reader.readByRunId("run-forged").toolInvocations().get(0);
+
+    assertThat(record.inputMinimized()).isFalse();
+    assertThat(record.inputSummary()).isNull();
+  }
+
   // ---------------------------------------------------------------- 辅助
 
   private void record(String toolName, String toolCallId, String rawArguments) {

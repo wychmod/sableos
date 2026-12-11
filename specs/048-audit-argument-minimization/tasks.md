@@ -50,7 +50,8 @@
 - [x] T011 [US3] `RunAuditReader.ToolInvocationAuditRecord` 加 `inputMinimized` / `inputSummary`；
       保留 12 参兼容构造（旧构造把两者置 `false` / `null`）。
 - [x] T012 [US3] `JpaRunAuditReader.toTool` 与 `JpaSessionAuditReader.toTool`：
-      按 `input_json` 是否含 `"minimized": true` 判定；`inputSummary` 只在已最小化行回填，
+      按 `ToolAuditArgumentMinimizer.isMinimized(...)` 判定（`minimized` + `paramsHash` + `operation`
+      三键齐全，防历史行伪造单键）；`inputSummary` 只在已最小化行回填，
       且回填值再过一遍 `SensitiveDataSanitizer`（纵深防御）。
 - [x] T013 [US3] `ToolInvocationAuditView` 加两个字段；`AuditQueryApiController` / `RunApiController` /
       `WorkOrderApiController` 三个映射器补参；前端 `types/api.ts` 同步。
@@ -62,9 +63,9 @@
 
 ## 5. 验收与文档
 
-- [x] T015 `mvn spotless:apply`；`mvn -q -B verify -Dowasp.skip=true` 全绿（Surefire 1761 / Failsafe 8）；
+- [x] T015 `mvn spotless:apply`；`mvn -q -B verify -Dowasp.skip=true` 全绿（Surefire 1762 / Failsafe 8）；
       测试数按 `target/surefire-reports/TEST-*.xml` 汇总。**本分支实测基线是 1735，不是任务书里的 1683**
-      （见 acceptance-report 第 7 节的口径说明），1761 = 1735 + 26。
+      （见 acceptance-report 第 7 节的口径说明），1762 = 1735 + 27。
 - [x] T016 产出 `acceptance-report.md`：三处一致的逐项证据、用例数与命令、既有测试改动清单与理由、
       下游核对结论（`RunSummary` / 审计页 / 025 回退 / 023 下钻）、已知遗留。
 - [x] T017 交回协调者：`docs/reports/SableOS-阶段一待办与-PRD-核查.md` §6.4 的勾选与落点、`AGENTS.md` §10

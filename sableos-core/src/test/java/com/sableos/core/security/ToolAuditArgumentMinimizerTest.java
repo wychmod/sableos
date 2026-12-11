@@ -301,12 +301,26 @@ class ToolAuditArgumentMinimizerTest {
   }
 
   @Test
-  @DisplayName("isMinimized 只认带 minimized:true 的对象；历史原文与空值都判 false")
+  @DisplayName("isMinimized 只认「三键齐全」的最小化形态；伪造型、历史原文与空值都判 false")
   void isMinimizedOnlyAcceptsNewShape() {
-    assertThat(ToolAuditArgumentMinimizer.isMinimized("{\"minimized\":true}")).isTrue();
+    // 真实输出：本类自己产出的形状必须被认出来。
+    String real =
+        new ToolAuditArgumentMinimizer()
+            .minimize("write_file", "{\"path\":\"/ws/a.txt\",\"content\":\"hi\"}");
+    assertThat(ToolAuditArgumentMinimizer.isMinimized(real)).isTrue();
+    // 非法 JSON 的占位形状同样是「三键齐全」，也要被认出来。
+    assertThat(ToolAuditArgumentMinimizer.isMinimized(minimizer.minimize("write_file", "{oops")))
+        .isTrue();
+
+    // fail-closed：历史行若恰好由模型伪造出单键 {"minimized":true}，不能当成已最小化——否则读取侧会把
+    // 原始入参（这里就是 "bj"）当作摘要回显出去。
+    assertThat(ToolAuditArgumentMinimizer.isMinimized("{\"minimized\":true}")).isFalse();
+    assertThat(ToolAuditArgumentMinimizer.isMinimized("{\"minimized\":true,\"city\":\"bj\"}"))
+        .isFalse();
     assertThat(ToolAuditArgumentMinimizer.isMinimized("{\"city\":\"bj\"}")).isFalse();
     assertThat(ToolAuditArgumentMinimizer.isMinimized("{}")).isFalse();
     assertThat(ToolAuditArgumentMinimizer.isMinimized("not-json")).isFalse();
+    assertThat(ToolAuditArgumentMinimizer.isMinimized("[1,2]")).isFalse();
     assertThat(ToolAuditArgumentMinimizer.isMinimized(null)).isFalse();
     assertThat(ToolAuditArgumentMinimizer.isMinimized("  ")).isFalse();
   }

@@ -136,6 +136,9 @@ public final class ToolAuditArgumentMinimizer {
    * <p>读取侧判定「新旧形状」的唯一依据：本规格之后写入的行带 {@code "minimized": true}；历史行没有这个键。 不用时间戳或行号猜——PG
    * 回放时环境时钟不同，猜就会错。
    *
+   * <p>判定要求 {@code minimized} / {@code paramsHash} / {@code operation} 三键齐全，而不是只看 {@code
+   * minimized}：历史行的内容就是模型原始入参，模型完全可以自己写出 {@code {"minimized": true}}；只认单键会让读取侧 把那段原始入参当摘要回显出去。
+   *
    * @param inputJson 库里的 {@code input_json}
    * @return 是本次改动后写入的最小化形状返回 true
    */
@@ -145,7 +148,16 @@ public final class ToolAuditArgumentMinimizer {
     }
     try {
       JsonNode node = MAPPER.readTree(inputJson);
-      return node != null && node.isObject() && node.path(FIELD_MINIMIZED).asBoolean(false);
+      if (node == null || !node.isObject()) {
+        return false;
+      }
+      // 只认完整的「三键齐全」形态，而不是单个 minimized:true。历史行若恰好由模型伪造出
+      // {"minimized":true}，单键判定会让读取侧把原始入参当成摘要回显出去（fail-open）。
+      return node.path(FIELD_MINIMIZED).asBoolean(false)
+          && node.path(FIELD_PARAMS_HASH).isTextual()
+          && !node.path(FIELD_PARAMS_HASH).asText().isBlank()
+          && node.path(FIELD_OPERATION).isTextual()
+          && !node.path(FIELD_OPERATION).asText().isBlank();
     } catch (JsonProcessingException ignored) {
       return false;
     }
