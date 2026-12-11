@@ -180,6 +180,35 @@ class PromptBuilderStaleReadTest {
   }
 
   @Test
+  @DisplayName("被预算整组跳过的历史单元不核验：只对真正进入上下文的读取结果读盘")
+  void skippedUnitsAreNotProbed() throws IOException {
+    // 三轮「用户提问 → 工具调用 → 结果」，每轮一个独立历史单元、各含一条很长的 read_file 结果。
+    // 小窗口下只能装下最后一轮，更早的整组跳过。
+    Session session = new Session("s-skip", "coder", "web", "alice");
+    List<Path> files = new java.util.ArrayList<>();
+    for (int i = 1; i <= 3; i++) {
+      Path file = workDir.resolve("bulk-" + i + ".txt");
+      Files.writeString(file, "line\n".repeat(400));
+      files.add(file);
+      session.appendUserMessage("读文件 " + i);
+      session.appendAssistantMessage(
+          new ProviderResponse(null, List.of(new ToolCallRequest("call-" + i, TOOL, "{}")), null));
+      session.appendToolResult("call-" + i, TOOL, ToolResult.success(readFileResult(file)));
+    }
+    // 最后一个用户任务是「现在返回什么」，它之前的都是历史。
+    session.appendUserMessage("现在返回什么？");
+
+    CountingFileSystemChecker checker = new CountingFileSystemChecker();
+    PromptBuildResult result = builder(checker, tinyWindow()).buildWithBudget(session, profile());
+    String content = flatten(result);
+
+    // 预算确实在起作用：更早的单元没有进入上下文。
+    assertThat(content).doesNotContain("bulk-1.txt");
+    // 关键断言：被整组跳过的单元不该在试探阶段读盘。包装得下的只有最新那条，故恰好 1 次。
+    assertThat(checker.calls.get()).as("只为真正进入上下文的 read_file 结果读盘").isEqualTo(1);
+  }
+
+  @Test
   @DisplayName("工具配对保留：状态说明不拆散 ASSISTANT(toolCalls) 与 TOOL 结果")
   void pairingIsPreserved() throws IOException {
     Path file = workDir.resolve("pair.txt");
@@ -237,7 +266,10 @@ class PromptBuilderStaleReadTest {
   }
 
   private PromptBuilder builder(ReadStalenessChecker checker) {
-    ContextBudgetPolicy policy = ContextBudgetPolicy.defaults();
+    return builder(checker, ContextBudgetPolicy.defaults());
+  }
+
+  private PromptBuilder builder(ReadStalenessChecker checker, ContextBudgetPolicy policy) {
     return new PromptBuilder(
         contextLoader,
         new EmptyCatalog(),
@@ -260,6 +292,31 @@ class PromptBuilderStaleReadTest {
 
   private static String flatten(PromptBuildResult result) {
     return result.request().content();
+  }
+
+  /**
+   * 小窗口 + 关摘要的策略：让历史预算远小于三条长结果之和，从而稳定触发「整组跳过」。
+   *
+   * <p>关摘要（`summaryEnabled=false`）是为了让断言只依赖预算裁剪，而不是摘要生成的路径。
+   */
+  private static ContextBudgetPolicy tinyWindow() {
+    return new ContextBudgetPolicy(
+        1024,
+        128,
+        0.25,
+        1.10,
+        1.20,
+        200,
+        0.40,
+        400,
+        200,
+        ContextBudgetPolicy.DEFAULT_REF_CACHE_TTL,
+        false,
+        0.70,
+        4,
+        2,
+        512,
+        java.util.Map.of());
   }
 
   private static Profile profile() {

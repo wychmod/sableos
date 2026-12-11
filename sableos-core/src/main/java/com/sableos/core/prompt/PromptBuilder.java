@@ -842,9 +842,24 @@ public final class PromptBuilder {
     int budget = Math.max(0, historyBudget);
     int used = 0;
     for (int index = earlier.size() - 1; index >= 0; index--) {
-      RenderedUnit candidate = renderUnit(context, earlier.get(index), budget - used);
-      if (candidate.tokens() > budget - used) {
+      // 044：预算试探阶段不核验 read_file 版本（零磁盘 IO）；被整组跳过的单元不应为一次不会发生的
+      // 渲染付读盘 + 沙箱校验的代价。
+      RenderedUnit probe = renderUnit(context, earlier.get(index), budget - used, false);
+      if (probe.tokens() > budget - used) {
         // 整组跳过，继续尝试更早的单元；未选中的单元不落库、不计数。
+        if (diagnose) {
+          decisions.add(
+              ContextDiagnostics.ContextDecision.skipped(
+                  earlier.get(index),
+                  probe.tokens(),
+                  ContextDiagnostics.Reason.BUDGET_INSUFFICIENT));
+        }
+        continue;
+      }
+      // 确定入选才核验。核验会追加状态说明（几行固定文案），因此必须按同一预算再判一次：
+      // 试探值偏小只会让单元更容易进入这一分支，不能让它绕过最终尺寸检查。
+      RenderedUnit candidate = renderUnit(context, earlier.get(index), budget - used, true);
+      if (candidate.tokens() > budget - used) {
         if (diagnose) {
           decisions.add(
               ContextDiagnostics.ContextDecision.skipped(
@@ -1001,6 +1016,23 @@ public final class PromptBuilder {
    * @param availableTokens 该单元可用的剩余估算预算（用于计算单结果额度与收缩阶梯）
    */
   private RenderedUnit renderUnit(BudgetContext context, HistoryUnit unit, int availableTokens) {
+    return renderUnit(context, unit, availableTokens, true);
+  }
+
+  /**
+   * 渲染历史单元，可关闭 044 的核验。
+   *
+   * <p><b>为什么要这个开关</b>：选历史时是「先渲染、再看装不装得下」，被整组跳过的单元也会走一遍渲染。若渲染阶段就去核验 {@code read_file}
+   * 的当前版本，那些最终不进入上下文的单元会白白付出读盘 + 沙箱校验的代价（长会话 + 小窗口下每轮组装最多可读上百个文件）。 因此预算试探阶段传 {@code
+   * verify=false}（只剥离版本元信息、不加状态说明），确定入选后再用 {@code verify=true} 渲染。
+   *
+   * <p>{@code verify=false} 渲染出的 token 估算可能略小于最终值（少一条状态说明），故被跳过的单元其 {@code BUDGET_INSUFFICIENT}
+   * 诊断里的 token 数是保守值——只影响诊断展示，不影响「装不装得下」的判定（试探值偏小只会让单元更容易被判为可装下， 而 commit 前的最终渲染仍按同一预算复核）。
+   *
+   * @param verify 是否核验 {@code read_file} 结果的当前版本（false = 预算试探，零磁盘 IO）
+   */
+  private RenderedUnit renderUnit(
+      BudgetContext context, HistoryUnit unit, int availableTokens, boolean verify) {
     StringBuilder out = new StringBuilder();
     int tokens = 0;
     List<PendingRef> pendingRefs = new ArrayList<>();
@@ -1013,7 +1045,9 @@ public final class PromptBuilder {
       if (message.role() == MessageRole.TOOL) {
         int perResultLimit = perResultLimit(context, availableTokens);
         // 044：先剥离尾部版本元信息（机读数据，不占模型上下文），再按本条的核验结论决定是否加状态说明。
-        String toolContent = annotatedToolContent(context, message);
+        // verify=false 时不核验（预算试探阶段），只剥离元信息，避免为最终被裁掉的单元付读盘代价。
+        String toolContent =
+            verify ? annotatedToolContent(context, message) : unverifiedToolContent(message);
         String original = "Tool[" + text(message.toolName()) + "]: " + toolContent;
         structuredContent = toolContent;
         int originalTokens = estimate(context, original);
@@ -1071,6 +1105,22 @@ public final class PromptBuilder {
    */
   private String annotatedToolContent(BudgetContext context, SessionMessage message) {
     return modelVisibleToolContent(message, context.stalenessChecker(), context::currentFile);
+  }
+
+  /**
+   * 044：只剥离版本元信息、不做核验的模型可见正文（预算试探用，**零磁盘 IO**）。
+   *
+   * <p>探测「这个单元装不装得下」时不需要知道文件是否已变；版本说明只是几行固定文案，对判定没有影响。真正入选的单元随后会走 {@link #annotatedToolContent}
+   * 重新渲染一遍，得到带状态说明的最终文本。
+   */
+  private static String unverifiedToolContent(SessionMessage message) {
+    String content = text(message.content());
+    if (message.role() != MessageRole.TOOL || !READ_FILE_TOOL.equals(text(message.toolName()))) {
+      return content;
+    }
+    return com.sableos.core.filechange.ReadFileVersionTag.parse(content)
+        .map(com.sableos.core.filechange.ReadFileVersionTag.Parsed::strippedContent)
+        .orElse(content);
   }
 
   /**

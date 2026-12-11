@@ -113,6 +113,9 @@ const cancelling = ref(false)
 // 这里置 false 收起面板里的同一份回答；刷新失败或运行中断时保持 true。
 const liveStage = ref<RunStage>('')
 const liveTextVisible = ref(true)
+// 041：发送前的历史长度快照。交接判定只认「本次运行新增」的助手消息，
+// 否则历史里更早的同文回答会让本轮正文被错误收起（见 isLiveAnswerInHistory）。
+const historyBaseline = ref(0)
 
 const {
   activeInteraction,
@@ -440,6 +443,8 @@ async function sendMessage(): Promise<void> {
   const sessionId = currentSession.value.id
   sending.value = true
   sendError.value = null
+  // 041：先记快照再清空进度（resetLiveProgress 不碰它，但顺序上更明确）。
+  historyBaseline.value = currentSession.value?.messages?.length ?? 0
   resetLiveProgress()
 
   try {
@@ -633,16 +638,38 @@ function retagPendingTool(event: RunEvent): void {
 /**
  * 041：本次运行的正文是否已经进入会话历史。
  *
- * <p>按「助手消息正文与已收到的增量逐字相等」判定，而不是按条数或时间——刷新成功但保存事务失败时
- * 后者会把正文弄丢。`liveText` 为空（模型没输出正文，例如只调工具）时无需交接。
+ * <p>判定分两步，缺一不可：
+ *
+ * <ol>
+ *   <li><b>只看本次运行新增的助手消息</b>：拿发送前记录的历史快照做后缀比对，历史里更早的同文回答不算数——否则
+ *       「上一次问过同样的问题」会让本轮正文被错误收起，而历史里实际没有本轮回答；
+ *   <li><b>逐条比对正文</b>：一次运行可以用多轮模型请求（工具调用之间各有一轮），每轮的助手文本是<b>独立一条</b>
+ *       历史消息，而 {@code liveText} 是它们累计拼接的结果。因此不能用「整段全等」，而是要求「新增的助手消息按顺序
+ *       拼起来后，去空白后包含本轮收到的正文」。
+ * </ol>
+ *
+ * <p>仍然保留「按正文判定」的初衷：刷新返回 200 但保存事务失败时，历史里没有新增消息，不会误收。
+ * `liveText` 为空（模型没输出正文，例如只调工具）时无需交接。
  */
 function isLiveAnswerInHistory(): boolean {
-  const expected = liveText.value.trim()
+  const expected = normalizeForCompare(liveText.value)
   if (!expected) return false
   if (liveStatus.value !== 'COMPLETED' || livePartial.value) return false
-  return messages.value.some(
-    (message) => message.role === 'ASSISTANT' && (message.content ?? '').trim() === expected,
-  )
+  const baseline = historyBaseline.value
+  const current = messages.value
+  // 历史变短（会话被外部改写 / 归档重开）时无法可靠做后缀比对，宁可不交接。
+  if (current.length < baseline) return false
+  const added = current
+    .slice(baseline)
+    .filter((message) => message.role === 'ASSISTANT')
+    .map((message) => normalizeForCompare(message.content ?? ''))
+    .join('')
+  return added.includes(expected)
+}
+
+/** 去空白后再比较：SSE 增量与落库正文的换行 / 缩进处理可能不同，但语义相同。 */
+function normalizeForCompare(text: string): string {
+  return text.replace(/\s+/g, '')
 }
 
 /** 035：RUN_TERMINAL（SSE 与 JSONL 同形）里的 summary；字段缺失或类型不对时返回 null。 */

@@ -225,6 +225,8 @@ const cancelling = ref(false)
 // 041：非终态阶段与「正文是否仍由运行面板渲染」，与 SessionsPage 同口径。
 const liveStage = ref<RunStage>('')
 const liveTextVisible = ref(true)
+// 041：发送前的历史长度快照，交接判定只认本次运行新增的助手消息。
+const historyBaseline = ref(0)
 
 const {
   activeInteraction,
@@ -303,6 +305,8 @@ async function sendSession(): Promise<void> {
     return
   }
   sessionSending.value = true
+  // 041：先记历史长度快照，供交接判定确认「新增了消息」。
+  historyBaseline.value = session.value?.messages?.length ?? 0
   resetLiveProgress()
   try {
     if (bearerToken()) {
@@ -482,16 +486,30 @@ function retagPendingTool(event: RunEvent): void {
   )
 }
 
-/** 041：本次运行的正文是否已进入会话历史（与 SessionsPage 同口径）。 */
+/**
+ * 041：本次运行的正文是否已进入会话历史（与 SessionsPage 同口径）。
+ *
+ * <p>只认「发送前快照之后新增」的助手消息——历史里更早的同文回答不能算数；再按去空白后的包含关系比对，
+ * 因为一次运行可用多轮模型请求、每轮助手文本是独立一条历史消息，而 `liveText` 是它们的累计拼接。
+ */
 function isLiveAnswerInHistory(): boolean {
-  const expected = liveText.value.trim()
+  const expected = normalizeForCompare(liveText.value)
   if (!expected) return false
   if (liveStatus.value !== 'COMPLETED' || livePartial.value) return false
   const current = session.value
   if (!current) return false
-  return current.messages.some(
-    (message) => message.role === 'ASSISTANT' && (message.content ?? '').trim() === expected,
-  )
+  if (current.messages.length < historyBaseline.value) return false
+  const added = current.messages
+    .slice(historyBaseline.value)
+    .filter((message) => message.role === 'ASSISTANT')
+    .map((message) => normalizeForCompare(message.content ?? ''))
+    .join('')
+  return added.includes(expected)
+}
+
+/** 去空白后再比较：SSE 增量与落库正文的换行 / 缩进处理可能不同，但语义相同。 */
+function normalizeForCompare(text: string): string {
+  return text.replace(/\s+/g, '')
 }
 
 async function cancelLiveRun(): Promise<void> {
