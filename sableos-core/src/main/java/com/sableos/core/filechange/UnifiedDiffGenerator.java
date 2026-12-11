@@ -19,7 +19,16 @@ public final class UnifiedDiffGenerator {
   private static final String SEPARATOR = "\u001f";
   private static final String SHA_256 = "SHA-256";
   private static final char[] HEX = "0123456789abcdef".toCharArray();
-  private static final String TRUNCATION_MARKER = "\n... [diff preview truncated]\n";
+
+  /**
+   * 截断标记（042 起对外可见）。
+   *
+   * <p>{@link #truncatePreview} 的契约是「截断后追加固定标记，保证可识别」——标记不公开，调用方就只能靠字符串猜测， 「可识别」这条承诺在调用方一侧不成立。042
+   * 的审批 diff 预览（前后端各判一次）是本常量的第一个外部消费者。
+   *
+   * <p><b>不要改文本</b>：它是写进 {@code run_interactions.prompt_payload_json} 的数据，改动会让历史载荷失去可识别性。
+   */
+  public static final String TRUNCATION_MARKER = "\n... [diff preview truncated]\n";
 
   private UnifiedDiffGenerator() {}
 
@@ -42,7 +51,18 @@ public final class UnifiedDiffGenerator {
    * @param after 写后全文，{@code null} 表示删除
    */
   public static String fingerprint(String displayPath, String before, String after) {
-    String diff = render(displayPath, before, after);
+    return fingerprintFromDiff(render(displayPath, before, after), after);
+  }
+
+  /**
+   * 已渲染 diff 的指纹：与 {@link #fingerprint} 同口径，供「已经算过 diff」的调用方省一次渲染。
+   *
+   * <p>042 的审批预览同时要 diff 文本与指纹；两处各调一次 {@code render} 会在大文件上把 LCS 跑两遍。
+   *
+   * @param diff 已由 {@link #render} 渲染出的文本
+   * @param after 写后全文，{@code null} 表示删除
+   */
+  public static String fingerprintFromDiff(String diff, String after) {
     String afterHash =
         sha256Hex(after == null ? new byte[0] : after.getBytes(StandardCharsets.UTF_8));
     return sha256Hex((diff + SEPARATOR + afterHash).getBytes(StandardCharsets.UTF_8));

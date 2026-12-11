@@ -248,10 +248,35 @@ sableos:
     # 两个 max-bytes 是每路**保留**上限（头部 + 尾部两段合计，不是总读入量）：超限后管道仍持续
     # 排空，否则子进程写阻塞会被误判超时；只截断模型看到的内容，截断标记按通道分别给出。
     # timeout ≤ 0 或任一 max-bytes < 2 会在启动期快速失败（不静默回落）。
+    #
+    # publish-max-bytes 是 045 的**发布上限**，与上面的**保留上限**是两个独立的界：
+    # 保留上限管「模型最终看到的结果」，发布上限管「执行过程中推给运行事件（SSE / JSONL）的增量」。
+    # 超限后只发一条「后续输出不再发布」提示，命令本身仍完整排空、结果 JSON 不受影响。
     shell:
       timeout: 30s
       stdout-max-bytes: 65536
       stderr-max-bytes: 65536
+      publish-max-bytes: 32768
+
+      # --- shell 子命令与参数级授权（043）---
+      # 在程序白名单（shell.allowed_commands）通过之后，再按结构化 arguments 判定子命令与参数范围。
+      # **没有登记规则的可执行文件保持原行为（只比程序名）**——只收窄不放大；一旦登记，未命中即拒绝。
+      # 匹配单位是 argv 的「首个非选项 token」，大小写敏感、不做 Shell 解析；条目以 "=" 结尾表示前缀匹配。
+      # 配置非法（空条目、子命令名以 - 开头、value-options 不在 global-options 内）会让启动失败。
+      # 示例（只读仓库 Agent）：
+      #   executables:
+      #     git:
+      #       global-options: ["-C", "--no-pager"]
+      #       value-options: ["-C"]
+      #       denied-options: ["-c", "--exec-path", "--upload-pack="]
+      #       sub-commands:
+      #         status:
+      #           options: ["--short", "--porcelain"]
+      #         diff:
+      #           options: ["--stat", "--name-only", "--max-count="]
+      #           allow-positionals: true
+      arguments:
+        executables: {}
 
   # --- 一句话生成 Agent（第 30 节）---
   # 生成走既有 ProviderService.chat（落 llm_calls 审计），因此需要一个真实的 provider + model。
@@ -324,6 +349,24 @@ sableos:
     # 未知模型额外保守倍率（>= 1.0）
     unknown-model-safety-multiplier: 1.20
 
+    # --- 046：系统消息规则文件的单文件字节上限 ---
+    # 作用于 ContextLoader 读入的 AGENT.md 正文来源文件与每个 bootstrap 启动文件。
+    # 超限即停止本次规则组装（不向模型发送截断后的半份规则），并报告相对路径与上限：
+    #   Web 同步入口 → HTTP 400；018 运行 → FAILED + terminalReason=CONTEXT_RULE_FILE_TOO_LARGE。
+    # 按字节计（中文等多字节字符按其 UTF-8 字节数）。非正值启动期快速失败。
+    rules:
+      # 默认 1 MiB，远高于正常规则文件，不会破坏既有工作区
+      max-file-bytes: 1048576
+
+    # --- 046：工作区级 bootstrap 默认清单 ---
+    # 定位根与 AGENT.md frontmatter 的 bootstrap 相同（sableos.root，即工作区根），可写工作区内子目录相对路径。
+    # 加载顺序：本清单 → 各 Agent 自己的 bootstrap；按规范化相对路径去重，同一文件只加载一次。
+    # 默认空列表 = 与 046 之前完全一致；由工作区显式启用，例如：
+    #   defaults:
+    #     - AGENTS.md
+    bootstrap:
+      defaults: []
+
     tool-result:
       # 单条工具结果直接内联的估算 token 上限
       max-inline-tokens: 1024
@@ -349,6 +392,17 @@ sableos:
       # 可选：显式指定摘要专用 provider / model；留空时复用当前 Agent 的 Profile.provider
       provider: ""
       model: ""
+
+    # --- 047：上下文取舍诊断（按 runId + 请求序号查） ---
+    # 默认关闭：关闭时正常路径不记录任何逐条原因，读端点返回 200 + 空 turns（不伪造）。
+    # 开启后按 runId 在**进程内**暂存最近若干次运行/请求的诊断；不落库，因此没有新迁移。
+    # 诊断只存编号、估算与原因，绝不复制工具原文或提示词正文。
+    # 读入口：GET /api/v1/runs/{runId}/context-diagnostics（复用 018 AccessAuthorizer，401/403/404 同口径）。
+    diagnostics:
+      enabled: false
+      # 进程内最多保留的运行数与每个运行的请求诊断数（有界，防长跑进程无界增长）
+      max-runs: 64
+      max-turns-per-run: 32
 
     # 可选：按模型名显式覆盖上下文窗口（优先级高于默认）
     models: {}

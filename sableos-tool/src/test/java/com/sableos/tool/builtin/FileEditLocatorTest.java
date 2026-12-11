@@ -257,7 +257,10 @@ class FileEditLocatorTest {
             "回读: 该范围内容已删除，可用 read_file offset=2 查看后续内容"),
         result);
     assertEquals("keep\nkeep2\n", Files.readString(file));
-    assertEquals(numbered(2, "keep2"), tools.readFile(file.toString(), 2, 1));
+    assertEquals(
+        numbered(2, "keep2"),
+        com.sableos.core.filechange.ReadFileVersionTag.strip(
+            tools.readFile(file.toString(), 2, 1)));
   }
 
   @Test

@@ -53,7 +53,13 @@ public final class SandboxInteractionChecker implements InteractionSandboxChecke
       if (executable == null) {
         executable = TargetResolverSupport.text(args, "command");
       }
-      enforce(ActionType.SHELL_COMMAND, executable);
+      if (executable == null || executable.isBlank()) {
+        throw new com.sableos.tool.sandbox.SandboxViolationException("审批动作缺少可校验目标");
+      }
+      // 043：把结构化参数一并交给沙箱，批准路径也要过参数策略——否则「人工批准」会变成绕过参数级授权的通道。
+      sandbox.enforce(
+          new SandboxAction(
+              ActionType.SHELL_COMMAND, executable, TargetResolverSupport.list(args, "arguments")));
     }
   }
 

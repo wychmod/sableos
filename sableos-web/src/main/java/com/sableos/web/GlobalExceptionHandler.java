@@ -70,6 +70,18 @@ public class GlobalExceptionHandler {
     return badRequest(ex.getMessage());
   }
 
+  /**
+   * 400 — 系统消息规则文件超过单文件字节上限（046）：本次规则组装已停止，零次模型调用。
+   *
+   * <p>message 由异常自带（固定句式 + 相对路径 + 上限字节数），不含调用方自由输入，可安全回显。
+   */
+  @ExceptionHandler(com.sableos.core.context.ContextRuleFileTooLargeException.class)
+  public ResponseEntity<ApiResponse<Void>> handleRuleFileTooLarge(
+      com.sableos.core.context.ContextRuleFileTooLargeException ex) {
+    LOG.warn("Context rule file too large: {}", sanitize(ex.getMessage()));
+    return badRequest(ex.getMessage());
+  }
+
   /** 400 — 所选模型不支持本次调用必需能力（020）：在发往上游前拦截，message 点名 provider / model / 能力。 */
   @ExceptionHandler(com.sableos.core.provider.ModelCapabilityViolationException.class)
   public ResponseEntity<ApiResponse<Void>> handleCapabilityViolation(

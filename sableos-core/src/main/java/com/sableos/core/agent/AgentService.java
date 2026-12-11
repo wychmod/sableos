@@ -484,6 +484,16 @@ public final class AgentService {
     payload.put("targetVersion", interaction.targetVersion());
     payload.put("paramsHash", interaction.paramsHash());
     payload.put("paramsSummary", interaction.paramsSummary());
+    // 042：审批的 diff 预览随 RUN_WAITING 一起下发，抽屉不必再多一次往返就能把增删行摆出来。
+    // 没有预览（非文件类工具 / 旧载荷）时四个键都缺席，前端按「无预览」处理。
+    com.sableos.core.interaction.ApprovalPreview.fromPayload(interaction.promptPayloadJson())
+        .ifPresent(
+            preview -> {
+              payload.put("diffPreview", preview.diffPreview());
+              payload.put("diffPreviewTruncated", preview.truncated());
+              payload.put("diffPreviewRedacted", preview.redacted());
+              payload.put("diffFingerprint", preview.diffFingerprint());
+            });
     payload.put("expiresAt", interaction.expiresAt().toString());
     long now = clock.millis();
     long active = context == null ? 0L : context.currentActiveElapsedMs(now);

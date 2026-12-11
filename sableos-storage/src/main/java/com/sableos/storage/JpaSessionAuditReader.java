@@ -7,6 +7,7 @@ import com.sableos.core.recovery.RecoveryAction;
 import com.sableos.core.run.RunAuditReader;
 import com.sableos.core.run.SessionAuditReader;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.security.ToolAuditArgumentMinimizer;
 import java.util.List;
 import java.util.function.Function;
 import org.springframework.beans.factory.ObjectProvider;
@@ -176,6 +177,7 @@ public class JpaSessionAuditReader implements SessionAuditReader {
   }
 
   private RunAuditReader.ToolInvocationAuditRecord toTool(ToolInvocation invocation) {
+    boolean minimized = ToolAuditArgumentMinimizer.isMinimized(invocation.getInputJson());
     return new RunAuditReader.ToolInvocationAuditRecord(
         invocation.getId(),
         invocation.getSessionId(),
@@ -188,7 +190,10 @@ public class JpaSessionAuditReader implements SessionAuditReader {
         sanitize(invocation.getErrorMessage()),
         invocation.getDurationMs(),
         invocation.getTraceId(),
-        invocation.getCreatedAt());
+        invocation.getCreatedAt(),
+        minimized,
+        // 048：与 JpaRunAuditReader 同一口径——只回填最小化行，且读出时再脱敏一遍。
+        minimized ? sanitize(invocation.getInputJson()) : null);
   }
 
   private static <E extends Enum<E>> E parseEnum(Class<E> type, String value) {

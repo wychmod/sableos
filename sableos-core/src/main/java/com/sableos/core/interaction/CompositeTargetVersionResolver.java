@@ -34,12 +34,29 @@ public final class CompositeTargetVersionResolver implements TargetVersionResolv
 
   @Override
   public Optional<ResolvedTarget> resolve(String toolName, String rawArgumentsJson) {
-    for (TargetVersionResolver resolver : delegates) {
-      if (resolver.supports(toolName)) {
-        return resolver.resolve(toolName, rawArgumentsJson);
-      }
+    TargetVersionResolver delegate = delegateFor(toolName);
+    if (delegate != null) {
+      return delegate.resolve(toolName, rawArgumentsJson);
     }
     return fallback(toolName, rawArgumentsJson);
+  }
+
+  @Override
+  public Optional<ApprovalResolution> resolveForApproval(String toolName, String rawArgumentsJson) {
+    TargetVersionResolver delegate = delegateFor(toolName);
+    if (delegate != null) {
+      return delegate.resolveForApproval(toolName, rawArgumentsJson);
+    }
+    return fallback(toolName, rawArgumentsJson).map(target -> new ApprovalResolution(target, null));
+  }
+
+  private TargetVersionResolver delegateFor(String toolName) {
+    for (TargetVersionResolver resolver : delegates) {
+      if (resolver.supports(toolName)) {
+        return resolver;
+      }
+    }
+    return null;
   }
 
   private Optional<ResolvedTarget> fallback(String toolName, String rawArgumentsJson) {

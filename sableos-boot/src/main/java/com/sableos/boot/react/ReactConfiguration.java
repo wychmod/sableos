@@ -1,5 +1,6 @@
 package com.sableos.boot.react;
 
+import com.sableos.boot.prompt.ContextBudgetProperties;
 import com.sableos.boot.provider.ProviderRecoveryProperties;
 import com.sableos.core.agent.AgentService;
 import com.sableos.core.context.ContextLoader;
@@ -47,8 +48,14 @@ public class ReactConfiguration {
 
   @Bean
   public ToolInvocationAuditor toolInvocationAuditor(
-      ToolInvocationRepository toolInvocationRepository) {
-    return new JpaToolInvocationAuditor(toolInvocationRepository);
+      ToolInvocationRepository toolInvocationRepository,
+      org.springframework.beans.factory.ObjectProvider<SensitiveDataSanitizer> sanitizerProvider) {
+    // 048：审计入库前的最小化要与全容器唯一的脱敏器同源，否则保留字段里的秘密擦不掉。
+    // 用 ObjectProvider 是因为 storage 模块自身的 Spring 测试上下文没有这个 bean。
+    SensitiveDataSanitizer sanitizer = sanitizerProvider.getIfAvailable();
+    return sanitizer == null
+        ? new JpaToolInvocationAuditor(toolInvocationRepository)
+        : JpaToolInvocationAuditor.withSanitizer(toolInvocationRepository, sanitizer);
   }
 
   @Bean
@@ -56,11 +63,25 @@ public class ReactConfiguration {
     return new JpaSessionManager(sessionRepository);
   }
 
+  /**
+   * 上下文来源加载（046 起带单文件上限与工作区级 bootstrap 默认清单）。
+   *
+   * <p>27 节：工作区根可被 {@code sableos.root} 系统属性整体改写（默认 {@code .sableos}），agents / bootstrap / skills
+   * 一起跟随；046 的默认清单定位根与 {@code Profile.bootstrap()} 相同（都是该工作区根），不另起根目录语义。
+   *
+   * <p>默认清单为空时装配出的加载器与 046 之前逐字节一致（单文件上限除外，其默认值远高于正常规则文件）。
+   */
   @Bean
-  public ContextLoader contextLoader(@Value("${workspace.root:.sableos}") String workspaceRoot) {
-    // 27 节：工作区根可被 sableos.root 系统属性整体改写（默认 .sableos），agents / bootstrap / skills 一起跟随。
+  public ContextLoader contextLoader(
+      @Value("${workspace.root:.sableos}") String workspaceRoot,
+      ContextBudgetProperties properties) {
     Path root = Path.of(workspaceRoot);
-    return new ContextLoader(root.resolve("agents"), root, root.resolve("skills"));
+    return new ContextLoader(
+        root.resolve("agents"),
+        root,
+        root.resolve("skills"),
+        properties.bootstrapDefaults(),
+        properties.maxRuleFileBytes());
   }
 
   /**
@@ -80,7 +101,16 @@ public class ReactConfiguration {
       com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
       com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState,
       org.springframework.beans.factory.ObjectProvider<com.sableos.core.prompt.SessionSummarizer>
-          sessionSummarizer) {
+          sessionSummarizer,
+      // 044：旧 read_file 结果的核验器。用 ObjectProvider 可选注入——无文件保护装配的轻量上下文
+      // （如只跑提示词的单测切片）仍能启动，此时按「无法确认版本」的安全默认处理。
+      org.springframework.beans.factory.ObjectProvider<com.sableos.core.prompt.ReadStalenessChecker>
+          readStalenessChecker,
+      // 047：取舍诊断的暂存与开关。默认关闭；即使关闭也注入存储，读端点据此区分「没有诊断」与「运行不存在」。
+      org.springframework.beans.factory.ObjectProvider<
+              com.sableos.core.prompt.ContextDiagnosticsStore>
+          contextDiagnosticsStore,
+      com.sableos.boot.prompt.ContextBudgetProperties contextBudgetProperties) {
     // 未配置时回落 JVM 默认时区（兼容现有部署）；配置了就按 IANA 名解析。
     // 不用 TimeZone.getTimeZone——它对非法 ID 静默回落 GMT，配错时区却毫无提示（同 AgentScheduler 的踩坑记录）。
     ZoneId zone =
@@ -98,7 +128,10 @@ public class ReactConfiguration {
         sessionSummaryStore,
         sessionSummarizer.getIfAvailable(),
         toolAuthorizationService,
-        sessionToolDiscoveryState);
+        sessionToolDiscoveryState,
+        readStalenessChecker.getIfAvailable(),
+        contextDiagnosticsStore.getIfAvailable(),
+        contextBudgetProperties.diagnosticsEnabled());
   }
 
   /** 021：执行期授权交集。022 起再接入审批目标解析、沙箱预检与执行阶段 CAS。 */
@@ -116,7 +149,8 @@ public class ReactConfiguration {
       com.sableos.core.tool.ToolInvocationIdLookup toolInvocationIdLookup,
       com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
       com.sableos.core.hook.LifecycleHookEngine lifecycleHookEngine,
-      com.sableos.core.preflight.PreflightToolGate preflightToolGate) {
+      com.sableos.core.preflight.PreflightToolGate preflightToolGate,
+      com.sableos.core.tool.ToolPreExecutionGuard toolPreExecutionGuard) {
     return new ToolExecutor(
         toolCatalog,
         toolInvocationAuditor,
@@ -130,7 +164,8 @@ public class ReactConfiguration {
         toolInvocationIdLookup,
         taskWorkspaceStore,
         lifecycleHookEngine,
-        preflightToolGate);
+        preflightToolGate,
+        toolPreExecutionGuard);
   }
 
   /** 021：单轮工具并行调度器（连续只读有界并发 + 写屏障 + 原序回填 + 取消门禁）。 */

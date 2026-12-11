@@ -3,14 +3,17 @@ package com.sableos.core.context;
 import com.sableos.core.agent.AgentDefinitionFile;
 import com.sableos.core.profile.Profile;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,36 +51,130 @@ public final class ContextLoader {
   public static final String ISSUE_INVALID_SKILL_METADATA = "INVALID_SKILL_METADATA";
   public static final String ISSUE_BINDING_UNREADABLE = "BINDING_UNREADABLE";
 
+  /** 046：单文件字节上限的默认值（1 MiB）。 */
+  public static final int DEFAULT_MAX_RULE_FILE_BYTES = 1024 * 1024;
+
   private final Path agentsDir;
   private final Path bootstrapDir;
   private final Path skillsRoot;
 
+  /** 046：工作区级 bootstrap 默认清单（先于 Agent 自己的 bootstrap 加载）。 */
+  private final List<String> workspaceBootstrapDefaults;
+
+  /** 046：单个规则文件（{@code AGENT.md} 正文来源与每个 bootstrap 文件）的字节上限。 */
+  private final int maxRuleFileBytes;
+
   /**
+   * 046 之前的装配形态：无工作区默认清单，单文件上限取 {@link #DEFAULT_MAX_RULE_FILE_BYTES}。
+   *
    * @param agentsDir Agent 目录根（其下 {@code <name>/AGENT.md}）
-   * @param bootstrapDir Bootstrap 文件的定位根（{@code Profile.bootstrap()} 的相对路径基准）
+   * @param bootstrapDir Bootstrap 文件的定位根（{@code Profile.bootstrap()} 的相对路径基准，也是工作区根）
    * @param skillsRoot 公共 Skill 根（软连接目标必须落其内，防越界）
    */
   public ContextLoader(Path agentsDir, Path bootstrapDir, Path skillsRoot) {
+    this(agentsDir, bootstrapDir, skillsRoot, List.of(), DEFAULT_MAX_RULE_FILE_BYTES);
+  }
+
+  /**
+   * 046 完整装配：工作区级 bootstrap 默认清单 + 单文件字节上限。
+   *
+   * <p>默认清单的定位根与 {@code Profile.bootstrap()} 完全一致（都是 {@code bootstrapDir}，即工作区根），
+   * 因此它可以使用工作区内的子目录相对路径（如 {@code docs/AGENTS.md}），语义与 {@code sableos.root} 一一对应—— 不另起一套根目录。
+   *
+   * <p>合并顺序固定为「工作区默认清单 → Agent 自己的 bootstrap」，同一文件（按规范化路径判等）只加载一次。 默认清单为空时，加载顺序与输出与 046 之前完全一致。
+   *
+   * @param agentsDir Agent 目录根
+   * @param bootstrapDir Bootstrap 文件的定位根（工作区根）
+   * @param skillsRoot 公共 Skill 根
+   * @param workspaceBootstrapDefaults 工作区级默认清单（按配置顺序；null 视为空）
+   * @param maxRuleFileBytes 单个规则文件字节上限，必须为正
+   * @throws IllegalArgumentException 上限非正
+   */
+  public ContextLoader(
+      Path agentsDir,
+      Path bootstrapDir,
+      Path skillsRoot,
+      List<String> workspaceBootstrapDefaults,
+      int maxRuleFileBytes) {
+    if (maxRuleFileBytes <= 0) {
+      throw new IllegalArgumentException(
+          "sableos.context.rules.max-file-bytes 必须为正数，实际为 " + maxRuleFileBytes);
+    }
+    if (maxRuleFileBytes == Integer.MAX_VALUE) {
+      // 读取时按「上限 + 1」探测越界，上限取 Integer.MAX_VALUE 会让探测溢出、越界文件被当成恰好达标。
+      throw new IllegalArgumentException(
+          "sableos.context.rules.max-file-bytes 必须小于 " + Integer.MAX_VALUE);
+    }
     this.agentsDir = agentsDir;
     this.bootstrapDir = bootstrapDir;
     this.skillsRoot = skillsRoot;
+    this.workspaceBootstrapDefaults =
+        (workspaceBootstrapDefaults == null) ? List.of() : List.copyOf(workspaceBootstrapDefaults);
+    this.maxRuleFileBytes = maxRuleFileBytes;
+  }
+
+  /** 本次生效的单文件字节上限（供装配与诊断复用同一口径）。 */
+  public int maxRuleFileBytes() {
+    return maxRuleFileBytes;
   }
 
   /**
    * 组装本次 Profile 的 system prompt（角色设定 + Agent 正文 + Bootstrap + Skill 说明）；每次调用重新读文件。
    *
+   * <p>046：Bootstrap 段按「工作区默认清单 → Agent 自己的 bootstrap」合并并按规范化相对路径去重。
+   *
    * @param profile 本次处理的 Agent 运行配置
    * @return system prompt 文本（各段以空行分隔；无内容段整段省略）
+   * @throws ContextRuleFileTooLargeException {@code AGENT.md} 正文或任一 bootstrap 文件超过单文件上限
    */
   public String systemPrompt(Profile profile) {
     StringBuilder prompt = new StringBuilder();
     appendSection(prompt, identityPrompt(profile));
     appendSection(prompt, agentBody(profile.name()));
-    for (String bootstrapFile : profile.bootstrap()) {
+    for (String bootstrapFile : mergedBootstrap(profile.bootstrap())) {
       appendSection(prompt, bootstrapContent(bootstrapFile));
     }
     appendSkills(prompt, profile.name());
     return prompt.toString().strip();
+  }
+
+  /** 046：合并工作区默认清单与 Agent 自己的 bootstrap，先默认后 Agent，按规范化相对路径去重。 */
+  private List<String> mergedBootstrap(List<String> agentBootstrap) {
+    List<String> merged =
+        new ArrayList<>(workspaceBootstrapDefaults.size() + agentBootstrap.size());
+    Set<String> seen = new LinkedHashSet<>();
+    for (String entry : workspaceBootstrapDefaults) {
+      appendBootstrapEntry(merged, seen, entry);
+    }
+    for (String entry : agentBootstrap) {
+      appendBootstrapEntry(merged, seen, entry);
+    }
+    return merged;
+  }
+
+  private static void appendBootstrapEntry(List<String> merged, Set<String> seen, String entry) {
+    if (entry == null || entry.isBlank()) {
+      return;
+    }
+    String key = normalizedRelativePath(entry);
+    if (seen.add(key)) {
+      merged.add(entry);
+    }
+  }
+
+  /**
+   * 去重键：{@code Path.normalize()} 之后再统一分隔符为 {@code '/'}，让 {@code ./AGENTS.md} 与 {@code AGENTS.md}
+   * 视为同一文件。
+   *
+   * <p>只做字符串层面的规范化，不碰真实路径（`toRealPath`）——规则文件不跟随软链语义，去重不该在热路径上产生文件 IO。
+   * 平台不肯解析的怪异条目（非法字符）退回原文判等，绝不因此让一次组装失败。
+   */
+  private static String normalizedRelativePath(String relative) {
+    try {
+      return Path.of(relative).normalize().toString().replace('\\', '/');
+    } catch (java.nio.file.InvalidPathException invalid) {
+      return relative.replace('\\', '/');
+    }
   }
 
   private static String identityPrompt(Profile profile) {
@@ -100,7 +197,7 @@ public final class ContextLoader {
           safe(agentDir.resolve(AgentDefinitionFile.FILE_NAME).toString()));
       return null;
     }
-    return stripFrontmatter(readFile(agentFile));
+    return stripFrontmatter(readRuleFile(agentFile));
   }
 
   private String bootstrapContent(String bootstrapFile) {
@@ -109,7 +206,53 @@ public final class ContextLoader {
       LOG.warn("Bootstrap 文件缺失，已跳过：file={}", safe(file.toString()));
       return null;
     }
-    return readFile(file);
+    return readRuleFile(file);
+  }
+
+  /**
+   * 046：按字节上限读取规则文件；超限即抛出 {@link ContextRuleFileTooLargeException}，绝不返回截断内容。
+   *
+   * <p>按「上限 + 1 字节」读取（{@code InputStream.readNBytes}），先超限判定再解码 UTF-8：中文等多字节字符按
+   * <b>字节数</b>计上限，恰好等于上限的文件可完整加载，没有任何编码层面的截断点。
+   */
+  private String readRuleFile(Path file) {
+    byte[] data;
+    try (InputStream in = Files.newInputStream(file)) {
+      data = in.readNBytes(maxRuleFileBytes + 1);
+    } catch (IOException e) {
+      throw new UncheckedIOException("文件读取失败：" + safe(file.toString()), e);
+    }
+    if (data.length > maxRuleFileBytes) {
+      throw new ContextRuleFileTooLargeException(displayPath(file), maxRuleFileBytes);
+    }
+    return new String(data, StandardCharsets.UTF_8);
+  }
+
+  /**
+   * 046：错误消息里的文件定位标识——优先给「相对工作区根」的路径，其次是相对 Agent 根父目录的路径。
+   *
+   * <p>生产装配下 {@code bootstrapDir} 即工作区根，两种情形都得到形如 {@code AGENTS.md} / {@code
+   * agents/<name>/AGENT.md} 的相对路径；完全不相关的目录（单测的临时根）退回绝对路径，仍能唯一定位文件。
+   */
+  private String displayPath(Path file) {
+    Path relative = relativizeOrNull(bootstrapDir, file);
+    if (relative != null) {
+      return relative.toString().replace('\\', '/');
+    }
+    Path agentsParent = agentsDir.getParent();
+    relative = (agentsParent == null) ? null : relativizeOrNull(agentsParent, file);
+    return (relative == null) ? file.toString() : relative.toString().replace('\\', '/');
+  }
+
+  private static Path relativizeOrNull(Path root, Path file) {
+    if (root == null || file == null) {
+      return null;
+    }
+    Path normalizedRoot = root.toAbsolutePath().normalize();
+    Path normalizedFile = file.toAbsolutePath().normalize();
+    return normalizedFile.startsWith(normalizedRoot)
+        ? normalizedRoot.relativize(normalizedFile)
+        : null;
   }
 
   private void appendSkills(StringBuilder prompt, String agentName) {

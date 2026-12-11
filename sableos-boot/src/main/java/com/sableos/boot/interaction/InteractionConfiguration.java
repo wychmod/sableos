@@ -47,13 +47,9 @@ public class InteractionConfiguration {
   @Bean
   public InteractionPolicy interactionPolicy(
       InteractionProperties properties, RunCoordinator runCoordinator) {
-    InteractionPolicy policy =
-        new InteractionPolicy(
-            new java.util.HashSet<>(properties.getApprovalRequiredTools()),
-            new java.util.HashSet<>(properties.getApproverRoles()),
-            properties.isRepromptOnTargetDrift(),
-            properties.getDefaultWaitTimeout(),
-            properties.getMaxWaitTimeout());
+    // 转换单点收在 InteractionProperties.toPolicy()：审批清单是「配置即完整清单」，
+    // 这里不再重组参数，否则绑定与生效两处会各有一套默认值。
+    InteractionPolicy policy = properties.toPolicy();
     runCoordinator.usePolicy(policy);
     return policy;
   }
@@ -67,12 +63,15 @@ public class InteractionConfiguration {
 
   @Bean
   public TargetVersionResolver targetVersionResolver(
-      NotifyChannelStore notifyChannelStore, SensitiveDataSanitizer sanitizer) {
+      NotifyChannelStore notifyChannelStore,
+      SensitiveDataSanitizer sanitizer,
+      com.sableos.core.filechange.FileChangePolicy fileChangePolicy) {
     return new CompositeTargetVersionResolver(
         List.of(
             new NotifyTargetVersionResolver(notifyChannelStore),
             new HttpTargetVersionResolver(),
-            new FileTargetVersionResolver(),
+            // 042：文件类写工具的审批预览与 025 的变更记录用同一个上限与同一个脱敏器。
+            new FileTargetVersionResolver(sanitizer, fileChangePolicy.maxDiffPreviewBytes()),
             new ShellTargetVersionResolver()),
         sanitizer);
   }

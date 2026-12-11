@@ -25,7 +25,10 @@ import {
   writeWorkspaceFile,
 } from '../api/endpoints'
 import MarkdownMessage from '../components/MarkdownMessage.vue'
-import RunProgressPanel, { type ToolProgress } from '../components/RunProgressPanel.vue'
+import RunProgressPanel, {
+  type RunStage,
+  type ToolProgress,
+} from '../components/RunProgressPanel.vue'
 import { useRunInteractions } from '../composables/useRunInteractions'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
 import { t } from '../i18n'
@@ -211,12 +214,19 @@ const interactiveEnabled = ref(false)
 const sessionSending = ref(false)
 const liveText = ref('')
 const liveTools = ref<ToolProgress[]>([])
+/** 045：每个工具条目保留的实时输出字符数上限，与 SessionsPage 同口径。 */
+const TOOL_OUTPUT_LIMIT = 4096
 const liveStatus = ref('')
 const livePartial = ref(false)
 const liveTerminalReason = ref('')
 const liveTerminalDetail = ref('')
 const liveRunId = ref('')
 const cancelling = ref(false)
+// 041：非终态阶段与「正文是否仍由运行面板渲染」，与 SessionsPage 同口径。
+const liveStage = ref<RunStage>('')
+const liveTextVisible = ref(true)
+// 041：发送前的历史长度快照，交接判定只认本次运行新增的助手消息。
+const historyBaseline = ref(0)
 
 const {
   activeInteraction,
@@ -242,19 +252,33 @@ const canSendSession = computed(
     sessionInput.value.trim().length > 0,
 )
 
-async function loadSession(): Promise<void> {
+/**
+ * 载入该 Agent 的固定会话。
+ *
+ * @param handOverLiveText 为 true 时（发消息后的刷新）不清空运行面板状态：041 的正文交接要靠
+ *     `liveText` 与历史比对后才能决定收起，先行清空会把这段回答彻底丢掉。
+ * @return 是否成功载入
+ */
+async function loadSession(handOverLiveText = false): Promise<boolean> {
   sessionLoading.value = true
   sessionError.value = null
-  resetLiveProgress()
+  if (!handOverLiveText) {
+    resetLiveProgress()
+  }
   try {
     session.value = await getAgentSession(agentName.value)
-    const pending = await restoreWaitingInteraction(session.value.id)
-    if (pending) {
-      liveRunId.value = pending.runId
-      liveStatus.value = 'WAITING_INPUT'
+    if (!handOverLiveText) {
+      const pending = await restoreWaitingInteraction(session.value.id)
+      if (pending) {
+        liveRunId.value = pending.runId
+        liveStatus.value = 'WAITING_INPUT'
+        liveStage.value = 'WAITING_INPUT'
+      }
     }
+    return true
   } catch (error) {
     sessionError.value = normalizeError(error)
+    return false
   } finally {
     sessionLoading.value = false
   }
@@ -268,6 +292,8 @@ function resetLiveProgress(): void {
   liveTerminalReason.value = ''
   liveTerminalDetail.value = ''
   liveRunId.value = ''
+  liveStage.value = ''
+  liveTextVisible.value = true
   clearInteraction()
 }
 
@@ -279,6 +305,8 @@ async function sendSession(): Promise<void> {
     return
   }
   sessionSending.value = true
+  // 041：先记历史长度快照，供交接判定确认「新增了消息」。
+  historyBaseline.value = session.value?.messages?.length ?? 0
   resetLiveProgress()
   try {
     if (bearerToken()) {
@@ -294,6 +322,7 @@ async function sendSession(): Promise<void> {
           if (pending) {
             liveRunId.value = pending.runId
             liveStatus.value = 'WAITING_INPUT'
+            liveStage.value = 'WAITING_INPUT'
           }
         }
       }
@@ -301,7 +330,11 @@ async function sendSession(): Promise<void> {
       await sendAgentSessionMessage(agentName.value, content)
     }
     sessionInput.value = ''
-    await loadSession()
+    // 041：与 SessionsPage 同口径——只有「刷新成功 + 历史里确实有本次回答」才收起面板正文。
+    const loaded = await loadSession(true)
+    if (loaded && isLiveAnswerInHistory()) {
+      liveTextVisible.value = false
+    }
   } catch (error) {
     reportError(normalizeError(error), { toast: true })
   } finally {
@@ -337,15 +370,24 @@ function applyLiveEvent(event: RunEvent): void {
     event.type !== 'TOOL_STARTED' &&
     event.type !== 'TOOL_FINISHED' &&
     event.type !== 'RUN_WAITING' &&
-    event.type !== 'RUN_RESUMED'
+    event.type !== 'RUN_RESUMED' &&
+    // 041：非终态阶段事件；其余未知类型仍然跳过。
+    event.type !== 'MODEL_REQUESTED' &&
+    // 045：工具增量输出。
+    event.type !== 'TOOL_OUTPUT'
   ) {
     return
   }
   liveRunId.value = event.runId
+  if (event.type === 'MODEL_REQUESTED') {
+    liveStage.value = 'MODEL_REQUESTED'
+  }
   if (event.type === 'TEXT_DELTA' && typeof event.payload.text === 'string') {
     liveText.value += event.payload.text
+    liveStage.value = ''
   }
   if (event.type === 'TOOL_STARTED') {
+    liveStage.value = 'TOOL_RUNNING'
     liveTools.value = [
       ...liveTools.value,
       {
@@ -355,6 +397,8 @@ function applyLiveEvent(event: RunEvent): void {
         success: null,
         summary: String(event.payload.argumentPreview ?? ''),
         durationMs: null,
+        truncated: false,
+        decisionStatus: null,
       },
     ]
   }
@@ -369,16 +413,24 @@ function applyLiveEvent(event: RunEvent): void {
             summary: String(event.payload.summary ?? ''),
             durationMs:
               typeof event.payload.durationMs === 'number' ? event.payload.durationMs : null,
+            truncated: event.payload.truncated === true,
           }
         : tool,
     )
   }
+  if (event.type === 'TOOL_OUTPUT') {
+    appendToolOutput(event)
+  }
   if (event.type === 'RUN_WAITING') {
     liveStatus.value = 'WAITING_INPUT'
+    liveStage.value =
+      event.payload.interactionType === 'APPROVAL' ? 'WAITING_APPROVAL' : 'WAITING_INPUT'
     void handleWaitingEvent(event)
   }
   if (event.type === 'RUN_RESUMED') {
     liveStatus.value = 'RUNNING'
+    liveStage.value = decisionStage(event.payload.decisionStatus)
+    retagPendingTool(event)
     clearInteraction()
   }
   if (event.type === 'RUN_TERMINAL') {
@@ -386,10 +438,78 @@ function applyLiveEvent(event: RunEvent): void {
     livePartial.value = event.payload.partialOutputIncomplete === true
     liveTerminalReason.value = String(event.payload.terminalReason ?? '')
     liveTerminalDetail.value = String(event.payload.errorMessage ?? '')
+    liveStage.value = ''
     clearInteraction()
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
   }
+}
+
+/**
+ * 045：把一条 `TOOL_OUTPUT` 追加到对应工具条目（与 SessionsPage 同口径）。
+ *
+ * <p>每通道至多保留最后 {@link TOOL_OUTPUT_LIMIT} 个字符；`TOOL_FINISHED` 到达后最终结果摘要照常覆盖 `summary`。
+ */
+function appendToolOutput(event: RunEvent): void {
+  const id = String(event.payload.toolCallId ?? '')
+  const text = typeof event.payload.text === 'string' ? event.payload.text : ''
+  if (!id || !text) return
+  const truncated = event.payload.truncated === true
+  liveTools.value = liveTools.value.map((tool) => {
+    if (tool.toolCallId !== id) return tool
+    const merged = (tool.output ?? '') + text
+    return {
+      ...tool,
+      output:
+        merged.length > TOOL_OUTPUT_LIMIT ? merged.slice(merged.length - TOOL_OUTPUT_LIMIT) : merged,
+      outputTruncated: tool.outputTruncated === true || truncated,
+    }
+  })
+}
+
+/** 041：RUN_RESUMED 的审批结论 → 面板阶段（与 SessionsPage 同口径）。 */
+function decisionStage(decision: unknown): RunStage {
+  if (decision === 'APPROVED') return 'APPROVED_EXECUTING'
+  if (decision === 'DENIED') return 'DENIED'
+  return ''
+}
+
+/** 041：把审批结论回填到对应工具条目；挂起时还没有 TOOL_STARTED，找不到属正常。 */
+function retagPendingTool(event: RunEvent): void {
+  const decision = event.payload.decisionStatus
+  const toolCallId = String(event.payload.toolCallId ?? '')
+  if (decision !== 'APPROVED' && decision !== 'DENIED') return
+  liveTools.value = liveTools.value.map((tool) =>
+    tool.toolCallId === toolCallId && tool.decisionStatus == null
+      ? { ...tool, decisionStatus: decision }
+      : tool,
+  )
+}
+
+/**
+ * 041：本次运行的正文是否已进入会话历史（与 SessionsPage 同口径）。
+ *
+ * <p>只认「发送前快照之后新增」的助手消息——历史里更早的同文回答不能算数；再按去空白后的包含关系比对，
+ * 因为一次运行可用多轮模型请求、每轮助手文本是独立一条历史消息，而 `liveText` 是它们的累计拼接。
+ */
+function isLiveAnswerInHistory(): boolean {
+  const expected = normalizeForCompare(liveText.value)
+  if (!expected) return false
+  if (liveStatus.value !== 'COMPLETED' || livePartial.value) return false
+  const current = session.value
+  if (!current) return false
+  if (current.messages.length < historyBaseline.value) return false
+  const added = current.messages
+    .slice(historyBaseline.value)
+    .filter((message) => message.role === 'ASSISTANT')
+    .map((message) => normalizeForCompare(message.content ?? ''))
+    .join('')
+  return added.includes(expected)
+}
+
+/** 去空白后再比较：SSE 增量与落库正文的换行 / 缩进处理可能不同，但语义相同。 */
+function normalizeForCompare(text: string): string {
+  return text.replace(/\s+/g, '')
 }
 
 async function cancelLiveRun(): Promise<void> {
@@ -696,6 +816,8 @@ onMounted(() => {
             :partial="livePartial"
             :terminal-reason="liveTerminalReason"
             :terminal-detail="liveTerminalDetail"
+            :stage="liveStage"
+            :text-visible="liveTextVisible"
             :cancelling="cancelling"
             @cancel="cancelLiveRun"
           />

@@ -292,6 +292,124 @@ class SessionSummarizerTest {
     assertThat(built.request().content()).doesNotContain("较早对话摘要");
   }
 
+  @Test
+  @DisplayName("047：入库覆盖边界只对应实际送入摘要的历史，未覆盖部分继续进历史")
+  void savedCoverageReflectsActuallySentPrefix() {
+    Session session = longSession();
+    InMemorySummaryStore store = new InMemorySummaryStore();
+    // 摘要器只「送进」待覆盖区的第 1 条（模拟小窗口摘要模型只装下第一个完整单元）。
+    PartialCoverSummarizer partial = new PartialCoverSummarizer(1);
+    builder(store, partial, summaryPolicy()).buildWithBudget(session, profile());
+
+    SessionSummary active = store.active.orElseThrow();
+    assertThat(partial.lastCoverStart.get()).isNotNegative();
+    int expectedUntil = partial.lastCoverStart.get() + 1;
+    assertThat(active.coveredUntilIndex()).isEqualTo(expectedUntil);
+    // 指纹只对应实际送入的那段历史，而不是原本的目标上界
+    assertThat(active.coveredDigest())
+        .isEqualTo(HistoryUnit.digest(session.messages(), expectedUntil));
+    assertThat(partial.observedTarget.get()).isGreaterThan(expectedUntil);
+    // 未覆盖部分仍会出现在历史里（本次摘要只覆盖前 2 条，其余由历史路径处理）
+    assertThat(store.failures).isEmpty();
+  }
+
+  @Test
+  @DisplayName("047：摘要器返回 coveredMessageCount=0 时记 FAILED，覆盖边界保持在原位置")
+  void zeroCoverageKeepsBoundaryAndRecordsFailure() {
+    Session session = longSession();
+    InMemorySummaryStore store = new InMemorySummaryStore();
+    RecordingSummarizer ok = new RecordingSummarizer(true, "早期摘要：" + DECISION);
+    PromptBuildResult first =
+        builder(store, ok, summaryPolicy()).buildWithBudget(session, profile());
+    int oldBoundary = first.appliedSummary().coveredUntilIndex();
+
+    session.appendUserMessage("新的中间任务：" + "中间事实".repeat(80));
+    session.appendAssistantMessage(
+        new ProviderResponse("中间答复：" + "中间细节".repeat(80), List.of(), null));
+
+    // 摘要器「成功」但一条完整单元都没送进请求（小窗口装不下）——必须按失败处理。
+    RecordingSummarizer noCoverage =
+        new RecordingSummarizer(false, null) {
+          @Override
+          public SummaryGenerationResult summarize(
+              Session s,
+              Profile p,
+              SessionSummary previousActive,
+              List<com.sableos.core.session.SessionMessage> messagesToCover,
+              int targetCoveredUntilIndex,
+              int maxSummaryTokens) {
+            calls.incrementAndGet();
+            return new SummaryGenerationResult(true, "不应落库", 4, null, null, 0);
+          }
+        };
+
+    PromptBuildResult second =
+        builder(store, noCoverage, summaryPolicy()).buildWithBudget(session, profile());
+
+    assertThat(store.active.orElseThrow().coveredUntilIndex()).isEqualTo(oldBoundary);
+    assertThat(store.failures).isNotEmpty();
+    assertThat(second.appliedSummary().coveredUntilIndex()).isEqualTo(oldBoundary);
+    assertThat(second.request().content()).contains("新的中间任务");
+  }
+
+  @Test
+  @DisplayName("047：摘要器返回非单元边界的条数时，落库边界向下吸附到完整单元边界")
+  void nonBoundaryCoverageIsSnappedToUnitBoundary() {
+    Session session = longSession();
+    InMemorySummaryStore store = new InMemorySummaryStore();
+    // 返回 1 条：若 messagesToCover 恰好从单元中间开始，1 可能落在单元内部；直接返回 3 更接近跨配对组的情形。
+    RecordingSummarizer partial =
+        new RecordingSummarizer(true, "部分摘要：" + DECISION) {
+          @Override
+          public SummaryGenerationResult summarize(
+              Session s,
+              Profile p,
+              SessionSummary previousActive,
+              List<com.sableos.core.session.SessionMessage> messagesToCover,
+              int targetCoveredUntilIndex,
+              int maxSummaryTokens) {
+            calls.incrementAndGet();
+            return new SummaryGenerationResult(true, "部分摘要：" + DECISION, 8, null, null, 3);
+          }
+        };
+    builder(store, partial, summaryPolicy()).buildWithBudget(session, profile());
+
+    SessionSummary active = store.active.orElseThrow();
+    // 落库边界必须是某个历史单元的结束下标（isValid 下次读取时会做同样检查）
+    assertThat(HistoryUnit.slice(session.messages()))
+        .anySatisfy(unit -> assertThat(unit.endIndex()).isEqualTo(active.coveredUntilIndex()));
+    assertThat(HistoryUnit.digest(session.messages(), active.coveredUntilIndex()))
+        .isEqualTo(active.coveredDigest());
+  }
+
+  /** 只把待覆盖区的前 N 条当成「实际送入」的摘要器（模拟小窗口截取连续完整前缀）。 */
+  private static final class PartialCoverSummarizer implements SessionSummarizer {
+    private final int cover;
+    final java.util.concurrent.atomic.AtomicInteger lastCoverStart =
+        new java.util.concurrent.atomic.AtomicInteger(-1);
+    final java.util.concurrent.atomic.AtomicInteger observedTarget =
+        new java.util.concurrent.atomic.AtomicInteger(-1);
+
+    PartialCoverSummarizer(int cover) {
+      this.cover = cover;
+    }
+
+    @Override
+    public SummaryGenerationResult summarize(
+        Session session,
+        Profile profile,
+        SessionSummary previousActive,
+        List<com.sableos.core.session.SessionMessage> messagesToCover,
+        int targetCoveredUntilIndex,
+        int maxSummaryTokens) {
+      int start = targetCoveredUntilIndex - messagesToCover.size();
+      lastCoverStart.set(start);
+      observedTarget.set(targetCoveredUntilIndex);
+      return new SummaryGenerationResult(
+          true, "部分摘要：" + DECISION, 8, null, null, Math.min(cover, messagesToCover.size()));
+    }
+  }
+
   private static ContextBudgetPolicy disabledSummaryPolicy() {
     return new ContextBudgetPolicy(
         1536,
@@ -355,9 +473,10 @@ class SessionSummarizerTest {
         int maxSummaryTokens) {
       calls.incrementAndGet();
       if (!success) {
-        return new SummaryGenerationResult(false, null, 0, null, "mock 摘要失败");
+        return new SummaryGenerationResult(false, null, 0, null, "mock 摘要失败", 0);
       }
-      return new SummaryGenerationResult(true, text, Math.max(1, text.length() / 2), null, null);
+      return new SummaryGenerationResult(
+          true, text, Math.max(1, text.length() / 2), null, null, messagesToCover.size());
     }
   }
 

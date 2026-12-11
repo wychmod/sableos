@@ -121,7 +121,9 @@ public class WorkOrderApiController {
         record.success(),
         record.errorMessage(),
         record.durationMs(),
-        text(record.createdAt()));
+        text(record.createdAt()),
+        record.inputMinimized(),
+        record.inputSummary());
   }
 
   private static String text(Instant instant) {

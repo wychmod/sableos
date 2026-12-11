@@ -80,6 +80,24 @@ public final class ProviderRecoveryCoordinator {
 
   public StepExecutionResult executeModelStep(
       int turn, Session session, Profile profile, StreamDeltaConsumer deltaConsumer) {
+    return executeModelStep(turn, session, profile, deltaConsumer, null);
+  }
+
+  /**
+   * 041：与 {@link #executeModelStep(int, Session, Profile, StreamDeltaConsumer)}
+   * 相同，但在**每次物理尝试**发起之前回调一次。
+   *
+   * <p>恢复路径会因限流等待、上下文压缩、输出续写而多次尝试，每次都是真实的模型请求；只在第一次回调会让「正在请求模型」在重试期间消失。 回调在 `checkpoint()`
+   * 与预算已经确定之后、`providerService.chatStream` 之前调用，因此取消 / 超时与能力门禁都不会被提前宣告成一次请求。
+   *
+   * @param beforeAttempt 每次物理尝试前的回调（可空）；不允许抛异常，异常按运行失败处理
+   */
+  public StepExecutionResult executeModelStep(
+      int turn,
+      Session session,
+      Profile profile,
+      StreamDeltaConsumer deltaConsumer,
+      Runnable beforeAttempt) {
     checkpoint();
     Instant deadlineAt = stepDeadline();
     StepState state = new StepState(promptBuilder.buildWithBudget(session, profile));
@@ -87,6 +105,9 @@ public final class ProviderRecoveryCoordinator {
     while (true) {
       checkpoint();
       state.attempts++;
+      if (beforeAttempt != null) {
+        beforeAttempt.run();
+      }
       ProviderResponse response;
       try {
         response =

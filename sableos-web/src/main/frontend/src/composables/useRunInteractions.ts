@@ -22,6 +22,11 @@ function stringList(value: unknown): string[] {
     : []
 }
 
+/** 三态布尔：缺键与 false 严格区分（预览没截断 vs 不知道有没有截断）。 */
+function booleanOrNull(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null
+}
+
 /**
  * RUN_WAITING 事件只带展示所需字段，没有 status / createdAt。
  * 字段够用时直接拼出卡片，省一次往返；缺 requestId 或类型时返回 null，交给接口兜底。
@@ -69,6 +74,11 @@ function interactionFromEvent(event: RunEvent): RunInteractionView | null {
     invalidationReason: null,
     expiresAt: stringOrNull(payload.expiresAt),
     createdAt: new Date().toISOString(),
+    // 042：RUN_WAITING 负载里带了预览就直接用，省一次往返；没有就交给 listRunInteractions 兜底。
+    diffPreview: stringOrNull(payload.diffPreview),
+    diffPreviewTruncated: booleanOrNull(payload.diffPreviewTruncated),
+    diffPreviewRedacted: booleanOrNull(payload.diffPreviewRedacted),
+    diffFingerprint: stringOrNull(payload.diffFingerprint),
   }
 }
 

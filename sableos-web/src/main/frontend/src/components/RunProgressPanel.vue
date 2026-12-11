@@ -11,7 +11,30 @@ export interface ToolProgress {
   success: boolean | null
   summary: string
   durationMs: number | null
+  /** 041：后端摘要被截断（TOOL_FINISHED.truncated）；与工具成败无关。 */
+  truncated?: boolean
+  /** 041：审批结论（APPROVED / DENIED）；非交互工具为 null。 */
+  decisionStatus?: string | null
+  /** 045：工具执行过程中的增量输出（TOOL_OUTPUT）；每条最多保留一段，由页面上限折叠。 */
+  output?: string
+  /** 045：两路各自是否已达发布上限（后端只发一次提示，之后不再推送）。 */
+  outputTruncated?: boolean
 }
+
+/**
+ * 041：非终态的运行阶段。
+ *
+ * <p>只描述「此刻在等什么」，不描述结果——终态由 status 标签接管，两者同时存在时以 status 为准。
+ * 空串表示尚未收到能判断阶段的事件。
+ */
+export type RunStage =
+  | ''
+  | 'MODEL_REQUESTED'
+  | 'TOOL_RUNNING'
+  | 'WAITING_APPROVAL'
+  | 'WAITING_INPUT'
+  | 'APPROVED_EXECUTING'
+  | 'DENIED'
 
 const props = defineProps<{
   text: string
@@ -25,6 +48,15 @@ const props = defineProps<{
   terminalDetail?: string
   // 035：运行结束处的摘要；未拿到（审计不可用或尚未收敛）时为 null，不展示也不伪造零值。
   summary?: RunSummaryView | null
+  /** 041：当前阶段；终态时不再展示。 */
+  stage?: RunStage
+  /**
+   * 041：正文是否由本面板渲染。
+   *
+   * <p>运行结束后若本次回答已载入会话历史，正文由历史消息渲染，这里必须收起以避免同一段回答出现两份；
+   * 历史刷新失败或输出中断时保持 true（宁可见两次，也不丢已收到的文本）。
+   */
+  textVisible?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -56,12 +88,31 @@ const statusLabel = computed(() => {
   if (props.status === 'RUNNING' || props.status === 'ACCEPTED') return t('运行中')
   return t('等待事件')
 })
+
+/**
+ * 041：阶段文案。
+ *
+ * <p>只在非终态期间展示：运行一结束，「已完成 / 失败 / 超时 / 已取消」才是唯一结论，阶段只是过程信息。
+ * WAITING_INPUT 复用状态标签的「等待输入」，避免同一行出现两个近义标签。
+ */
+const stageLabel = computed(() => {
+  if (terminal.value) return ''
+  if (props.stage === 'MODEL_REQUESTED') return t('正在请求模型')
+  if (props.stage === 'TOOL_RUNNING') return t('正在处理工具请求')
+  if (props.stage === 'WAITING_APPROVAL') return t('等待审批')
+  if (props.stage === 'APPROVED_EXECUTING') return t('已批准执行')
+  if (props.stage === 'DENIED') return t('已拒绝')
+  return ''
+})
+
+const showText = computed(() => props.textVisible !== false)
 </script>
 
 <template>
   <section class="run-progress" aria-live="polite">
     <header class="run-progress__head">
       <strong>{{ statusLabel }}</strong>
+      <span v-if="stageLabel" class="run-progress__stage">{{ stageLabel }}</span>
       <span v-if="partial" class="run-progress__partial">{{ t('输出未完成') }}</span>
       <button
         type="button"
@@ -73,15 +124,30 @@ const statusLabel = computed(() => {
       </button>
     </header>
     <p v-if="terminalDetail" class="run-progress__detail mono">{{ terminalDetail }}</p>
-    <div v-if="text" class="run-progress__text">
+    <div v-if="showText && text" class="run-progress__text">
       <MarkdownMessage :text="text" />
     </div>
     <ul v-if="tools.length > 0" class="run-progress__tools">
       <li v-for="tool in tools" :key="tool.toolCallId">
         <span class="mono">{{ tool.toolName }}</span>
-        <span>{{ tool.state === 'running' ? t('执行中') : tool.success ? t('执行成功') : t('执行失败') }}</span>
+        <span v-if="tool.state === 'running' && tool.decisionStatus === 'APPROVED'">{{ t('已批准执行') }}</span>
+        <span v-else-if="tool.state === 'running'">{{ t('执行中') }}</span>
+        <span v-else>{{ tool.success ? t('执行成功') : t('执行失败') }}</span>
+        <!-- 041：人工审批结论单独成标；进入执行后不再重复，拒绝时保留 -->
+        <span v-if="tool.decisionStatus === 'DENIED'" class="run-progress__denied">{{ t('已拒绝') }}</span>
         <span v-if="tool.durationMs !== null">{{ tool.durationMs }} ms</span>
         <span v-if="tool.summary">{{ tool.summary }}</span>
+        <span v-if="tool.truncated" class="run-progress__truncated">{{ t('预览已截断') }}</span>
+        <!-- 045：实时输出折叠块；只有 shell 这类长命令工具会填充，其它工具保持原样 -->
+        <details v-if="tool.output" class="run-progress__output" :open="tool.state === 'running'">
+          <summary>
+            {{ t('实时输出') }}
+            <span v-if="tool.outputTruncated" class="run-progress__truncated">
+              {{ t('实时输出已达上限') }}
+            </span>
+          </summary>
+          <pre class="mono">{{ tool.output }}</pre>
+        </details>
       </li>
     </ul>
     <dl v-if="summary" class="run-progress__summary">
@@ -128,6 +194,27 @@ const statusLabel = computed(() => {
   color: var(--danger, #9a3412);
 }
 
+.run-progress__stage {
+  font-size: 12px;
+  color: var(--muted, #6b655c);
+}
+
+.run-progress__truncated {
+  font-size: 12px;
+  color: var(--muted, #6b655c);
+  border: 1px dashed var(--line, #d7d2c8);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.run-progress__denied {
+  color: var(--danger, #9a3412);
+}
+
+.run-progress__approved {
+  color: var(--success, #15803d);
+}
+
 .run-progress__text {
   margin: 8px 0 0;
 }
@@ -161,6 +248,30 @@ const statusLabel = computed(() => {
   background: var(--surface-sunken, rgba(0, 0, 0, 0.03));
   border-radius: 4px;
   word-break: break-word;
+}
+
+.run-progress__output {
+  width: 100%;
+  margin: 4px 0 0;
+}
+
+.run-progress__output summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted, #6b655c);
+}
+
+.run-progress__output pre {
+  margin: 4px 0 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--surface-sunken, rgba(0, 0, 0, 0.03));
+  border-radius: 4px;
 }
 
 .run-progress__summary dt {

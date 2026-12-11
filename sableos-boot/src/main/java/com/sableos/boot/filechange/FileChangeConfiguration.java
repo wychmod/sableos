@@ -112,6 +112,29 @@ public class FileChangeConfiguration {
     return new SandboxPathBoundaryChecker(sandbox);
   }
 
+  /**
+   * 044：组装期读取「磁盘当前版本」的端口。
+   *
+   * <p>读取前复用同一条 {@link PathBoundaryChecker}（沙箱白名单 ∩ 活动任务工作区）：权限已被收回时返回空， 由 {@link
+   * com.sableos.core.prompt.ReadStalenessChecker} 标「无法确认版本」，不放大任何边界。
+   */
+  @Bean
+  public com.sableos.core.filechange.ReadVersionProbe readVersionProbe(
+      PathBoundaryChecker boundaryChecker) {
+    return new com.sableos.core.filechange.FileSystemReadVersionProbe(boundaryChecker);
+  }
+
+  /**
+   * 044：把旧 {@code read_file} 结果与当前文件内容比对的生产实现，注入 {@code PromptBuilder}。
+   *
+   * <p>未装配时 {@code PromptBuilder} 会把带版本元信息的结果统一标「无法确认版本」——安全侧默认，不会把旧内容当成当前事实。
+   */
+  @Bean
+  public com.sableos.core.prompt.ReadStalenessChecker readStalenessChecker(
+      com.sableos.core.filechange.ReadVersionProbe readVersionProbe) {
+    return new com.sableos.tool.filechange.SandboxFileReadStalenessChecker(readVersionProbe);
+  }
+
   @Bean
   public FileVersionTracker fileVersionTracker(
       FileChangeProperties properties, ObjectProvider<Clock> clockProvider) {

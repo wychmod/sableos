@@ -6,6 +6,7 @@ import com.sableos.core.recovery.FailureCategory;
 import com.sableos.core.recovery.RecoveryAction;
 import com.sableos.core.run.RunAuditReader;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.security.ToolAuditArgumentMinimizer;
 import java.util.List;
 
 /** 按 runId 读取审计，并在读出时脱敏错误文本。 */
@@ -88,6 +89,7 @@ public class JpaRunAuditReader implements RunAuditReader {
   }
 
   private ToolInvocationAuditRecord toTool(ToolInvocation invocation) {
+    boolean minimized = ToolAuditArgumentMinimizer.isMinimized(invocation.getInputJson());
     return new ToolInvocationAuditRecord(
         invocation.getId(),
         invocation.getSessionId(),
@@ -100,7 +102,10 @@ public class JpaRunAuditReader implements RunAuditReader {
         sanitize(invocation.getErrorMessage()),
         invocation.getDurationMs(),
         invocation.getTraceId(),
-        invocation.getCreatedAt());
+        invocation.getCreatedAt(),
+        minimized,
+        // 048：只在已最小化行回填摘要，且读出时再脱敏一遍（纵深防御，与 errorMessage 同一先例）。
+        minimized ? sanitize(invocation.getInputJson()) : null);
   }
 
   private String sanitize(String value) {

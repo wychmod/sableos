@@ -295,6 +295,196 @@ class CliRunEventRenderingAndInputTest {
         .doesNotContain("达到最大轮数");
   }
 
+  @Test
+  @DisplayName("041：DETAIL 视图显示「正在请求模型」与「正在处理工具请求」，同阶段连续事件不重复")
+  void detailRendersModelRequestedAndToolStage() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+    renderer.switchView(com.sableos.core.terminal.TerminalViewMode.DETAIL);
+
+    // 032 的多次物理尝试会连发多条 MODEL_REQUESTED；同一阶段只提示一次。
+    renderer.onEvent(modelRequested(1, 1));
+    renderer.onEvent(modelRequested(2, 1));
+    renderer.onEvent(
+        toolEvent(
+            3,
+            RunEventType.TOOL_STARTED,
+            Map.of("toolName", "read_file", "argumentPreview", "path=a.md")));
+
+    String printed = buf.toString(StandardCharsets.UTF_8);
+    assertThat(countOf(printed, "[正在请求模型]")).isEqualTo(1);
+    assertThat(printed).contains("[工具] read_file 正在处理工具请求 (path=a.md)");
+    assertThat(printed).doesNotContain("\u001B");
+  }
+
+  @Test
+  @DisplayName("041：COMPACT 视图不新增阶段行，工具提示保持既有文案")
+  void compactKeepsExistingToolLine() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+
+    renderer.onEvent(modelRequested(1, 1));
+    renderer.onEvent(
+        toolEvent(
+            2, RunEventType.TOOL_STARTED, Map.of("toolName", "read_file", "argumentPreview", "x")));
+
+    String printed = buf.toString(StandardCharsets.UTF_8);
+    assertThat(printed)
+        .doesNotContain("正在请求模型")
+        .contains("[工具] read_file 执行中...")
+        .doesNotContain("正在处理工具请求");
+  }
+
+  @Test
+  @DisplayName("041：DETAIL 按交互类型与审批结论区分等待审批 / 已批准执行 / 已拒绝")
+  void detailRendersApprovalStages() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+    renderer.switchView(com.sableos.core.terminal.TerminalViewMode.DETAIL);
+
+    renderer.onEvent(
+        toolEvent(
+            2,
+            RunEventType.RUN_WAITING,
+            Map.of("interactionType", "APPROVAL", "toolName", "shell", "paramsSummary", "ls")));
+    renderer.onEvent(
+        toolEvent(
+            3,
+            RunEventType.RUN_RESUMED,
+            Map.of("interactionType", "APPROVAL", "decisionStatus", "APPROVED")));
+    // 被拒绝时紧跟着的 TOOL_STARTED 不得再说「正在处理工具请求」——该调用不会进入 execute()。
+    renderer.onEvent(
+        toolEvent(
+            4,
+            RunEventType.RUN_WAITING,
+            Map.of("interactionType", "APPROVAL", "toolName", "shell")));
+    renderer.onEvent(
+        toolEvent(
+            5,
+            RunEventType.RUN_RESUMED,
+            Map.of("interactionType", "APPROVAL", "decisionStatus", "DENIED")));
+    renderer.onEvent(toolEvent(6, RunEventType.TOOL_STARTED, Map.of("toolName", "shell")));
+    renderer.onEvent(
+        toolEvent(
+            7,
+            RunEventType.TOOL_FINISHED,
+            Map.of("toolName", "shell", "success", false, "durationMs", 1, "summary", "审批已拒绝")));
+
+    String printed = buf.toString(StandardCharsets.UTF_8);
+    assertThat(printed)
+        .contains("[等待审批] shell (ls)")
+        .contains("[已批准执行]")
+        .contains("[已拒绝]")
+        .contains("[工具] shell 失败 (1ms): 审批已拒绝")
+        .doesNotContain("正在处理工具请求");
+  }
+
+  @Test
+  @DisplayName("041：ask_user 的等待仍显示「等待输入」")
+  void questionWaitingKeepsInputLabel() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+    renderer.switchView(com.sableos.core.terminal.TerminalViewMode.DETAIL);
+
+    renderer.onEvent(toolEvent(2, RunEventType.RUN_WAITING, Map.of("interactionType", "QUESTION")));
+
+    assertThat(buf.toString(StandardCharsets.UTF_8)).contains("[等待输入]").doesNotContain("[等待审批]");
+  }
+
+  @Test
+  @DisplayName("041：DETAIL 只在 truncated=true 时追加「预览已截断」")
+  void detailMarksTruncatedPreviewOnlyWhenTruncated() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+    renderer.switchView(com.sableos.core.terminal.TerminalViewMode.DETAIL);
+
+    renderer.onEvent(
+        toolEvent(
+            2,
+            RunEventType.TOOL_FINISHED,
+            Map.of(
+                "toolName",
+                "read_file",
+                "success",
+                true,
+                "durationMs",
+                3,
+                "summary",
+                "短结果",
+                "truncated",
+                false)));
+    String shortResult = buf.toString(StandardCharsets.UTF_8);
+    assertThat(shortResult).doesNotContain("预览已截断");
+
+    buf.reset();
+    renderer.onEvent(
+        toolEvent(
+            3,
+            RunEventType.TOOL_FINISHED,
+            Map.of(
+                "toolName",
+                "read_file",
+                "success",
+                true,
+                "durationMs",
+                3,
+                "summary",
+                "长结果…",
+                "truncated",
+                true)));
+    String longResult = buf.toString(StandardCharsets.UTF_8);
+    assertThat(longResult).contains("预览已截断").contains("[工具] read_file 成功");
+  }
+
+  @Test
+  @DisplayName("041：COMPACT 视图不显示截断标记，避免挤占一行工具提示")
+  void compactSkipsTruncatedMarker() {
+    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+    RunEventRenderer renderer =
+        new RunEventRenderer(
+            new PrintStream(buf, true, StandardCharsets.UTF_8), TerminalRenderMode.PLAIN);
+
+    renderer.onEvent(
+        toolEvent(
+            2,
+            RunEventType.TOOL_FINISHED,
+            Map.of("toolName", "read_file", "success", true, "durationMs", 3, "truncated", true)));
+
+    assertThat(buf.toString(StandardCharsets.UTF_8)).doesNotContain("预览已截断");
+  }
+
+  private static RunEvent modelRequested(long seq, int turn) {
+    return toolEvent(seq, RunEventType.MODEL_REQUESTED, Map.of("turn", turn));
+  }
+
+  private static RunEvent toolEvent(long seq, RunEventType type, Map<String, Object> payload) {
+    return new RunEvent(
+        "e" + seq, "run-1", "session-1", "trace-1", seq, type, Instant.now(), payload);
+  }
+
+  private static int countOf(String text, String needle) {
+    int count = 0;
+    int from = 0;
+    while (true) {
+      int index = text.indexOf(needle, from);
+      if (index < 0) {
+        return count;
+      }
+      count++;
+      from = index + needle.length();
+    }
+  }
+
   private static RunEvent terminalEvent(long seq, String status, String terminalReason) {
     return terminalEventWithError(seq, status, terminalReason, null);
   }

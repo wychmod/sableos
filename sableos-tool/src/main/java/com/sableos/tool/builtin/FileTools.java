@@ -11,6 +11,8 @@ import com.sableos.core.filechange.FileVersion;
 import com.sableos.core.filechange.FileVersionConflictException;
 import com.sableos.core.filechange.FileVersionTracker;
 import com.sableos.core.filechange.ProtectedFileCommitter;
+import com.sableos.core.filechange.ReadFileVersionTag;
+import com.sableos.core.filechange.ReadVersionRecord;
 import com.sableos.core.filechange.TaskWorkspace;
 import com.sableos.core.filechange.TaskWorkspaceContext;
 import com.sableos.core.filechange.TrackedFileVersion;
@@ -147,15 +149,14 @@ public class FileTools {
       throw new IllegalArgumentException("文件不存在或不是普通文件: " + path);
     }
     ReadWindow window = readWindow(file, path, start, maxLines);
-    recordVersion(path);
+    // 044：本次读取绑定自己的内容版本（与 025 的会话级 tracker 分开，按 toolCallId 随结果返回）。
+    FileVersion version = recordVersion(path);
+    int end = start + window.lines().size() - 1;
     if (window.lines().isEmpty()) {
       // 空文件优先于「起始行超出范围」：默认从第 1 行读一个 0 行文件，应告诉模型它是空的。
-      if (start == DEFAULT_READ_OFFSET) {
-        return "（空文件）";
-      }
-      return outOfRange(window.total(), start);
+      String empty = start == DEFAULT_READ_OFFSET ? "（空文件）" : outOfRange(window.total(), start);
+      return withReadVersion(empty, path, start, end, version);
     }
-    int end = start + window.lines().size() - 1;
     StringBuilder out = new StringBuilder();
     for (int i = 0; i < window.lines().size(); i++) {
       if (out.length() > 0) {
@@ -168,7 +169,7 @@ public class FileTools {
       out.append('\n');
       out.append(truncationNote(window.total(), start, end, limitClamped));
     }
-    return out.toString();
+    return withReadVersion(out.toString(), path, start, end, version);
   }
 
   /** offset 或 limit 小于 1：抛出点名参数的 {@link IllegalArgumentException}。执行器把它收成失败结果，模型看不到裸栈。 */
@@ -527,16 +528,65 @@ public class FileTools {
     return policy == null || policy.protectionEnabled();
   }
 
-  /** read_file 之后把当前版本记进会话追踪器，供后续写操作做「先读后写」校验。 */
-  private void recordVersion(String path) {
-    if (!protectionEnabled() || versionTracker == null) {
-      return;
-    }
+  /**
+   * read_file 之后记两件事（044）：
+   *
+   * <ol>
+   *   <li>会话级追踪器刷新「本会话看到的最新版本」（025 先读后写校验仍用它）；
+   *   <li>返回<b>本次读取自己的</b> {@link FileVersion}，由调用方随结果文本一起带出（按 {@code toolCallId} 关联）。
+   * </ol>
+   *
+   * <p>无受保护装配（遗留单参构造 / 单测）时只做本地版本快照：用一个只读快照实现，避免为了「记录版本」而要求装配整条提交链。
+   *
+   * @return 本次读取版本；读取后目标意外消失或不可读时为 {@code null}（结果照常返回，只是不带版本）
+   */
+  private FileVersion recordVersion(String path) {
     RunContext run = RunContext.current();
-    versionTracker.record(
-        run == null ? STANDALONE_RUN : run.sessionId(),
-        run == null ? null : run.runId(),
-        committer.inspect(Path.of(path)));
+    if (protectionEnabled() && versionTracker != null) {
+      FileVersion version = committer.inspect(Path.of(path));
+      versionTracker.record(
+          run == null ? STANDALONE_RUN : run.sessionId(),
+          run == null ? null : run.runId(),
+          version);
+      return version;
+    }
+    return fileSystemVersion(Path.of(path)).orElse(null);
+  }
+
+  /** 无受保护提交器时的只读版本快照（复用 025 的 {@link FilePaths} 口径，不另写哈希）。 */
+  private static Optional<FileVersion> fileSystemVersion(Path file) {
+    try {
+      Path resolved = FilePaths.resolveRealPath(file.toAbsolutePath().normalize());
+      return Optional.of(
+          new FileVersion(
+              FilePaths.normalize(resolved),
+              true,
+              FilePaths.sha256(resolved),
+              Files.size(resolved),
+              null,
+              null));
+    } catch (IOException | RuntimeException unreadable) {
+      return Optional.empty();
+    }
+  }
+
+  /** 在结果正文尾部追加本次读取的版本元信息（044）；没有版本时原样返回。 */
+  private static String withReadVersion(
+      String content, String path, int startLine, int endLine, FileVersion version) {
+    if (version == null || !version.exists() || version.sha256() == null) {
+      return content;
+    }
+    ReadVersionRecord record =
+        new ReadVersionRecord(
+            path,
+            version.resolvedRealPath(),
+            startLine,
+            endLine,
+            version.sha256(),
+            version.sizeBytes(),
+            java.time.Instant.now(),
+            com.sableos.core.tool.ToolInvocationContext.currentToolCallId());
+    return ReadFileVersionTag.append(content, record);
   }
 
   /** 遗留直写路径（无受保护提交器时）：保持 025 之前的行为，不留快照与回退记录。 */

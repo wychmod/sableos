@@ -11,7 +11,10 @@ import MarkdownMessage from '../components/MarkdownMessage.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
-import RunProgressPanel, { type ToolProgress } from '../components/RunProgressPanel.vue'
+import RunProgressPanel, {
+  type RunStage,
+  type ToolProgress,
+} from '../components/RunProgressPanel.vue'
 import SessionTodoPanel from '../components/SessionTodoPanel.vue'
 import { ApiError, bearerToken, normalizeError } from '../api/client'
 import {
@@ -96,6 +99,8 @@ const sending = ref(false)
 const sendError = shallowRef<ApiError | null>(null)
 const liveText = ref('')
 const liveTools = ref<ToolProgress[]>([])
+/** 045：每个工具条目保留的实时输出字符数上限，避免长跑把 DOM 拖大。 */
+const TOOL_OUTPUT_LIMIT = 4096
 const liveStatus = ref('')
 const livePartial = ref(false)
 const liveTerminalReason = ref('')
@@ -104,6 +109,13 @@ const liveRunId = ref('')
 // 035：运行结束摘要。只取后端计数，拿不到就保持 null（不冒充 0）。
 const liveSummary = ref<RunSummaryView | null>(null)
 const cancelling = ref(false)
+// 041：非终态阶段与「正文是否仍由运行面板渲染」。运行成功后正文交给会话历史，
+// 这里置 false 收起面板里的同一份回答；刷新失败或运行中断时保持 true。
+const liveStage = ref<RunStage>('')
+const liveTextVisible = ref(true)
+// 041：发送前的历史长度快照。交接判定只认「本次运行新增」的助手消息，
+// 否则历史里更早的同文回答会让本轮正文被错误收起（见 isLiveAnswerInHistory）。
+const historyBaseline = ref(0)
 
 const {
   activeInteraction,
@@ -431,6 +443,8 @@ async function sendMessage(): Promise<void> {
   const sessionId = currentSession.value.id
   sending.value = true
   sendError.value = null
+  // 041：先记快照再清空进度（resetLiveProgress 不碰它，但顺序上更明确）。
+  historyBaseline.value = currentSession.value?.messages?.length ?? 0
   resetLiveProgress()
 
   try {
@@ -445,13 +459,20 @@ async function sendMessage(): Promise<void> {
         liveSummary.value = status.summary ?? null
         if (status.waitingRequestId) {
           await restoreWaitingForSession(sessionId)
+          liveStage.value = 'WAITING_INPUT'
         }
       }
     } else {
       await sendSessionMessage(sessionId, content)
     }
     messageDraft.value = ''
+    // 041：刷新成功且历史里确实有本次回答，才把正文交给历史渲染——只判刷新成功不够，
+    // 刷新可能返回 200 但本次回答因保存失败还没落库，那时收起面板会彻底弄丢正文。
     const refreshed = await refreshCurrentSession(true)
+    const handedOver = refreshed && isLiveAnswerInHistory()
+    if (handedOver) {
+      liveTextVisible.value = false
+    }
     await loadServerSessions(true)
     if (refreshed) {
       pushToast(t('消息已发送，会话历史已更新'), 'success')
@@ -488,10 +509,16 @@ function applyLiveEvent(event: RunEvent): void {
     return
   }
   liveRunId.value = event.runId
+  if (event.type === 'MODEL_REQUESTED') {
+    liveStage.value = 'MODEL_REQUESTED'
+  }
   if (event.type === 'TEXT_DELTA' && typeof event.payload.text === 'string') {
     liveText.value += event.payload.text
+    // 041：已经有正文，阶段提示让位给内容。
+    liveStage.value = ''
   }
   if (event.type === 'TOOL_STARTED') {
+    liveStage.value = 'TOOL_RUNNING'
     liveTools.value = [
       ...liveTools.value,
       {
@@ -501,6 +528,8 @@ function applyLiveEvent(event: RunEvent): void {
         success: null,
         summary: String(event.payload.argumentPreview ?? ''),
         durationMs: null,
+        truncated: false,
+        decisionStatus: null,
       },
     ]
   }
@@ -514,6 +543,8 @@ function applyLiveEvent(event: RunEvent): void {
             success: event.payload.success === true,
             summary: String(event.payload.summary ?? ''),
             durationMs: typeof event.payload.durationMs === 'number' ? event.payload.durationMs : null,
+            // 041：只在后端摘要真的被截断时置位；字段缺失按 false 处理。
+            truncated: event.payload.truncated === true,
           }
         : tool,
     )
@@ -527,12 +558,20 @@ function applyLiveEvent(event: RunEvent): void {
       void loadTodos(event.sessionId, true)
     }
   }
+  if (event.type === 'TOOL_OUTPUT') {
+    appendToolOutput(event)
+  }
   if (event.type === 'RUN_WAITING') {
     liveStatus.value = 'WAITING_INPUT'
+    // 041：审批挂起与 ask_user 反问是两种等待，面板文案不同。
+    liveStage.value =
+      event.payload.interactionType === 'APPROVAL' ? 'WAITING_APPROVAL' : 'WAITING_INPUT'
     void handleWaitingEvent(event)
   }
   if (event.type === 'RUN_RESUMED') {
     liveStatus.value = 'RUNNING'
+    liveStage.value = decisionStage(event.payload.decisionStatus)
+    retagPendingTool(event)
     clearInteraction()
   }
   if (event.type === 'RUN_TERMINAL') {
@@ -541,10 +580,96 @@ function applyLiveEvent(event: RunEvent): void {
     liveTerminalReason.value = String(event.payload.terminalReason ?? '')
     liveTerminalDetail.value = String(event.payload.errorMessage ?? '')
     liveSummary.value = readSummary(event.payload.summary)
+    liveStage.value = ''
     clearInteraction()
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
   }
+}
+
+/**
+ * 045：把一条 `TOOL_OUTPUT` 追加到对应工具条目。
+ *
+ * <p>每通道至多保留最后 {@link TOOL_OUTPUT_LIMIT} 个字符——后端已按「发布上限」限了总推送量，这里再兜一层，
+ * 避免长跑把 DOM 拖大。`TOOL_FINISHED` 到达后条目的最终结果摘要照常覆盖 `summary`，增量保留在折叠块里。
+ */
+function appendToolOutput(event: RunEvent): void {
+  const id = String(event.payload.toolCallId ?? '')
+  const text = typeof event.payload.text === 'string' ? event.payload.text : ''
+  if (!id || !text) return
+  const truncated = event.payload.truncated === true
+  liveTools.value = liveTools.value.map((tool) => {
+    if (tool.toolCallId !== id) return tool
+    const merged = (tool.output ?? '') + text
+    return {
+      ...tool,
+      output:
+        merged.length > TOOL_OUTPUT_LIMIT ? merged.slice(merged.length - TOOL_OUTPUT_LIMIT) : merged,
+      outputTruncated: tool.outputTruncated === true || truncated,
+    }
+  })
+}
+
+/** 041：RUN_RESUMED 的审批结论 → 面板阶段。非审批（ask_user）没有 decisionStatus，按无阶段处理。 */
+function decisionStage(decision: unknown): RunStage {
+  if (decision === 'APPROVED') return 'APPROVED_EXECUTING'
+  if (decision === 'DENIED') return 'DENIED'
+  return ''
+}
+
+/**
+ * 041：把审批结论回填到对应的工具条目。
+ *
+ * <p>审批型工具挂起时还没发 `TOOL_STARTED`（`ToolExecutor.executeInteractive` 在 `emitStarted` 之前挂起），
+ * 所以按 `toolCallId` 找不到条目是正常情况——此时只留运行级阶段，不伪造一条工具。批准路径随后会在
+ * `applyInteraction` 里补齐 `TOOL_STARTED` / `TOOL_FINISHED`；拒绝路径同样会补，且成功补上后按结论展示。
+ */
+function retagPendingTool(event: RunEvent): void {
+  const decision = event.payload.decisionStatus
+  const toolCallId = String(event.payload.toolCallId ?? '')
+  if (decision !== 'APPROVED' && decision !== 'DENIED') return
+  liveTools.value = liveTools.value.map((tool) =>
+    tool.toolCallId === toolCallId && tool.decisionStatus == null
+      ? { ...tool, decisionStatus: decision }
+      : tool,
+  )
+}
+
+/**
+ * 041：本次运行的正文是否已经进入会话历史。
+ *
+ * <p>判定分两步，缺一不可：
+ *
+ * <ol>
+ *   <li><b>只看本次运行新增的助手消息</b>：拿发送前记录的历史快照做后缀比对，历史里更早的同文回答不算数——否则
+ *       「上一次问过同样的问题」会让本轮正文被错误收起，而历史里实际没有本轮回答；
+ *   <li><b>逐条比对正文</b>：一次运行可以用多轮模型请求（工具调用之间各有一轮），每轮的助手文本是<b>独立一条</b>
+ *       历史消息，而 {@code liveText} 是它们累计拼接的结果。因此不能用「整段全等」，而是要求「新增的助手消息按顺序
+ *       拼起来后，去空白后包含本轮收到的正文」。
+ * </ol>
+ *
+ * <p>仍然保留「按正文判定」的初衷：刷新返回 200 但保存事务失败时，历史里没有新增消息，不会误收。
+ * `liveText` 为空（模型没输出正文，例如只调工具）时无需交接。
+ */
+function isLiveAnswerInHistory(): boolean {
+  const expected = normalizeForCompare(liveText.value)
+  if (!expected) return false
+  if (liveStatus.value !== 'COMPLETED' || livePartial.value) return false
+  const baseline = historyBaseline.value
+  const current = messages.value
+  // 历史变短（会话被外部改写 / 归档重开）时无法可靠做后缀比对，宁可不交接。
+  if (current.length < baseline) return false
+  const added = current
+    .slice(baseline)
+    .filter((message) => message.role === 'ASSISTANT')
+    .map((message) => normalizeForCompare(message.content ?? ''))
+    .join('')
+  return added.includes(expected)
+}
+
+/** 去空白后再比较：SSE 增量与落库正文的换行 / 缩进处理可能不同，但语义相同。 */
+function normalizeForCompare(text: string): string {
+  return text.replace(/\s+/g, '')
 }
 
 /** 035：RUN_TERMINAL（SSE 与 JSONL 同形）里的 summary；字段缺失或类型不对时返回 null。 */
@@ -570,12 +695,16 @@ function readSummary(raw: unknown): RunSummaryView | null {
 
 function knownLiveType(type: string): boolean {
   return (
+    // 045：工具增量输出；未知类型的跳过规则对其它消费方（如 033 的 JSONL）仍然成立。
+    type === 'TOOL_OUTPUT' ||
     type === 'RUN_ACCEPTED' ||
     type === 'TEXT_DELTA' ||
     type === 'TOOL_STARTED' ||
     type === 'TOOL_FINISHED' ||
     type === 'RUN_WAITING' ||
-    type === 'RUN_RESUMED'
+    type === 'RUN_RESUMED' ||
+    // 041：非终态阶段事件；未知类型的跳过规则对其它消费方（如 033 的 JSONL）仍然成立。
+    type === 'MODEL_REQUESTED'
   )
 }
 
@@ -622,6 +751,8 @@ function resetLiveProgress(): void {
   liveTerminalDetail.value = ''
   liveRunId.value = ''
   liveSummary.value = null
+  liveStage.value = ''
+  liveTextVisible.value = true
   clearInteraction()
 }
 
@@ -1099,6 +1230,8 @@ onMounted(async () => {
                 :terminal-reason="liveTerminalReason"
                 :terminal-detail="liveTerminalDetail"
                 :summary="liveSummary"
+                :stage="liveStage"
+                :text-visible="liveTextVisible"
                 :cancelling="cancelling"
                 @cancel="cancelLiveRun"
               />

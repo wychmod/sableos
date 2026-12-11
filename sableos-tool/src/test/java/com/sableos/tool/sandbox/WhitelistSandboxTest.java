@@ -213,6 +213,81 @@ class WhitelistSandboxTest {
         () -> whitelist.enforce(new SandboxAction(ActionType.SHELL_COMMAND, "ls")));
   }
 
+  // ---------- 043 参数级授权（直接调用路径的兜底） ----------
+
+  @Test
+  @DisplayName("043 参数策略：程序名通过后按 arguments 再收窄")
+  void argumentPolicy_narrowsAfterProgramWhitelist() {
+    WhitelistSandbox whitelist = sandbox(List.of(), List.of("git"), List.of());
+    whitelist.installShellArguments(gitPolicy());
+
+    assertDoesNotThrow(
+        () ->
+            whitelist.enforce(
+                new SandboxAction(ActionType.SHELL_COMMAND, "git", List.of("status", "--short"))));
+
+    SandboxViolationException denied =
+        assertThrows(
+            SandboxViolationException.class,
+            () ->
+                whitelist.enforce(
+                    new SandboxAction(
+                        ActionType.SHELL_COMMAND, "git", List.of("push", "origin", "main"))));
+    assertTrue(denied.getMessage().contains("参数策略拒绝"), denied.getMessage());
+    assertTrue(denied.getMessage().contains("push"), denied.getMessage());
+  }
+
+  @Test
+  @DisplayName("043 参数策略：程序名没过就不进入参数判定（顺序固定）")
+  void argumentPolicy_notReachedWhenProgramDenied() {
+    WhitelistSandbox whitelist = sandbox(List.of(), List.of("git"), List.of());
+    whitelist.installShellArguments(gitPolicy());
+
+    SandboxViolationException denied =
+        assertThrows(
+            SandboxViolationException.class,
+            () ->
+                whitelist.enforce(
+                    new SandboxAction(ActionType.SHELL_COMMAND, "rm", List.of("status"))));
+
+    assertTrue(denied.getMessage().contains("命令不在白名单内"), denied.getMessage());
+  }
+
+  @Test
+  @DisplayName("043 参数策略：二参 SandboxAction（无参数信息）只比程序名，行为与之前等价")
+  void argumentPolicy_absentArgumentsKeepProgramOnlySemantics() {
+    WhitelistSandbox whitelist = sandbox(List.of(), List.of("git"), List.of());
+    whitelist.installShellArguments(gitPolicy());
+
+    assertDoesNotThrow(() -> whitelist.enforce(new SandboxAction(ActionType.SHELL_COMMAND, "git")));
+  }
+
+  @Test
+  @DisplayName("043 参数策略：未登记的可执行文件不收紧")
+  void argumentPolicy_unregisteredExecutableIsNotTightened() {
+    WhitelistSandbox whitelist = sandbox(List.of(), List.of("git", "ls"), List.of());
+    whitelist.installShellArguments(gitPolicy());
+
+    assertDoesNotThrow(
+        () ->
+            whitelist.enforce(
+                new SandboxAction(ActionType.SHELL_COMMAND, "ls", List.of("-la", "/"))));
+  }
+
+  private static ShellArgumentPolicy gitPolicy() {
+    return ShellArgumentPolicy.of(
+        java.util.Map.of(
+            "git",
+            new ShellArgumentPolicy.ExecutableRule(
+                List.of(),
+                List.of(),
+                List.of("-c", "--exec-path", "--upload-pack="),
+                java.util.Map.of(
+                    "status",
+                    new ShellArgumentPolicy.SubCommandRule(
+                        List.of("--short", "--porcelain"), false)))));
+  }
+
   // ---------- HTTP 域名 ----------
 
   @Test

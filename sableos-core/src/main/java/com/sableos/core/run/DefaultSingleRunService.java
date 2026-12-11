@@ -449,6 +449,10 @@ public final class DefaultSingleRunService implements SingleRunService {
       code = SingleRunError.MODEL_CAPABILITY_VIOLATION;
     } else if (BudgetExceededException.ERROR_CODE.equals(reason)) {
       code = BudgetExceededException.ERROR_CODE;
+    } else if (com.sableos.core.context.ContextRuleFileTooLargeException.ERROR_CODE.equals(
+        reason)) {
+      // 046：规则文件超限是配置类可读失败，沿用稳定错误码（与 Web 400 同一口径）。
+      code = com.sableos.core.context.ContextRuleFileTooLargeException.ERROR_CODE;
     } else if (RunCoordinator.REASON_INTERNAL_ERROR.equals(reason)) {
       code = SingleRunError.EXECUTION_FAILED;
     } else {

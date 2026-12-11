@@ -865,7 +865,12 @@ public final class RunCoordinator implements AutoCloseable {
     }
     RunEvent event = event(run, seq, type, payload);
     bus.publish(event);
-    store.noteProgress(run.runId, seq, run.context.hasEmittedText());
+    if (type != RunEventType.TOOL_OUTPUT) {
+      // 045：TOOL_OUTPUT 是行级高频事件，每条都 UPDATE 一次 runs.last_seq 会把 10k 行命令变成 10k 次写库。
+      // last_seq 只服务「重连 / 重启后判断是否有部分输出」，紧随其后的 TOOL_FINISHED 会把它一次性追上，
+      // 因此这里跳过进度回写；其余事件类型的口径不变。
+      store.noteProgress(run.runId, seq, run.context.hasEmittedText());
+    }
     return event;
   }
 
@@ -933,6 +938,10 @@ public final class RunCoordinator implements AutoCloseable {
       if (current instanceof com.sableos.core.prompt.BudgetExceededException) {
         // 019：必需输入超限属于可读失败，零次模型调用；终态原因固定为 CONTEXT_BUDGET_EXCEEDED。
         return com.sableos.core.prompt.BudgetExceededException.ERROR_CODE;
+      }
+      if (current instanceof com.sableos.core.context.ContextRuleFileTooLargeException) {
+        // 046：规则文件超限同样零次模型调用，终态原因固定为 CONTEXT_RULE_FILE_TOO_LARGE。
+        return com.sableos.core.context.ContextRuleFileTooLargeException.ERROR_CODE;
       }
       if (current instanceof ProviderRecoveryAbortException recoveryAbort) {
         // 032：恢复明确中止时沿用标准化原因码，便于重启后按终态原因对账。

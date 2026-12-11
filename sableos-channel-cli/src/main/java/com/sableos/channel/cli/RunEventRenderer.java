@@ -4,6 +4,8 @@ import com.sableos.core.run.RunEvent;
 import com.sableos.core.terminal.TerminalRenderMode;
 import com.sableos.core.terminal.TerminalViewMode;
 import java.io.PrintStream;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -30,6 +32,49 @@ public final class RunEventRenderer {
 
   private static final String REPEATED_FAILURE_LABEL = "同一工具连续失败，已停止";
 
+  /** 041：请求模型后、首段文本前的阶段提示（仅 DETAIL 视图）。 */
+  private static final String MODEL_REQUESTED_LABEL = "正在请求模型";
+
+  /** 041：已收到工具请求、正在执行（仅 DETAIL 视图；COMPACT 保留既有「执行中」）。 */
+  private static final String TOOL_REQUEST_LABEL = "正在处理工具请求";
+
+  /** 041：审批型工具挂起；与 ask_user 的「等待输入」分开。 */
+  private static final String WAITING_APPROVAL_LABEL = "等待审批";
+
+  private static final String WAITING_INPUT_LABEL = "等待输入";
+
+  /** 041：审批结论。批准后工具才真正执行，拒绝后不会执行。 */
+  private static final String APPROVED_EXECUTING_LABEL = "已批准执行";
+
+  private static final String DENIED_LABEL = "已拒绝";
+  private static final String RESUMED_LABEL = "继续执行";
+
+  /** 041：工具结果摘要被后端截断（{@code TOOL_FINISHED.truncated}）。 */
+  private static final String TRUNCATED_LABEL = "预览已截断";
+
+  /** 045：该通道的实时输出已达发布上限，后续不再推送（与「摘要被截断」不是一回事）。 */
+  private static final String OUTPUT_LIMIT_LABEL = "实时输出已达上限，后续不再显示";
+
+  /** 045：{@code TOOL_OUTPUT.stream} 的两个取值，与服务端 {@code ToolOutputStream} 同源。 */
+  private static final String STDOUT_CHANNEL = "stdout";
+
+  private static final String STDERR_CHANNEL = "stderr";
+
+  private static final String APPROVAL_TYPE = "APPROVAL";
+  private static final String APPROVED_STATUS = "APPROVED";
+  private static final String DENIED_STATUS = "DENIED";
+
+  /** 041：DETAIL 视图的上一阶段；用于抑制同一阶段的连续重复提示（如 032 的多次物理尝试）。 */
+  private enum Stage {
+    MODEL,
+    TOOL,
+    WAITING_APPROVAL,
+    WAITING_INPUT,
+    APPROVED_EXECUTING,
+    DENIED,
+    RESUMED
+  }
+
   /**
    * 035：撞满轮数时给用户看的中文文案。
    *
@@ -45,8 +90,25 @@ public final class RunEventRenderer {
   private final ReentrantLock writeLock = new ReentrantLock();
   private final StringBuilder pendingText = new StringBuilder();
 
+  /**
+   * 045：各通道「最后一段还没换行」的增量。
+   *
+   * <p>只有 DETAIL 视图会填充：COMPACT 完全不碰增量输出（既有输出零变化）。残留段在该工具的 {@code TOOL_FINISHED}
+   * 到达时补一行，随后清空——因此「无换行尾段」在终端上仍然是完整的一行。
+   */
+  private final Map<String, String> toolOutputCarry = new HashMap<>();
+
   private String currentRunId;
   private long lastSeq;
+  private Stage lastStage;
+
+  /**
+   * 041：刚被拒绝的审批请求，其 {@code TOOL_STARTED}/{@code TOOL_FINISHED} 由 {@code applyInteraction} 紧接着补发。
+   *
+   * <p>抑制只作用于**下一条** {@code TOOL_STARTED}：{@code RUN_RESUMED} 的负载不带 {@code toolCallId}（只有 requestId
+   * / interactionType / decisionStatus），而恢复路径只处理挂起的那一个调用、再继续后续工具，所以「下一条」 就是被拒绝的那一条。
+   */
+  private boolean suppressNextToolStart;
 
   @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
@@ -68,6 +130,9 @@ public final class RunEventRenderer {
         flushPending();
         currentRunId = event.runId();
         lastSeq = 0;
+        lastStage = null;
+        suppressNextToolStart = false;
+        toolOutputCarry.clear();
       }
       if (event.seq() > lastSeq) {
         lastSeq = event.seq();
@@ -86,18 +151,26 @@ public final class RunEventRenderer {
         }
         case TOOL_FINISHED -> {
           flushPending();
+          flushToolOutputCarry(event);
           renderToolFinished(event);
+        }
+        case TOOL_OUTPUT -> renderToolOutput(event);
+        case MODEL_REQUESTED -> {
+          // 041：每轮模型请求前都会发；连续出现（含 032 的多次物理尝试）只提示一次。
+          flushPending();
+          renderModelRequested();
         }
         case RUN_WAITING -> {
           flushPending();
-          line("[等待输入]");
+          renderWaiting(event);
         }
         case RUN_RESUMED -> {
           flushPending();
-          line("[继续执行]");
+          renderResumed(event);
         }
         case RUN_TERMINAL -> {
           flushPending();
+          flushAllToolOutputCarry();
           renderTerminal(event);
         }
         default -> {
@@ -135,6 +208,8 @@ public final class RunEventRenderer {
     if (text == null || text.isEmpty()) {
       return;
     }
+    // 041：已经收到正文，说明本次模型请求结束；下一轮的「正在请求模型」要重新提示。
+    lastStage = null;
     pendingText.append(text.replace("\r\n", NEWLINE).replace('\r', '\n'));
     int newline;
     while ((newline = pendingText.indexOf(NEWLINE)) >= 0) {
@@ -163,14 +238,162 @@ public final class RunEventRenderer {
     }
   }
 
+  private void renderModelRequested() {
+    if (viewMode.get() != TerminalViewMode.DETAIL || lastStage == Stage.MODEL) {
+      return;
+    }
+    lastStage = Stage.MODEL;
+    line(dim("[" + MODEL_REQUESTED_LABEL + "]"));
+  }
+
+  private void renderWaiting(RunEvent event) {
+    String interactionType = asString(event.payload().get("interactionType"));
+    if (viewMode.get() == TerminalViewMode.DETAIL && APPROVAL_TYPE.equals(interactionType)) {
+      String toolName = asString(event.payload().get("toolName"));
+      String target = asString(event.payload().get("paramsSummary"));
+      StringBuilder message = new StringBuilder("[" + WAITING_APPROVAL_LABEL + "]");
+      if (toolName != null && !toolName.isBlank()) {
+        message.append(' ').append(toolName);
+      }
+      if (target != null && !target.isBlank()) {
+        message.append(" (").append(target).append(')');
+      }
+      lastStage = Stage.WAITING_APPROVAL;
+      line(
+          renderMode == TerminalRenderMode.TTY_RICH
+              ? YELLOW + message + RESET
+              : message.toString());
+      return;
+    }
+    lastStage = Stage.WAITING_INPUT;
+    line("[" + WAITING_INPUT_LABEL + "]");
+  }
+
+  private void renderResumed(RunEvent event) {
+    String decision = asString(event.payload().get("decisionStatus"));
+    if (viewMode.get() == TerminalViewMode.DETAIL && APPROVED_STATUS.equals(decision)) {
+      lastStage = Stage.APPROVED_EXECUTING;
+      line(
+          renderMode == TerminalRenderMode.TTY_RICH
+              ? GREEN + "[" + APPROVED_EXECUTING_LABEL + "]" + RESET
+              : "[" + APPROVED_EXECUTING_LABEL + "]");
+      return;
+    }
+    if (viewMode.get() == TerminalViewMode.DETAIL && DENIED_STATUS.equals(decision)) {
+      lastStage = Stage.DENIED;
+      suppressNextToolStart = true;
+      line(
+          renderMode == TerminalRenderMode.TTY_RICH
+              ? RED + "[" + DENIED_LABEL + "]" + RESET
+              : "[" + DENIED_LABEL + "]");
+      return;
+    }
+    lastStage = Stage.RESUMED;
+    line("[" + RESUMED_LABEL + "]");
+  }
+
   private void renderToolStarted(RunEvent event) {
     String toolName = asString(event.payload().get("toolName"));
     String preview = asString(event.payload().get("argumentPreview"));
-    StringBuilder message = new StringBuilder("[工具] ").append(toolName).append(" 执行中...");
-    if (viewMode.get() == TerminalViewMode.DETAIL && preview != null && !preview.isBlank()) {
+    boolean detail = viewMode.get() == TerminalViewMode.DETAIL;
+    boolean suppressed = suppressNextToolStart;
+    // 无论当前视图都消费掉标记：否则在 COMPACT 下留下的标记会误伤之后切到 DETAIL 的第一条工具提示。
+    suppressNextToolStart = false;
+    if (detail && suppressed) {
+      // 041：被拒绝的调用不会进入 execute()，紧跟着的 TOOL_FINISHED 已带工具名与「审批已拒绝」，
+      // 这里再说「正在处理」会与事实相反。只跳过这一条，同批其它工具的提示照常。
+      return;
+    }
+    StringBuilder message =
+        new StringBuilder("[工具] ")
+            .append(toolName)
+            .append(detail ? ' ' : " 执行中...")
+            .append(detail ? TOOL_REQUEST_LABEL : "");
+    if (detail && preview != null && !preview.isBlank()) {
       message.append(" (").append(preview).append(')');
     }
+    if (detail) {
+      lastStage = Stage.TOOL;
+    }
     line(renderMode == TerminalRenderMode.TTY_RICH ? YELLOW + message + RESET : message.toString());
+  }
+
+  /**
+   * 045：工具增量输出。**仅 DETAIL 视图**渲染，按 {@code [stdout] } / {@code [stderr] } 前缀逐行输出； COMPACT
+   * 完全不输出（既有输出零变化）。
+   *
+   * <p>文本在服务端已脱敏，这里只做换行归一与行切分。没有换行的残段留在 {@link #toolOutputCarry} 里， 等该工具的 {@code TOOL_FINISHED}
+   * 到达时补一行——这样无换行尾段在终端上仍然是完整的一行、且只出现一次。
+   */
+  private void renderToolOutput(RunEvent event) {
+    if (viewMode.get() != TerminalViewMode.DETAIL) {
+      return;
+    }
+    String text = asString(event.payload().get("text"));
+    if (text == null || text.isEmpty()) {
+      return;
+    }
+    String toolCallId = asString(event.payload().get("toolCallId"));
+    String channel = channelLabel(asString(event.payload().get("stream")));
+    String key = (toolCallId == null ? "" : toolCallId) + '|' + channel;
+    boolean truncated = Boolean.TRUE.equals(event.payload().get("truncated"));
+    StringBuilder buffer = new StringBuilder(toolOutputCarry.getOrDefault(key, ""));
+    buffer.append(text.replace("\r\n", NEWLINE).replace('\r', '\n'));
+    int newline;
+    while ((newline = buffer.indexOf(NEWLINE)) >= 0) {
+      emitToolOutputLine(channel, buffer.substring(0, newline));
+      buffer.delete(0, newline + 1);
+    }
+    if (buffer.length() == 0) {
+      toolOutputCarry.remove(key);
+    } else {
+      toolOutputCarry.put(key, buffer.toString());
+    }
+    if (truncated) {
+      // 发布上限提示：单独一行，且与正文区分，避免被当成命令的真实输出。
+      line(dim("[" + channel + "] " + OUTPUT_LIMIT_LABEL));
+    }
+  }
+
+  /** 该工具收尾：把它两路残段各补一行，然后清掉。 */
+  private void flushToolOutputCarry(RunEvent event) {
+    if (viewMode.get() != TerminalViewMode.DETAIL || toolOutputCarry.isEmpty()) {
+      return;
+    }
+    String toolCallId = asString(event.payload().get("toolCallId"));
+    String prefix = (toolCallId == null ? "" : toolCallId) + '|';
+    for (String channel : new String[] {STDOUT_CHANNEL, STDERR_CHANNEL}) {
+      String remainder = toolOutputCarry.remove(prefix + channel);
+      if (remainder != null && !remainder.isEmpty()) {
+        emitToolOutputLine(channel, remainder);
+      }
+    }
+  }
+
+  /** 运行收尾：把任何还没补出的残段全部补出（异常路径兜底，保证不丢文字）。 */
+  private void flushAllToolOutputCarry() {
+    if (toolOutputCarry.isEmpty()) {
+      return;
+    }
+    for (String channel : new String[] {STDOUT_CHANNEL, STDERR_CHANNEL}) {
+      String suffix = '|' + channel;
+      for (Map.Entry<String, String> entry : Map.copyOf(toolOutputCarry).entrySet()) {
+        if (!entry.getKey().endsWith(suffix)) {
+          continue;
+        }
+        toolOutputCarry.remove(entry.getKey());
+        emitToolOutputLine(channel, entry.getValue());
+      }
+    }
+  }
+
+  private void emitToolOutputLine(String channel, String text) {
+    line(dim("[" + channel + "] ") + text);
+  }
+
+  private static String channelLabel(String stream) {
+    // 通道取值由服务端枚举固定为 stdout / stderr，不依赖 toLowerCase 的 Unicode 区域语义。
+    return STDERR_CHANNEL.equals(stream) ? STDERR_CHANNEL : STDOUT_CHANNEL;
   }
 
   private void renderToolFinished(RunEvent event) {
@@ -178,6 +401,8 @@ public final class RunEventRenderer {
     boolean success = Boolean.TRUE.equals(event.payload().get("success"));
     String duration = asString(event.payload().get("durationMs"));
     String summary = asString(event.payload().get("summary"));
+    boolean truncated = Boolean.TRUE.equals(event.payload().get("truncated"));
+    boolean detail = viewMode.get() == TerminalViewMode.DETAIL;
     StringBuilder message =
         new StringBuilder("[工具] ")
             .append(toolName)
@@ -185,8 +410,15 @@ public final class RunEventRenderer {
             .append(" (")
             .append(duration == null ? "0" : duration)
             .append("ms)");
-    if (viewMode.get() == TerminalViewMode.DETAIL && summary != null && !summary.isBlank()) {
+    if (detail && summary != null && !summary.isBlank()) {
       message.append(": ").append(summary);
+    }
+    if (detail && truncated) {
+      // 041：只表示后端摘要被截断，与工具本身的成败无关。
+      message.append("（").append(TRUNCATED_LABEL).append("）");
+    }
+    if (detail) {
+      lastStage = null;
     }
     if (renderMode == TerminalRenderMode.TTY_RICH) {
       line((success ? GREEN : RED) + message + RESET);

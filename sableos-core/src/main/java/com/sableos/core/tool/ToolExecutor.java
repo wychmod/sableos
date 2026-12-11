@@ -9,6 +9,8 @@ import com.sableos.core.filechange.ApprovalBindingContext;
 import com.sableos.core.hook.HookExecutionStatus;
 import com.sableos.core.hook.LifecycleHookEngine;
 import com.sableos.core.hook.PreToolHookOutcome;
+import com.sableos.core.interaction.ApprovalPreview;
+import com.sableos.core.interaction.ApprovalResolution;
 import com.sableos.core.interaction.ExecutionOutcome;
 import com.sableos.core.interaction.ExecutionPhase;
 import com.sableos.core.interaction.InteractionPolicy;
@@ -95,6 +97,9 @@ public final class ToolExecutor {
 
   /** 030：试跑工具闸口；null 时旧构造行为完全不变。 */
   private final com.sableos.core.preflight.PreflightToolGate preflightGate;
+
+  /** 043：参数级前置守卫；null 时保持既有语义（不做参数收窄）。 */
+  private final ToolPreExecutionGuard preExecutionGuard;
 
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
@@ -268,6 +273,43 @@ public final class ToolExecutor {
       com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
       LifecycleHookEngine lifecycleHookEngine,
       com.sableos.core.preflight.PreflightToolGate preflightGate) {
+    this(
+        toolCatalog,
+        auditor,
+        sanitizer,
+        authorizationService,
+        interactionPolicy,
+        targetVersionResolver,
+        sandboxChecker,
+        interactionStore,
+        clock,
+        invocationIdLookup,
+        taskWorkspaceStore,
+        lifecycleHookEngine,
+        preflightGate,
+        null);
+  }
+
+  /**
+   * 043 生产装配：在 030 的闸口之上增加参数级前置守卫。
+   *
+   * @param preExecutionGuard 参数级守卫；null 时保持 030 及以前的执行语义完全不变
+   */
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService,
+      InteractionPolicy interactionPolicy,
+      TargetVersionResolver targetVersionResolver,
+      InteractionSandboxChecker sandboxChecker,
+      InteractionStore interactionStore,
+      Clock clock,
+      ToolInvocationIdLookup invocationIdLookup,
+      com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
+      LifecycleHookEngine lifecycleHookEngine,
+      com.sableos.core.preflight.PreflightToolGate preflightGate,
+      ToolPreExecutionGuard preExecutionGuard) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
@@ -283,6 +325,7 @@ public final class ToolExecutor {
     this.taskWorkspaceStore = taskWorkspaceStore;
     this.lifecycleHookEngine = lifecycleHookEngine;
     this.preflightGate = preflightGate;
+    this.preExecutionGuard = preExecutionGuard;
   }
 
   /**
@@ -375,25 +418,17 @@ public final class ToolExecutor {
       failUnattendedIfNeeded(sessionId, call, toolCallId, start);
     }
 
+    // PRE_TOOL 与执行前复检（029 / 021）：拒绝时一律零执行。
     if (lifecycleHookEngine != null && runPreHooks) {
-      PreToolHookOutcome outcome = evaluatePreTool(sessionId, call, toolCallId, tool);
-      if (!outcome.allowed()) {
-        ToolResult denied =
-            ToolResult.failure("[DENIED:HOOK_PRE_TOOL] " + outcome.denialReason(), false);
+      String hookDenial = evaluatePreToolGate(sessionId, call, toolCallId, tool, grantOverride);
+      if (hookDenial != null) {
         return finishWithoutExecution(
-            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
-      }
-      ToolAuthorizationDecision recheck = authorize(call.name(), grantOverride);
-      if (!recheck.allowed()) {
-        ToolResult denied = ToolResult.failure(recheck.message(), false);
-        return finishWithoutExecution(
-            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
-      }
-      String cancellation = cancellationMessage();
-      if (cancellation != null) {
-        ToolResult denied = ToolResult.failure(cancellation, false);
-        return finishWithoutExecution(
-            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
+            sessionId,
+            call,
+            toolCallId,
+            ToolResult.failure(hookDenial, false),
+            start,
+            ToolExecutionMode.DENIED);
       }
     }
 
@@ -411,13 +446,73 @@ public final class ToolExecutor {
       }
     }
 
+    // 043：参数级前置守卫。放在所有闸口之后、tool.execute() 之前——拒绝时工具零执行、进程零启动，
+    // 审计落 DENIED 而不是 REAL（若把判定塞进工具内部，execute 已经进入，口径就变成 REAL 了）。
+    String guardDenial = evaluatePreExecutionGuard(call);
+    if (guardDenial != null) {
+      return finishWithoutExecution(
+          sessionId,
+          call,
+          toolCallId,
+          ToolResult.failure(guardDenial, false),
+          start,
+          ToolExecutionMode.DENIED);
+    }
+
     try {
-      ToolResult result = withAgentContext(() -> tool.execute(input));
+      // 044 + 045：toolCallId 供「读取版本按调用绑定」与「TOOL_OUTPUT 关联」共用，toolName 供 045 发布口标识来源。
+      ToolResult result = withAgentContext(toolCallId, call.name(), () -> tool.execute(input));
       return finishExecuted(sessionId, call, toolCallId, tool, result, start);
     } catch (RuntimeException e) {
       ToolResult result = ToolResult.failure(EXECUTION_FAILURE_PREFIX + e.getMessage(), true);
       return finishExecuted(sessionId, call, toolCallId, tool, result, start);
     }
+  }
+
+  /**
+   * 029 / 021：PRE_TOOL Hook 与紧随其后的授权复检、取消检查。
+   *
+   * <p>三步顺序固定：钩子必须先于复检（放行不得扩大审批范围），取消检查必须在真正派发之前。任一步拒绝即返回原因。
+   *
+   * @return 拒绝原因（非 null 即拒绝）；全部放行返回 {@code null}
+   */
+  private String evaluatePreToolGate(
+      String sessionId,
+      ToolCallRequest call,
+      String toolCallId,
+      SableTool tool,
+      ToolGrant grantOverride) {
+    PreToolHookOutcome outcome = evaluatePreTool(sessionId, call, toolCallId, tool);
+    if (!outcome.allowed()) {
+      return "[DENIED:HOOK_PRE_TOOL] " + outcome.denialReason();
+    }
+    ToolAuthorizationDecision recheck = authorize(call.name(), grantOverride);
+    if (!recheck.allowed()) {
+      return recheck.message();
+    }
+    return cancellationMessage();
+  }
+
+  /**
+   * 043：参数级守卫的裁决。
+   *
+   * @return 拒绝原因（非 null 即拒绝，直接落失败结果与审计）；放行或无守卫返回 {@code null}
+   */
+  private String evaluatePreExecutionGuard(ToolCallRequest call) {
+    if (preExecutionGuard == null) {
+      return null;
+    }
+    ToolPreExecutionGuard.Decision decision;
+    try {
+      decision = preExecutionGuard.check(call.name(), call.argumentsJson());
+    } catch (RuntimeException failure) {
+      // 守卫自身异常按 fail-closed 拒绝：参数无法判定时不能默认放行。
+      return "[DENIED:GUARD_ERROR] 参数策略判定失败，已按 fail-closed 阻断";
+    }
+    if (decision == null || decision.allowed()) {
+      return null;
+    }
+    return (decision.reason() == null) ? "[DENIED:ARGUMENT_POLICY] 参数策略拒绝" : decision.reason();
   }
 
   /** 未进入实际执行的路径：只写审计与结束事件，绝不触发 POST_TOOL。 */
@@ -604,11 +699,16 @@ public final class ToolExecutor {
     }
     InteractionPolicy policy = policy(context);
     if (policy.requiresApproval(call.name())) {
-      ResolvedTarget target = resolve(call).orElse(null);
-      if (target == null) {
+      ApprovalResolution resolution = resolveForApproval(call).orElse(null);
+      if (resolution == null) {
         return auditedFailure(sessionId, call, "审批目标无法解析，拒绝执行", false);
       }
-      throw new RunSuspendException(InteractionType.APPROVAL, call, null, target, toJson(target));
+      throw new RunSuspendException(
+          InteractionType.APPROVAL,
+          call,
+          null,
+          resolution.target(),
+          approvalPayload(resolution.target(), resolution.preview()));
     }
     return execute(sessionId, call);
   }
@@ -659,6 +759,40 @@ public final class ToolExecutor {
             sessionId, call, "[DENIED:HOOK_PRE_TOOL] " + outcome.denialReason(), false);
       }
     }
+    ToolResult denied = recheckBeforeDispatch(sessionId, call, interaction);
+    if (denied != null) {
+      return denied;
+    }
+    Instant now = clock.instant();
+    if (interactionStore != null
+        && !interactionStore.casMarkDispatching(
+            interaction.requestId(), interaction.version(), now)) {
+      return auditedFailure(sessionId, call, "审批执行状态冲突，未执行", false);
+    }
+    ToolResult result;
+    // 025：把已批准的文件绑定带进受保护提交临界区，由提交器在锁内按最新实盘重算后逐项比对，
+    // 堵住「执行前复核通过 → 写盘前文件又被改」的时间窗。
+    try (ApprovalBindingContext.Scope ignored =
+        ApprovalBindingContext.open(
+            ApprovalBinding.fromTargetVersionToken(
+                    interaction.requestId(), interaction.targetVersion())
+                .orElse(null))) {
+      result = executePipeline(sessionId, call, null, false);
+    }
+    recordApprovedOutcome(call, interaction, result);
+    return result;
+  }
+
+  /**
+   * 022 的四道执行前复检（取消 → 授权 → 目标漂移 → 沙箱），顺序固定、不得重排。
+   *
+   * <p>抽成独立方法只为一件事：`executeApproved` 超过 80 行会被阿里 P3C 的 {@code MethodTooLongRule} 拦下。
+   * 顺序与各分支的收口原因码保持原样，未做任何语义改动。
+   *
+   * @return 拒绝时的失败结果；全部通过返回 {@code null}（继续派发）
+   */
+  private ToolResult recheckBeforeDispatch(
+      String sessionId, ToolCallRequest call, RunInteraction interaction) {
     RunContext context = RunContext.current();
     // 取消 / 超时：先收口交互行、落一条失败审计，再把异常抛给上层。
     // 此前这里直接 throwIfCancelled()，抛点位于 closeInteraction / auditedFailure 之前，
@@ -678,58 +812,53 @@ public final class ToolExecutor {
           interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "AUTHORIZATION_REVOKED");
       return auditedFailure(sessionId, call, decision.message(), false);
     }
-    ResolvedTarget current = resolve(call).orElse(null);
-    if (current == null || drifted(interaction, current)) {
+    ApprovalResolution current = resolveForApproval(call).orElse(null);
+    if (current == null || drifted(interaction, current.target())) {
       closeInteraction(interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "TARGET_DRIFT");
       InteractionPolicy policy = policy(context);
       if (current != null && policy.repromptOnTargetDrift()) {
+        // 042：重审时的预览按**当前**磁盘重算（解析器刚读过盘），新 requestId 自然带上新预览。
         throw new RunSuspendException(
-            InteractionType.APPROVAL, call, null, current, toJson(current));
+            InteractionType.APPROVAL,
+            call,
+            null,
+            current.target(),
+            approvalPayload(current.target(), current.preview()));
       }
       return auditedFailure(sessionId, call, "审批目标已变化，拒绝执行", false);
     }
     if (sandboxChecker != null) {
       try {
-        sandboxChecker.verifyBeforeDispatch(call.name(), call.argumentsJson(), current);
+        sandboxChecker.verifyBeforeDispatch(call.name(), call.argumentsJson(), current.target());
       } catch (RuntimeException denied) {
         closeInteraction(
             interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "SANDBOX_DENIED");
         return auditedFailure(sessionId, call, "审批后沙箱校验未通过，已拒绝执行", false);
       }
     }
-    Instant now = clock.instant();
-    if (interactionStore != null
-        && !interactionStore.casMarkDispatching(
-            interaction.requestId(), interaction.version(), now)) {
-      return auditedFailure(sessionId, call, "审批执行状态冲突，未执行", false);
+    return null;
+  }
+
+  /** 批准后执行已发生：把 {@code tool_invocations.id} 与终态回写到交互行。 */
+  private void recordApprovedOutcome(
+      ToolCallRequest call, RunInteraction interaction, ToolResult result) {
+    if (interactionStore == null) {
+      return;
     }
-    ToolResult result;
-    // 025：把已批准的文件绑定带进受保护提交临界区，由提交器在锁内按最新实盘重算后逐项比对，
-    // 堵住「执行前复核通过 → 写盘前文件又被改」的时间窗。
-    try (ApprovalBindingContext.Scope ignored =
-        ApprovalBindingContext.open(
-            ApprovalBinding.fromTargetVersionToken(
-                    interaction.requestId(), interaction.targetVersion())
-                .orElse(null))) {
-      result = executePipeline(sessionId, call, null, false);
+    if (result.success()) {
+      interactionStore.markExecutionConfirmed(
+          interaction.requestId(),
+          lookupInvocationId(call),
+          ExecutionPhase.COMPLETED,
+          clock.instant());
+    } else {
+      interactionStore.markExecutionClosed(
+          interaction.requestId(),
+          ExecutionPhase.COMPLETED,
+          ExecutionOutcome.UNKNOWN,
+          "EXECUTION_FAILED",
+          clock.instant());
     }
-    if (interactionStore != null) {
-      if (result.success()) {
-        interactionStore.markExecutionConfirmed(
-            interaction.requestId(),
-            lookupInvocationId(call),
-            ExecutionPhase.COMPLETED,
-            clock.instant());
-      } else {
-        interactionStore.markExecutionClosed(
-            interaction.requestId(),
-            ExecutionPhase.COMPLETED,
-            ExecutionOutcome.UNKNOWN,
-            "EXECUTION_FAILED",
-            clock.instant());
-      }
-    }
-    return result;
   }
 
   private void closeInteraction(
@@ -772,11 +901,42 @@ public final class ToolExecutor {
     return invocationIdLookup.findLatestId(runId, toolCallId(call));
   }
 
-  private Optional<ResolvedTarget> resolve(ToolCallRequest call) {
+  /**
+   * 042：一次解析出目标与预览，供挂起与重审共用。
+   *
+   * <p>不再分两次调 {@code resolve()} 与「取预览」：拆开就多一次文件读，且两次读之间文件能被改， 审批人看到的 diff 与批准绑定的 diff 会不同源（正是 022 /
+   * 025 要堵的时间窗）。
+   */
+  private Optional<ApprovalResolution> resolveForApproval(ToolCallRequest call) {
     if (targetVersionResolver == null) {
       return Optional.empty();
     }
-    return targetVersionResolver.resolve(call.name(), call.argumentsJson());
+    return targetVersionResolver.resolveForApproval(call.name(), call.argumentsJson());
+  }
+
+  /**
+   * 042：审批挂起载荷。有预览时是「目标字段 + 预览字段」的对象，没有时保持 022 的裸 {@link ResolvedTarget} JSON。
+   *
+   * <p>兼容性要点：022 的挂起载荷往返用例（{@code ToolExecutorApprovalTest}）喂的是假解析器，走不到预览分支， 所以那里读到的仍是裸目标
+   * JSON；生产文件工具才多出预览键。
+   */
+  private static String approvalPayload(ResolvedTarget target, ApprovalPreview preview) {
+    if (preview == null) {
+      return toJson(target);
+    }
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("toolName", target.toolName());
+    payload.put("logicalTarget", target.logicalTarget());
+    payload.put("resolvedTarget", target.resolvedTarget());
+    payload.put("targetVersion", target.targetVersion());
+    payload.put("paramsHash", target.paramsHash());
+    payload.put("paramsSummary", target.paramsSummary());
+    payload.put("redacted", target.redacted());
+    payload.put("diffPreview", preview.diffPreview());
+    payload.put("diffPreviewTruncated", preview.truncated());
+    payload.put("diffPreviewRedacted", preview.redacted());
+    payload.put("diffFingerprint", preview.diffFingerprint());
+    return toJson(payload);
   }
 
   private static boolean drifted(RunInteraction interaction, ResolvedTarget current) {
@@ -877,20 +1037,41 @@ public final class ToolExecutor {
   }
 
   /**
-   * 在「当前 Agent + 当前任务工作区」上下文里执行工具。
+   * 在「当前 Agent + 当前工具调用 + 当前任务工作区 + 增量输出发布口」上下文里执行工具。
    *
-   * <p>Agent 名来自 {@link ProfileContext#current()}（第 30 节 per-agent 记忆）；任务工作区来自当前运行的 {@code ACTIVE}
-   * 绑定（025 FR-006）。两者执行完（含异常）一律恢复原值，避免线程复用串台。
+   * <p>Agent 名来自 {@link ProfileContext#current()}（第 30 节 per-agent 记忆）；工具调用标识供工具把「本次结果绑定的版本」 按
+   * {@code toolCallId} 带出（044）；任务工作区来自当前运行的 {@code ACTIVE} 绑定（025 FR-006）；发布口（045）只在有 {@link
+   * RunContext} 与 {@code RunEventSink} 时安装，因此「没有运行事件口就零发布」由这一处决定，工具自己不做判断。 执行的线程就是真正跑 {@code
+   * execute()} 的线程（并行派发时是工作线程），四者执行完（含异常）一律恢复原值，避免线程复用串台。
+   *
+   * @param toolCallId 本次工具调用标识，随每条 {@code TOOL_OUTPUT} 下发
+   * @param toolName 工具名
+   * @param action 实际执行体
+   * @return 工具结果
    */
-  private ToolResult withAgentContext(Supplier<ToolResult> action) {
+  private ToolResult withAgentContext(
+      String toolCallId, String toolName, Supplier<ToolResult> action) {
     Profile profile = ProfileContext.current();
     ToolExecutionContext.setAgentName(profile == null ? null : profile.name());
+    ToolInvocationContext.setToolCallId(toolCallId);
     try (com.sableos.core.filechange.TaskWorkspaceContext.Scope ignored =
-        com.sableos.core.filechange.TaskWorkspaceContext.open(resolveTaskWorkspace())) {
+            com.sableos.core.filechange.TaskWorkspaceContext.open(resolveTaskWorkspace());
+        ToolOutputContext.Scope ignoredOutput =
+            ToolOutputContext.open(outputPublisher(toolCallId, toolName))) {
       return action.get();
     } finally {
+      ToolInvocationContext.clear();
       ToolExecutionContext.clear();
     }
+  }
+
+  /** 045：当前运行事件口可用时才建发布口；无运行上下文 / 无 sink 时返回 null（工具侧据此零发布）。 */
+  private ToolOutputPublisher outputPublisher(String toolCallId, String toolName) {
+    RunContext context = RunContext.current();
+    if (context == null || context.eventSink() == null) {
+      return null;
+    }
+    return new RunEventToolOutputPublisher(context.eventSink(), toolCallId, toolName, sanitizer);
   }
 
   /**

@@ -241,6 +241,13 @@ export interface RunInteractionView {
   invalidationReason: string | null
   expiresAt: string | null
   createdAt: string
+  // 042：审批的 diff 预览。只有文件类写工具（write_file / edit_file / multi_edit）才有；
+  // 其余工具与旧载荷是 null。预览**不参与**批准判定，只是「批准前看得见改什么」。
+  diffPreview: string | null
+  diffPreviewTruncated: boolean | null
+  diffPreviewRedacted: boolean | null
+  /** 与 025 审批绑定串 `file:<实路径>@<写前哈希>#<diffSha>` 的 `#` 分量同值。 */
+  diffFingerprint: string | null
 }
 
 /** QUESTION 的题目结构。 */
@@ -585,7 +592,12 @@ export interface LlmCallAuditView {
   createdAt: string | null
 }
 
-/** 一条工具调用审计（ToolInvocationAuditView）；不含未脱敏的原文。 */
+/**
+ * 一条工具调用审计（ToolInvocationAuditView）；不含入参原文。
+ *
+ * 048：`inputSummary` 只承载已最小化的入参摘要（目标路径 / 参数指纹 / 操作摘要），`inputMinimized` 标明该行是否已
+ * 按 048 的口径收紧过。历史原始行是 `false` / `null`——本接口从不回显入参原文。
+ */
 export interface ToolInvocationAuditView {
   id: number
   runId: string | null
@@ -597,6 +609,8 @@ export interface ToolInvocationAuditView {
   errorMessage: string | null
   durationMs: number
   createdAt: string | null
+  inputMinimized: boolean
+  inputSummary: string | null
 }
 
 /** 模型审计分页切片（LlmCallAuditSliceView）；nextCursor 仅 hasMore 为真时非空。 */
