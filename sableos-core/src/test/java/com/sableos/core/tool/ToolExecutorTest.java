@@ -137,6 +137,73 @@ class ToolExecutorTest {
   }
 
   @Test
+  @DisplayName("N-8：嵌套执行时内层退出后恢复外层的 toolCallId（不是清空）")
+  void execute_nestedCall_restoresOuterToolCallId() {
+    java.util.List<String> innerSeen = new java.util.ArrayList<>();
+    java.util.concurrent.atomic.AtomicReference<String> outerAfterInner =
+        new java.util.concurrent.atomic.AtomicReference<>();
+
+    ToolExecutor nested = executor();
+    SableTool inner =
+        new SableTool() {
+          @Override
+          public String getName() {
+            return "inner";
+          }
+
+          @Override
+          public String getDescription() {
+            return "内层工具";
+          }
+
+          @Override
+          public String getInputSchema() {
+            return "{\"type\":\"object\"}";
+          }
+
+          @Override
+          public ToolResult execute(com.fasterxml.jackson.databind.JsonNode input) {
+            innerSeen.add(ToolInvocationContext.currentToolCallId());
+            return ToolResult.success("inner-ok");
+          }
+        };
+    SableTool outer =
+        new SableTool() {
+          @Override
+          public String getName() {
+            return "outer";
+          }
+
+          @Override
+          public String getDescription() {
+            return "外层工具在同一条线程上再进一次执行器";
+          }
+
+          @Override
+          public String getInputSchema() {
+            return "{\"type\":\"object\"}";
+          }
+
+          @Override
+          public ToolResult execute(com.fasterxml.jackson.databind.JsonNode input) {
+            nested.execute(SESSION_ID, new ToolCallRequest("call-inner", "inner", "{}"));
+            // 内层已退出：这里必须还是外层的标识，否则后续结果会丢版本绑定。
+            outerAfterInner.set(ToolInvocationContext.currentToolCallId());
+            return ToolResult.success("outer-ok");
+          }
+        };
+    when(toolCatalog.find("outer")).thenReturn(outer);
+    when(toolCatalog.find("inner")).thenReturn(inner);
+
+    nested.execute(SESSION_ID, new ToolCallRequest("call-outer", "outer", "{}"));
+
+    assertThat(innerSeen).containsExactly("call-inner");
+    assertThat(outerAfterInner.get()).isEqualTo("call-outer");
+    // 最外层退出后仍要清空：线程复用时不得串到下一个调用。
+    assertThat(ToolInvocationContext.currentToolCallId()).isNull();
+  }
+
+  @Test
   @DisplayName("工具成功写审计 success=true（结果内容落 resultJson）")
   void execute_success_auditsSuccessTrue() {
     StubTool tool = new StubTool("http_get", ToolResult.success("{\"temp\":20}"), null);

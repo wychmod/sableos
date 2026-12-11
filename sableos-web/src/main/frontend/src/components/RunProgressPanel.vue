@@ -4,6 +4,25 @@ import MarkdownMessage from './MarkdownMessage.vue'
 import { t } from '../i18n'
 import type { RunSummaryView } from '../types/api'
 
+/** 单条输出通道的累积状态（049 / N-3）。 */
+export interface ToolOutputChannel {
+  /** 该通道已收到的文本，页面上限内只保留最后一段。 */
+  text: string
+  /** 该通道是否已达上限（后端只发一次提示；页面裁剪也会置位）。 */
+  truncated: boolean
+}
+
+/**
+ * 045 / 049：一次工具调用两路实时输出的累积状态。
+ *
+ * <p><b>为什么按通道分开存</b>：FR-017 要求「每通道最多保留最后 4096 字符」。两路拼进同一个字符串时，
+ * 一条刷屏的 stdout 会把 stderr 整个挤掉，而且渲染后读者分不清哪行是错误输出。
+ */
+export interface ToolOutputState {
+  stdout: ToolOutputChannel
+  stderr: ToolOutputChannel
+}
+
 export interface ToolProgress {
   toolCallId: string
   toolName: string
@@ -15,10 +34,8 @@ export interface ToolProgress {
   truncated?: boolean
   /** 041：审批结论（APPROVED / DENIED）；非交互工具为 null。 */
   decisionStatus?: string | null
-  /** 045：工具执行过程中的增量输出（TOOL_OUTPUT）；每条最多保留一段，由页面上限折叠。 */
-  output?: string
-  /** 045：两路各自是否已达发布上限（后端只发一次提示，之后不再推送）。 */
-  outputTruncated?: boolean
+  /** 045 / 049：工具执行过程中的增量输出，按 stdout / stderr 分通道累积。 */
+  output?: ToolOutputState
 }
 
 /**
@@ -62,6 +79,29 @@ const props = defineProps<{
 const emit = defineEmits<{
   cancel: []
 }>()
+
+/** 049：任一通道有内容才展开折叠块（原来只看单一 `output` 字符串非空）。 */
+function hasOutput(tool: ToolProgress): boolean {
+  return Boolean(tool.output?.stdout.text || tool.output?.stderr.text)
+}
+
+/** 049：任一通道已达上限就提示一次（两路各自有上限，提示不区分通道，前缀处已标明来源）。 */
+function outputTruncated(tool: ToolProgress): boolean {
+  return tool.output?.stdout.truncated === true || tool.output?.stderr.truncated === true
+}
+
+/**
+ * 049：与 CLI 的 `RunEventRenderer` 同款通道前缀——**逐行**加，管理台不再靠顺序去猜哪段是错误输出。
+ *
+ * <p>逐行而不是整块：折叠块里两路的行交错时，块级标签一旦滚出视口，读者仍要能分清每行来自哪个通道。
+ */
+function prefixed(text: string | undefined, stream: 'stdout' | 'stderr'): string {
+  if (!text) return ''
+  return text
+    .split('\n')
+    .map((line) => `[${stream}] ${line}`)
+    .join('\n')
+}
 
 const terminal = computed(() =>
   ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(props.status),
@@ -138,15 +178,16 @@ const showText = computed(() => props.textVisible !== false)
         <span v-if="tool.durationMs !== null">{{ tool.durationMs }} ms</span>
         <span v-if="tool.summary">{{ tool.summary }}</span>
         <span v-if="tool.truncated" class="run-progress__truncated">{{ t('预览已截断') }}</span>
-        <!-- 045：实时输出折叠块；只有 shell 这类长命令工具会填充，其它工具保持原样 -->
-        <details v-if="tool.output" class="run-progress__output" :open="tool.state === 'running'">
+        <!-- 045 / 049：实时输出折叠块；两路分通道渲染，各自带上 CLI 侧同款前缀 -->
+        <details v-if="hasOutput(tool)" class="run-progress__output" :open="tool.state === 'running'">
           <summary>
             {{ t('实时输出') }}
-            <span v-if="tool.outputTruncated" class="run-progress__truncated">
+            <span v-if="outputTruncated(tool)" class="run-progress__truncated">
               {{ t('实时输出已达上限') }}
             </span>
           </summary>
-          <pre class="mono">{{ tool.output }}</pre>
+          <pre v-if="tool.output?.stdout.text" class="mono">{{ prefixed(tool.output?.stdout.text, 'stdout') }}</pre>
+          <pre v-if="tool.output?.stderr.text" class="mono">{{ prefixed(tool.output?.stderr.text, 'stderr') }}</pre>
         </details>
       </li>
     </ul>

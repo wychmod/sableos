@@ -30,6 +30,14 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  * <p>本类只剥离 {@code AGENT.md} 的 {@code ---} frontmatter 围栏（不解析 YAML、不调 {@code AgentLoader}
  * 私有方法，research D-11）；{@code SKILL.md} 需读其 frontmatter 的 {@code name}/{@code description}，故对该文件做
  * YAML 解析。
+ *
+ * <p><b>去重只按相对路径文本</b>（049 / N-7，046 的已知取舍）：{@link #mergedBootstrap} 的去重键是 {@link
+ * #normalizedRelativePath} 的结果——{@code Path.normalize()} + 分隔符统一为 {@code '/'}。 因此 {@code AGENTS.md}
+ * 与 {@code /abs/ws/AGENTS.md}（写成绝对路径的同一文件）<b>不会</b>被判成同一份， 会各加载一次、prompt 里出现两份正文。同理，大小写、8.3
+ * 短名、软链接别名也都按不同键处理。
+ *
+ * <p>为什么不做真实路径判等：规则文件不跟随软链，一次组装现读全部 bootstrap 文件，{@code toRealPath} 会在热路径上 产生额外的文件 IO（046
+ * Assumptions 的同一理由）。代价是「同一文件两种写法重复加载」——它只影响 token 用量， 不改变加载内容的正确性，属于有意为之的取舍。
  */
 public final class ContextLoader {
 

@@ -65,13 +65,14 @@ class ToolAuditArgumentMinimizerTest {
   }
 
   @Test
-  @DisplayName("multi_edit：隐藏每一条 edits 的正文，只留 editCount")
-  void multiEditKeepsOnlyCount() throws Exception {
+  @DisplayName("multi_edit：隐藏每一条 edits 的正文，留 editCount 与每条 replaceAll 标志（049 / N-5）")
+  void multiEditKeepsCountAndReplaceAllFlags() throws Exception {
     String raw =
         """
         {"path":"/ws/x.txt","edits":[
           {"oldString":"a","newString":"b","replaceAll":false},
-          {"oldString":"c","newString":"d","replaceAll":true}
+          {"oldString":"c","newString":"d","replaceAll":true},
+          {"oldString":"e","newString":"f"}
         ]}
         """;
 
@@ -79,10 +80,38 @@ class ToolAuditArgumentMinimizerTest {
 
     assertThat(out.path("operation").asText()).isEqualTo("multi-replace");
     assertThat(out.path("path").asText()).isEqualTo("/ws/x.txt");
-    assertThat(out.path("editCount").asInt()).isEqualTo(2);
+    assertThat(out.path("editCount").asInt()).isEqualTo(3);
+    // 048 Clarification 承诺「条数 + 每条 replaceAll」：缺失标志按工具侧口径折成 false。
+    assertThat(out.path("replaceAllFlags")).hasSize(3);
+    assertThat(out.path("replaceAllFlags").get(0).asBoolean()).isFalse();
+    assertThat(out.path("replaceAllFlags").get(1).asBoolean()).isTrue();
+    assertThat(out.path("replaceAllFlags").get(2).asBoolean()).isFalse();
     assertThat(out.has("edits")).isFalse();
-    // 两条替换文本一个字符都不该出现
-    assertThat(out.toString()).doesNotContain("\"a\"").doesNotContain("\"c\"");
+    // 替换正文一个字符都不该出现
+    assertThat(out.toString())
+        .doesNotContain("\"a\"")
+        .doesNotContain("\"b\"")
+        .doesNotContain("\"c\"")
+        .doesNotContain("\"e\"");
+  }
+
+  @Test
+  @DisplayName("multi_edit：replaceAll 给非布尔值时折成 false，不透传原值（049 / N-5）")
+  void multiEditNonBooleanReplaceAllFoldsToFalse() throws Exception {
+    String raw =
+        """
+        {"path":"/ws/y.txt","edits":[
+          {"oldString":"SECRET_A","newString":"SECRET_B","replaceAll":"yes-SECRET_A"},
+          {"oldString":"SECRET_C","newString":"SECRET_D","replaceAll":true}
+        ]}
+        """;
+
+    JsonNode out = json(minimizer.minimize("multi_edit", raw));
+
+    assertThat(out.path("replaceAllFlags").get(0).asBoolean()).isFalse();
+    assertThat(out.path("replaceAllFlags").get(1).asBoolean()).isTrue();
+    // 非布尔取值的原文不得借标志字段回流进审计。
+    assertThat(out.toString()).doesNotContain("yes-SECRET_A");
   }
 
   // ---------------------------------------------------------------- 凭据键：值绝不出现

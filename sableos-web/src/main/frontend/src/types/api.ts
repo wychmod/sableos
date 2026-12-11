@@ -9,6 +9,24 @@ export interface RunEvent {
   payload: Record<string, unknown>
 }
 
+/**
+ * 045 `TOOL_OUTPUT` 事件负载（后端 `RunEventToolOutputPublisher` 的固定形状）。
+ *
+ * <p>049（N-3）：`stream` 必须进类型，管理台要按通道分别保留、分别渲染——两路混在同一个字符串里
+ * 就违背了 FR-017 的「每通道最多保留最后 4096 字符」。
+ */
+export interface ToolOutputStreamPayload {
+  toolCallId: string
+  toolName: string
+  /** 后端 `ToolOutputStream.wireName()`：`stdout` / `stderr`。 */
+  stream: 'stdout' | 'stderr'
+  seq: number
+  text: string
+  redacted: boolean
+  /** 只在发布上限提示段出现。 */
+  truncated?: boolean
+}
+
 // 035：按 runId 的五项计数，口径见后端 RunSummary（REAL 只代表真正进入工具 execute()）。
 export interface RunSummaryView {
   llmCallCount: number

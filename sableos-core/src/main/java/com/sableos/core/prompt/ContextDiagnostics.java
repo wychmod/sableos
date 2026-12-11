@@ -75,7 +75,14 @@ public record ContextDiagnostics(
     /** 该历史单元装不下剩余预算，整组跳过（继续尝试更早的单元）。 */
     BUDGET_INSUFFICIENT,
     /** 该历史单元已被当前生效的会话摘要覆盖，不再重复注入。 */
-    SUMMARY_COVERED
+    SUMMARY_COVERED,
+    /**
+     * 该历史单元本该被 ACTIVE 摘要覆盖，但摘要段本轮装不下预算、没有注入（049 P-1）。
+     *
+     * <p>与 {@link #SUMMARY_COVERED} 的区别：后者是「内容已经进了摘要段」，本条是「内容<b>没</b>进摘要、
+     * 要靠历史路径补，但历史预算也不够」。既然两边都没注入，这条单元就必须显式报出来，否则就是静默丢段。
+     */
+    SUMMARY_NOT_INJECTED
   }
 
   /**

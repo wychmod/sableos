@@ -139,6 +139,11 @@ public final class ShellArgumentPolicy {
       }
       if (isOption(token)) {
         if (!matchesAny(subRule.options(), token)) {
+          if (matchesAny(rule.globalOptions(), token)) {
+            // 043 FR-006：全局选项只允许出现在子命令之前。单独给理由，否则会被读成「这个选项根本没被允许」，
+            // 运维照着改配置也改不对——它确实登记了，只是位置错了。
+            return deny(executable, "全局选项 " + token + " 必须位于子命令 " + subCommand + " 之前");
+          }
           return deny(executable, "子命令 " + subCommand + " 未获准选项 " + token);
         }
         continue;

@@ -45,6 +45,9 @@ public final class ToolAuditArgumentMinimizer {
   private static final String FIELD_ARGUMENT_KEYS = "argumentKeys";
   private static final String FIELD_MINIMIZED = "minimized";
 
+  /** {@code multi_edit.edits[*]} 的布尔标志字段（049 / 048 N-5）：只保留它，正文仍隐藏。 */
+  private static final String REPLACE_ALL_FIELD = "replaceAll";
+
   /** argv 单条参数的上限：摘要是给人看的，不是原文回放。 */
   private static final int MAX_ARGV_ITEM_CHARS = 200;
 
@@ -138,6 +141,10 @@ public final class ToolAuditArgumentMinimizer {
    *
    * <p>判定要求 {@code minimized} / {@code paramsHash} / {@code operation} 三键齐全，而不是只看 {@code
    * minimized}：历史行的内容就是模型原始入参，模型完全可以自己写出 {@code {"minimized": true}}；只认单键会让读取侧 把那段原始入参当摘要回显出去。
+   *
+   * <p><b>这三键只是把门槛抬高，不是完整性校验</b>（049 / N-6）：三个键全部来自模型原始入参的同一次最小化输出，没有
+   * MAC、没有服务端版本签名，也没有「这一行确实由本进程写过」的密码学证据。因此它能挡住「历史明文行恰好长得像摘要」的
+   * 误判，<b>挡不住</b>有写库权限的一方伪造出一行三键齐全的摘要。要真正回答「这行没被篡改」需要签名链或 append-only 外部账本，属扩展阶段，不在本规格范围。
    *
    * @param inputJson 库里的 {@code input_json}
    * @return 是本次改动后写入的最小化形状返回 true
@@ -258,7 +265,7 @@ public final class ToolAuditArgumentMinimizer {
     out.put(spec.field(), items);
   }
 
-  /** 计数摘要：{@code *Count} 取数组条数，{@code *Chars} 取文本长度。 */
+  /** 计数 / 布尔标志摘要：{@code *Count} 取数组条数，{@code *Chars} 取文本长度，{@code *Flags} 取每条的布尔标志。 */
   private void putCount(
       Map<String, Object> out, JsonNode args, CountSpec spec, Set<String> redactedKeys) {
     JsonNode value = args.get(spec.field());
@@ -274,7 +281,32 @@ public final class ToolAuditArgumentMinimizer {
       out.put(spec.outputKey(), value.isValueNode() ? value.asText("").length() : 0);
       return;
     }
+    if (spec.mode() == CountMode.BOOLEAN_FLAGS) {
+      out.put(spec.outputKey(), booleanFlags(value));
+      return;
+    }
     out.put(spec.outputKey(), value.isArray() ? value.size() : 0);
+  }
+
+  /**
+   * 数组里每条的布尔标志（049 / 048 N-5）：<b>只保留布尔值本身</b>，其它元素一律记 {@code false}。
+   *
+   * <p>为什么不是「整棵子树照抄」：条目里同时有 {@code oldString} / {@code newString} 正文和 {@code replaceAll} 标志，
+   * 照着抄就等于把正文写回审计。这里只允许 {@link JsonNode#isBoolean()} 为真的取值显式保留，其它类型（含缺失）一律折成 {@code false}——与工具侧
+   * {@code Boolean.TRUE.equals(edit.replaceAll())} 的判定口径一致。
+   *
+   * @return 每条的布尔标志列表；入参不是数组时返回空列表（不猜结构）
+   */
+  private static List<Boolean> booleanFlags(JsonNode value) {
+    if (!value.isArray()) {
+      return List.of();
+    }
+    List<Boolean> flags = new ArrayList<>(value.size());
+    for (JsonNode item : value) {
+      JsonNode flag = item == null ? null : item.get(REPLACE_ALL_FIELD);
+      flags.add(flag != null && flag.isBoolean() && flag.booleanValue());
+    }
+    return List.copyOf(flags);
   }
 
   private List<String> sanitizedKeys(JsonNode args) {
@@ -355,12 +387,14 @@ public final class ToolAuditArgumentMinimizer {
     STRING_LIST
   }
 
-  /** 计数 / 长度字段的取值方式。 */
+  /** 计数 / 长度 / 布尔标志字段的取值方式。 */
   private enum CountMode {
     /** 文本字符数。 */
     LENGTH,
     /** 数组条数。 */
-    SIZE
+    SIZE,
+    /** 数组每条的布尔标志（只保留布尔值本身，见 {@link #booleanFlags}）。 */
+    BOOLEAN_FLAGS
   }
 
   private record FieldSpec(String field, FieldMode mode) {}
@@ -369,7 +403,13 @@ public final class ToolAuditArgumentMinimizer {
 
   private static Map<String, Rule> buildRules() {
     Map<String, Rule> rules = new TreeMap<>();
-    // 文件类：正文与替换文本一律隐藏，只留路径与字符数 / 条数。
+    putFileRules(rules);
+    putCollaborationRules(rules);
+    return Map.copyOf(rules);
+  }
+
+  /** 文件与网络类工具：正文 / 替换文本 / query 里的凭据一律隐藏，只留路径与计数。 */
+  private static void putFileRules(Map<String, Rule> rules) {
     rules.put(
         "write_file",
         rule("write", List.of(plain("path")), List.of(length("content", "contentChars"))));
@@ -378,7 +418,12 @@ public final class ToolAuditArgumentMinimizer {
         rule("replace", List.of(plain("path")), List.of(length("newString", "newStringChars"))));
     rules.put(
         "multi_edit",
-        rule("multi-replace", List.of(plain("path")), List.of(size("edits", "editCount"))));
+        rule(
+            "multi-replace",
+            List.of(plain("path")),
+            // 049（N-5）：条数 + 每条的 replaceAll 布尔标志，与 048 Clarification 的承诺一致；
+            // 正文（oldString / newString）仍一字不留。
+            List.of(size("edits", "editCount"), booleanFlags("edits", "replaceAllFlags"))));
     rules.put(
         "read_file",
         rule("read", List.of(plain("path"), plain("offset"), plain("limit")), List.of()));
@@ -401,7 +446,10 @@ public final class ToolAuditArgumentMinimizer {
     rules.put(
         "notify",
         rule("notify", List.of(plain("channel")), List.of(length("content", "contentChars"))));
-    // 记忆与任务：正文隐藏，留作用域 / 计数。
+  }
+
+  /** 记忆、任务与协作类工具：正文隐藏，留作用域 / 计数。 */
+  private static void putCollaborationRules(Map<String, Rule> rules) {
     rules.put(
         "save_memory",
         rule("save-memory", List.of(plain("scope")), List.of(length("content", "contentChars"))));
@@ -450,7 +498,6 @@ public final class ToolAuditArgumentMinimizer {
     rules.put(
         "file_change_rollback",
         rule("rollback", List.of(plain("runId"), plain("changeId")), List.of()));
-    return Map.copyOf(rules);
   }
 
   private static Rule rule(String operation, List<FieldSpec> retained, List<CountSpec> counts) {
@@ -475,5 +522,9 @@ public final class ToolAuditArgumentMinimizer {
 
   private static CountSpec size(String field, String outputKey) {
     return new CountSpec(field, outputKey, CountMode.SIZE);
+  }
+
+  private static CountSpec booleanFlags(String field, String outputKey) {
+    return new CountSpec(field, outputKey, CountMode.BOOLEAN_FLAGS);
   }
 }

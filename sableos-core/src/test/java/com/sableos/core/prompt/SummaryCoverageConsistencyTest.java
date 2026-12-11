@@ -297,6 +297,122 @@ class SummaryCoverageConsistencyTest {
   }
 
   @Test
+  @DisplayName("049 P-1：ACTIVE 摘要装不下本轮预算时，覆盖区回退到历史路径，不静默丢段")
+  void activeSummaryTooLargeFallsBackToHistoryInsteadOfDroppingCoveredRegion() {
+    Session session = session();
+    // 手工放一条「覆盖前 3 条（0..2，含一个完整工具配对组）」的 ACTIVE 摘要，正文刻意很长。
+    int coveredUntil = 3;
+    int coveredUnits =
+        HistoryUnit.slice(session.messages()).stream()
+            .takeWhile(unit -> unit.endIndex() <= coveredUntil)
+            .toList()
+            .size();
+    InMemorySummaryStore store = new InMemorySummaryStore();
+    store.active =
+        Optional.of(
+            new SessionSummary(
+                1L,
+                session.id(),
+                1,
+                0L,
+                coveredUntil,
+                HistoryUnit.digest(session.messages(), coveredUntil),
+                "较早摘要：" + "摘要正文。".repeat(600),
+                900,
+                SessionSummaryStatus.ACTIVE,
+                null,
+                null,
+                null,
+                java.time.Instant.now(),
+                java.time.Instant.now()));
+
+    ContextDiagnosticsStore diagnosticsStore = new ContextDiagnosticsStore();
+    // summarizer=null → 本轮不触发再摘要，只考察「既有 ACTIVE 摘要装不下」这一条路径。
+    PromptBuilder promptBuilder =
+        new PromptBuilder(
+            contextLoader,
+            new SingleToolCatalog(),
+            null,
+            java.time.ZoneOffset.UTC,
+            fallbackPolicy(),
+            new CalibratingTokenEstimator(fallbackPolicy()),
+            null,
+            store,
+            null,
+            null,
+            null,
+            null,
+            diagnosticsStore,
+            false);
+
+    PromptBuildResult built;
+    try (ContextDiagnosticsContext.Scope diag = ContextDiagnosticsContext.open()) {
+      built = promptBuilder.buildWithBudget(session, profile());
+    }
+
+    // 1) 摘要段确实没进上下文。
+    assertThat(built.request().content()).doesNotContain("摘要正文");
+    assertThat(built.appliedSummary()).as("ACTIVE 记录本身仍然可用，只是本轮没注入").isNotNull();
+    assertThat(built.appliedSummary().coveredUntilIndex()).isEqualTo(coveredUntil);
+
+    // 2) 覆盖区不再被静默丢掉：每条被覆盖的消息要么进了上下文，要么被明确诊断为「摘要没注入」。
+    ContextDiagnostics diagnostics = built.diagnostics();
+    assertThat(diagnostics).isNotNull();
+    assertThat(diagnostics.summaryCoveredUntilIndex()).as("摘要未注入时生效覆盖上界必须是 0").isZero();
+    assertThat(diagnostics.decisions())
+        .as("没有任何单元进摘要，就不该再有 SUMMARY_COVERED")
+        .noneSatisfy(
+            d -> assertThat(d.reason()).isEqualTo(ContextDiagnostics.Reason.SUMMARY_COVERED));
+
+    for (int index = 0; index < coveredUnits; index++) {
+      HistoryUnit unit = HistoryUnit.slice(session.messages()).get(index);
+      String marker = MARKERS[index];
+      boolean inContext = built.request().content().contains(marker);
+      boolean diagnosed =
+          diagnostics.decisions().stream()
+              .anyMatch(
+                  d ->
+                      d.reason() == ContextDiagnostics.Reason.SUMMARY_NOT_INJECTED
+                          && unit.startIndex() == d.startIndex()
+                          && unit.endIndex() == d.endIndex());
+      assertThat(inContext || diagnosed)
+          .as("覆盖区单元 %s 既没进摘要也没进历史，也没被诊断为 SUMMARY_NOT_INJECTED", marker)
+          .isTrue();
+    }
+    // 至少有一个被覆盖的单元真的回到了上下文（证明回退到历史路径，而不是只改了个标签）。
+    boolean anyCoveredBackInContext = false;
+    for (int index = 0; index < coveredUnits; index++) {
+      anyCoveredBackInContext |= built.request().content().contains(MARKERS[index]);
+    }
+    assertThat(anyCoveredBackInContext).as("覆盖区必须至少有一个单元回退到历史").isTrue();
+  }
+
+  /**
+   * 049 P-1 用的紧预算：窗口够装必需段 + 当前轮，但远小于上面那条长摘要。
+   *
+   * <p>与 {@link #policy()} 的区别只在窗口与单结果额度——保留摘要开关为 true，走的才是 {@code applySummary}。
+   */
+  private static ContextBudgetPolicy fallbackPolicy() {
+    return new ContextBudgetPolicy(
+        1400,
+        256,
+        0.25,
+        1.10,
+        1.20,
+        256,
+        0.40,
+        400,
+        200,
+        ContextBudgetPolicy.DEFAULT_REF_CACHE_TTL,
+        true,
+        0.20,
+        3,
+        2,
+        128,
+        Map.of("tiny-summarizer", new ContextBudgetPolicy.ModelWindowOverride(1400, 256, null)));
+  }
+
+  @Test
   @DisplayName("诊断与摘要一致：覆盖原因与请求序号可在运行上下文下按 runId 取回")
   void diagnosticsRecordSummaryCoveredUnits() {
     Session session = session();

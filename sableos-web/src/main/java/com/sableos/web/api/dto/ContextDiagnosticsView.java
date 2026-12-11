@@ -91,7 +91,8 @@ public record ContextDiagnosticsView(
    * 单条取舍原因。
    *
    * @param kind {@code TOOL_RESULT_REFERENCED} / {@code HISTORY_UNIT_SKIPPED}
-   * @param reason {@code OVER_BUDGET} / {@code BUDGET_INSUFFICIENT} / {@code SUMMARY_COVERED}
+   * @param reason {@code OVER_BUDGET} / {@code BUDGET_INSUFFICIENT} / {@code SUMMARY_COVERED} /
+   *     {@code SUMMARY_NOT_INJECTED}
    * @param startIndex 起始消息下标（含）
    * @param endIndex 结束消息下标（不含）
    * @param estimatedTokens 涉及内容的估算 token

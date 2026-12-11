@@ -27,6 +27,7 @@ import {
 import MarkdownMessage from '../components/MarkdownMessage.vue'
 import RunProgressPanel, {
   type RunStage,
+  type ToolOutputState,
   type ToolProgress,
 } from '../components/RunProgressPanel.vue'
 import { useRunInteractions } from '../composables/useRunInteractions'
@@ -446,25 +447,47 @@ function applyLiveEvent(event: RunEvent): void {
 }
 
 /**
- * 045：把一条 `TOOL_OUTPUT` 追加到对应工具条目（与 SessionsPage 同口径）。
+ * 045 / 049：把一条 `TOOL_OUTPUT` 追加到对应工具条目的对应通道（与 SessionsPage 同口径）。
  *
- * <p>每通道至多保留最后 {@link TOOL_OUTPUT_LIMIT} 个字符；`TOOL_FINISHED` 到达后最终结果摘要照常覆盖 `summary`。
+ * <p>**按通道分开存**，每路各留最后 {@link TOOL_OUTPUT_LIMIT} 个字符——FR-017 的「每通道」口径；
+ * 合并成一个串会让刷屏的 stdout 挤掉 stderr。未知 `stream` 一律忽略。`TOOL_FINISHED` 到达后最终结果摘要
+ * 照常覆盖 `summary`。
  */
 function appendToolOutput(event: RunEvent): void {
   const id = String(event.payload.toolCallId ?? '')
   const text = typeof event.payload.text === 'string' ? event.payload.text : ''
-  if (!id || !text) return
+  const raw = event.payload.stream
+  const stream: keyof ToolOutputState | null =
+    raw === 'stdout' || raw === 'stderr' ? raw : null
+  if (!id || !text || !stream) return
   const truncated = event.payload.truncated === true
   liveTools.value = liveTools.value.map((tool) => {
     if (tool.toolCallId !== id) return tool
-    const merged = (tool.output ?? '') + text
+    const current = tool.output ?? emptyOutput()
+    const channel = current[stream]
+    const merged = channel.text + text
     return {
       ...tool,
-      output:
-        merged.length > TOOL_OUTPUT_LIMIT ? merged.slice(merged.length - TOOL_OUTPUT_LIMIT) : merged,
-      outputTruncated: tool.outputTruncated === true || truncated,
+      output: {
+        ...current,
+        [stream]: {
+          text:
+            merged.length > TOOL_OUTPUT_LIMIT
+              ? merged.slice(merged.length - TOOL_OUTPUT_LIMIT)
+              : merged,
+          truncated: channel.truncated || truncated,
+        },
+      },
     }
   })
+}
+
+/** 049：两路输出的空状态（与 SessionsPage 同口径）。 */
+function emptyOutput(): ToolOutputState {
+  return {
+    stdout: { text: '', truncated: false },
+    stderr: { text: '', truncated: false },
+  }
 }
 
 /** 041：RUN_RESUMED 的审批结论 → 面板阶段（与 SessionsPage 同口径）。 */

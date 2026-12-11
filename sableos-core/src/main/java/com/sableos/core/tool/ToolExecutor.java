@@ -507,6 +507,13 @@ public final class ToolExecutor {
       decision = preExecutionGuard.check(call.name(), call.argumentsJson());
     } catch (RuntimeException failure) {
       // 守卫自身异常按 fail-closed 拒绝：参数无法判定时不能默认放行。
+      // 049：必须留一行日志，否则「某个工具每次都被 GUARD_ERROR 拒掉」在线上完全不可见；
+      // 只记异常类型与净化后的 message，不带任何参数原文（argv 是最常见的凭据载体）。
+      LOG.warn(
+          "参数前置守卫异常，已按 fail-closed 拒绝：tool={} errorType={} reason={}",
+          safe(call.name()),
+          failure.getClass().getSimpleName(),
+          safe(failure.getMessage()));
       return "[DENIED:GUARD_ERROR] 参数策略判定失败，已按 fail-closed 阻断";
     }
     if (decision == null || decision.allowed()) {
@@ -1053,6 +1060,9 @@ public final class ToolExecutor {
       String toolCallId, String toolName, Supplier<ToolResult> action) {
     Profile profile = ProfileContext.current();
     ToolExecutionContext.setAgentName(profile == null ? null : profile.name());
+    // 049（N-8）：保存并恢复进入前的值，而不是无条件 clear()。嵌套执行（023 委派在同一条线程上再进
+    // ToolExecutor）时，内层退出后外层必须拿回自己的 toolCallId——否则外层后续的工具结果会丢掉版本绑定。
+    String previousToolCallId = ToolInvocationContext.currentToolCallId();
     ToolInvocationContext.setToolCallId(toolCallId);
     try (com.sableos.core.filechange.TaskWorkspaceContext.Scope ignored =
             com.sableos.core.filechange.TaskWorkspaceContext.open(resolveTaskWorkspace());
@@ -1060,7 +1070,8 @@ public final class ToolExecutor {
             ToolOutputContext.open(outputPublisher(toolCallId, toolName))) {
       return action.get();
     } finally {
-      ToolInvocationContext.clear();
+      // 与 ToolOutputContext.Scope 同一口径：恢复原值（null 即移除）。
+      ToolInvocationContext.restore(previousToolCallId);
       ToolExecutionContext.clear();
     }
   }

@@ -2,6 +2,10 @@ package com.sableos.core.tool;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sableos.core.provider.ToolCallRequest;
 import java.util.ArrayList;
@@ -9,6 +13,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 /**
  * 043 US3：参数级前置守卫接在 {@link ToolExecutor} 的管道里。
@@ -106,6 +111,62 @@ class ToolExecutorGuardTest {
     assertThat(result.errorMessage()).contains("[DENIED:GUARD_ERROR]");
     assertThat(tool.executions()).isZero();
     assertThat(auditor.entries.get(0).executionMode()).isEqualTo(ToolExecutionMode.DENIED);
+  }
+
+  @Test
+  @DisplayName("N-2：守卫异常必须留 WARN，带异常类型与净化后的 message，且不含参数原文")
+  void guardFailure_warnsWithTypeAndSanitizedMessage() {
+    CountingTool tool = new CountingTool();
+    RecordingAuditor auditor = new RecordingAuditor();
+    // 换行与凭据形态都塞进 message：日志里换行必须被净化成 "_"，凭据原文只应出现在「参数」里，不该被日志带出。
+    ToolPreExecutionGuard guard =
+        (name, argumentsJson) -> {
+          throw new IllegalArgumentException("策略读取失败\n第二行 sk-live-SHOULD_NOT_LEAK");
+        };
+
+    ListAppender<ILoggingEvent> appender = attachWarnAppender();
+    try {
+      executor(new ToolCatalogStub(tool), auditor, guard)
+          .execute(
+              SESSION_ID,
+              new ToolCallRequest(
+                  "c-1",
+                  TOOL,
+                  "{\"executable\":\"git\",\"arguments\":[\"--token=ARG_SECRET_VALUE\"]}"));
+    } finally {
+      detachWarnAppender(appender);
+    }
+
+    List<String> warned =
+        appender.list.stream()
+            .filter(e -> e.getLevel() == Level.WARN)
+            .map(ILoggingEvent::getFormattedMessage)
+            // 同一路径还会记一条「工具调用失败」的收尾日志；只取守卫异常这一条。
+            .filter(message -> message.contains("守卫异常"))
+            .toList();
+    assertThat(warned).as("守卫异常不得静默").isNotEmpty();
+    String line = warned.get(warned.size() - 1);
+    // 异常类型：定位「哪一类守卫实现挂了」。
+    assertThat(line).contains("IllegalArgumentException");
+    // message 保留可读内容，但换行被净化（不拆分日志行）。
+    assertThat(line).contains("策略读取失败_第二行");
+    assertThat(line).doesNotContain("\n");
+    // 本用例要守的是「不把参数原文带进日志」：argv 里的凭据不因守卫异常被顺路打出去。
+    assertThat(line).doesNotContain("ARG_SECRET_VALUE");
+  }
+
+  private static ListAppender<ILoggingEvent> attachWarnAppender() {
+    Logger logger = (Logger) LoggerFactory.getLogger(ToolExecutor.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    return appender;
+  }
+
+  private static void detachWarnAppender(ListAppender<ILoggingEvent> appender) {
+    Logger logger = (Logger) LoggerFactory.getLogger(ToolExecutor.class);
+    logger.detachAppender(appender);
+    appender.stop();
   }
 
   // ---------- 夹具 ----------

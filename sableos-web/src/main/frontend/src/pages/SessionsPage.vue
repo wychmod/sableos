@@ -13,6 +13,7 @@ import SkeletonBlock from '../components/SkeletonBlock.vue'
 import StatusChip from '../components/StatusChip.vue'
 import RunProgressPanel, {
   type RunStage,
+  type ToolOutputState,
   type ToolProgress,
 } from '../components/RunProgressPanel.vue'
 import SessionTodoPanel from '../components/SessionTodoPanel.vue'
@@ -588,26 +589,50 @@ function applyLiveEvent(event: RunEvent): void {
 }
 
 /**
- * 045：把一条 `TOOL_OUTPUT` 追加到对应工具条目。
+ * 045 / 049：把一条 `TOOL_OUTPUT` 追加到对应工具条目的对应通道。
  *
- * <p>每通道至多保留最后 {@link TOOL_OUTPUT_LIMIT} 个字符——后端已按「发布上限」限了总推送量，这里再兜一层，
- * 避免长跑把 DOM 拖大。`TOOL_FINISHED` 到达后条目的最终结果摘要照常覆盖 `summary`，增量保留在折叠块里。
+ * <p>**按通道分开存**（FR-017「每通道最多保留最后 4096 字符」）：两路拼进同一个字符串时，一条刷屏的 stdout
+ * 会把 stderr 整个挤掉，而 stderr 恰恰是排障时先看的那一路。每路各自裁剪，互不影响。
+ *
+ * <p>未知 `stream` 一律忽略，不猜成 stdout——猜错会让读者把错误输出当成正常输出。后端已按「发布上限」限了
+ * 总推送量，这里再兜一层，避免长跑把 DOM 拖大。`TOOL_FINISHED` 到达后条目的最终结果摘要照常覆盖 `summary`，
+ * 增量保留在折叠块里。
  */
 function appendToolOutput(event: RunEvent): void {
   const id = String(event.payload.toolCallId ?? '')
   const text = typeof event.payload.text === 'string' ? event.payload.text : ''
-  if (!id || !text) return
+  const raw = event.payload.stream
+  const stream: keyof ToolOutputState | null =
+    raw === 'stdout' || raw === 'stderr' ? raw : null
+  if (!id || !text || !stream) return
   const truncated = event.payload.truncated === true
   liveTools.value = liveTools.value.map((tool) => {
     if (tool.toolCallId !== id) return tool
-    const merged = (tool.output ?? '') + text
+    const current = tool.output ?? emptyOutput()
+    const channel = current[stream]
+    const merged = channel.text + text
     return {
       ...tool,
-      output:
-        merged.length > TOOL_OUTPUT_LIMIT ? merged.slice(merged.length - TOOL_OUTPUT_LIMIT) : merged,
-      outputTruncated: tool.outputTruncated === true || truncated,
+      output: {
+        ...current,
+        [stream]: {
+          text:
+            merged.length > TOOL_OUTPUT_LIMIT
+              ? merged.slice(merged.length - TOOL_OUTPUT_LIMIT)
+              : merged,
+          truncated: channel.truncated || truncated,
+        },
+      },
     }
   })
+}
+
+/** 049：两路输出的空状态；分开建对象，避免两个通道共享同一个可变引用。 */
+function emptyOutput(): ToolOutputState {
+  return {
+    stdout: { text: '', truncated: false },
+    stderr: { text: '', truncated: false },
+  }
 }
 
 /** 041：RUN_RESUMED 的审批结论 → 面板阶段。非审批（ask_user）没有 decisionStatus，按无阶段处理。 */

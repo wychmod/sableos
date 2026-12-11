@@ -438,9 +438,15 @@ public final class PromptBuilder {
     AppliedSummary summary = applySummary(context, Math.max(remaining, 0));
 
     // 3) 近期历史：摘要覆盖区之后、当前任务单元之前，从新到旧整组装入，装不下整组跳过。
+    // 049：摘要段装不下本轮预算时 coveredUnitCount 退到 0（覆盖区改由历史路径渲染），
+    // 同时把「本该被摘要覆盖的单元数」带进诊断，避免覆盖区被静默丢段。
     HistorySelection history =
         selectRecentHistory(
-            context, summary.coveredUnitCount(), remaining - summary.tokens(), refs);
+            context,
+            summary.coveredUnitCount(),
+            summary.notInjectedCoveredUnitCount(),
+            remaining - summary.tokens(),
+            refs);
 
     String finalContent =
         assembleContent(context, mandatory, summary, history.units(), currentTurn.units());
@@ -507,7 +513,10 @@ public final class PromptBuilder {
         context.window().reservedOutputTokens(),
         context.window().availableInputTokens(),
         totalInput,
-        summary.applied() == null ? 0 : summary.applied().coveredUntilIndex(),
+        // 049：摘要段未注入时「生效覆盖上界」就是 0——那段历史本轮由历史路径承担，报 ACTIVE 边界会与实际注入不符。
+        summary.applied() == null || summary.coveredUnitCount() <= 0
+            ? 0
+            : summary.applied().coveredUntilIndex(),
         decisions);
   }
 
@@ -817,19 +826,33 @@ public final class PromptBuilder {
    * <p>装不下的单元<b>整组跳过</b>并继续尝试更早的单元（允许中间留空），以尽量多装；只有真正被选中的单元才登记引用 并计入统计，被裁掉的单元不产生孤儿引用（TC-019-03）。
    *
    * <p>047：诊断收集开启时，为每个<b>没有</b>进入本次上下文的历史单元记一条原因——被摘要覆盖（摘要覆盖区内的单元）或 预算不足（装不下的单元）。只记单元范围与估算，不含正文。
+   *
+   * <p>049（P-1）：{@code historyStart} 只表示「摘要段<b>真的注入了</b>并且这些单元的内容已进入摘要段」。ACTIVE 摘要覆盖到的单元
+   * 若本轮装不下，调用方传 {@code historyStart = 0} 让它们重新走历史路径（{@link #applySummary} 的第 ① 种回退），并把
+   * 「本该被覆盖、但本轮没注入」的单元数通过 {@code notInjectedCoveredUnits} 带进来：这些单元若最终没进上下文， 诊断原因记 {@link
+   * ContextDiagnostics.Reason#SUMMARY_NOT_INJECTED}，不再冒记 {@code SUMMARY_COVERED}。
+   *
+   * @param historyStart 摘要段已注入时覆盖区之后的单元下标（未注入时为 0）
+   * @param notInjectedCoveredUnits 摘要未注入时仍被 ACTIVE 摘要覆盖的单元数（从 0 起算，供诊断区分原因）
    */
   private HistorySelection selectRecentHistory(
-      BudgetContext context, int historyStart, int historyBudget, List<ToolResultRef> refs) {
+      BudgetContext context,
+      int historyStart,
+      int notInjectedCoveredUnits,
+      int historyBudget,
+      List<ToolResultRef> refs) {
     List<RenderedUnit> chosen = new ArrayList<>();
     List<ContextDiagnostics.ContextDecision> decisions = new ArrayList<>();
     int currentUnitIndex = context.currentUnitIndex();
-    if (currentUnitIndex <= historyStart) {
+    // 摘要未注入时覆盖区已回退到 0，历史起点就是 0；两者取小保证任何组合都不会漏掉历史单元。
+    int start = Math.max(0, Math.min(historyStart, currentUnitIndex));
+    if (currentUnitIndex <= start) {
       return new HistorySelection(chosen, 0, decisions);
     }
     boolean diagnose = context.collectDiagnostics();
     if (diagnose) {
       // 摘要覆盖区：这些单元的内容已进入摘要段，不重复注入。
-      for (int index = 0; index < Math.min(historyStart, context.units().size()); index++) {
+      for (int index = 0; index < Math.min(start, context.units().size()); index++) {
         HistoryUnit covered = context.units().get(index);
         decisions.add(
             ContextDiagnostics.ContextDecision.skipped(
@@ -838,10 +861,18 @@ public final class PromptBuilder {
                 ContextDiagnostics.Reason.SUMMARY_COVERED));
       }
     }
-    List<HistoryUnit> earlier = context.units().subList(historyStart, currentUnitIndex);
+    // 049：未注入摘要的覆盖区上界（单元下标，不含）。这些单元现在也在 earlier 里，
+    // 若因预算装不下而留在上下文之外，原因是「摘要没注入」而不是「预算不足」。
+    int notInjectedUntil = Math.min(currentUnitIndex, start + Math.max(0, notInjectedCoveredUnits));
+    List<HistoryUnit> earlier = context.units().subList(start, currentUnitIndex);
     int budget = Math.max(0, historyBudget);
     int used = 0;
     for (int index = earlier.size() - 1; index >= 0; index--) {
+      // 049：处在「有摘要覆盖但本轮未注入」区间的单元，其缺席原因是摘要没进去，而不是预算不够。
+      ContextDiagnostics.Reason skipReason =
+          start + index < notInjectedUntil
+              ? ContextDiagnostics.Reason.SUMMARY_NOT_INJECTED
+              : ContextDiagnostics.Reason.BUDGET_INSUFFICIENT;
       // 044：预算试探阶段不核验 read_file 版本（零磁盘 IO）；被整组跳过的单元不应为一次不会发生的
       // 渲染付读盘 + 沙箱校验的代价。
       RenderedUnit probe = renderUnit(context, earlier.get(index), budget - used, false);
@@ -850,9 +881,7 @@ public final class PromptBuilder {
         if (diagnose) {
           decisions.add(
               ContextDiagnostics.ContextDecision.skipped(
-                  earlier.get(index),
-                  probe.tokens(),
-                  ContextDiagnostics.Reason.BUDGET_INSUFFICIENT));
+                  earlier.get(index), probe.tokens(), skipReason));
         }
         continue;
       }
@@ -863,9 +892,7 @@ public final class PromptBuilder {
         if (diagnose) {
           decisions.add(
               ContextDiagnostics.ContextDecision.skipped(
-                  earlier.get(index),
-                  candidate.tokens(),
-                  ContextDiagnostics.Reason.BUDGET_INSUFFICIENT));
+                  earlier.get(index), candidate.tokens(), skipReason));
         }
         continue;
       }
@@ -1382,6 +1409,15 @@ public final class PromptBuilder {
    *
    * <p><b>边界推进与注入绑定</b>：覆盖边界只在新摘要「生成成功、落库成功且本轮确实注入」后才推进；
    * 生成失败、落库失败或新摘要装不下时，一律保持旧边界并返回旧摘要，绝不出现「边界已前移但那段消息既没进摘要也没进历史」 的静默丢失（Major 1）。
+   *
+   * <p><b>049（P-1）覆盖区回退</b>：既有 ACTIVE 摘要通过有效性校验、但本轮可用历史预算连摘要段都装不下时，返回的 {@link
+   * AppliedSummary#coveredUnitCount()} 退到 <b>0</b>，让那段历史重新走 {@code selectRecentHistory} 的裁剪路径——覆盖区
+   * 因此不会「既不进摘要也不进历史」。本来被摘要覆盖的单元数记在 {@link AppliedSummary#notInjectedCoveredUnitCount()}，供诊断把
+   * 这些单元的缺席原因标成 {@link ContextDiagnostics.Reason#SUMMARY_NOT_INJECTED}，而不是误标 {@code
+   * SUMMARY_COVERED}。
+   *
+   * <p>注意这与「新摘要已落库但本轮装不下」的处理一致：后者同样保持旧边界，旧边界若也装不下则按上面的回退处理。 落库的 {@code covered_until_index} /
+   * {@code covered_digest} / {@code history_version} 三重锚定不受影响——本方法只决定 「本轮怎么渲染」，不改任何已落库记录。
    */
   private AppliedSummary applySummary(BudgetContext context, int availableForHistory) {
     if (!context.policy().summaryEnabled() || summaryStore == null) {
@@ -1394,8 +1430,7 @@ public final class PromptBuilder {
     SessionSummary valid = active.summary();
     int coveredUnits = active.coveredUnitCount();
     SummarySection section = usableSection(context, valid, availableForHistory);
-    AppliedSummary current =
-        new AppliedSummary(section.text(), section.tokens(), coveredUnits, valid);
+    AppliedSummary current = applySection(section, coveredUnits, valid);
     if (!shouldRegenerate(context, coveredUnits)) {
       return current;
     }
@@ -1424,15 +1459,36 @@ public final class PromptBuilder {
       return current;
     }
     String sectionText = regeneration.section();
+    if (sectionText == null) {
+      // 049：新摘要已注入成功但段落为空，等价于没有可注入的摘要段——同样回退覆盖边界，不让覆盖区凭空消失。
+      return applySection(
+          new SummarySection(null, 0), regeneration.coveredUnitCount(), regeneration.applied());
+    }
     return new AppliedSummary(
         sectionText,
-        sectionText == null ? 0 : estimate(context, sectionText),
+        estimate(context, sectionText),
         regeneration.coveredUnitCount(),
-        regeneration.applied());
+        regeneration.applied(),
+        0);
   }
 
   /** 通过有效性校验的 ACTIVE 摘要及其覆盖到的完整历史单元数。 */
   private record ActiveSummary(SessionSummary summary, int coveredUnitCount) {}
+
+  /**
+   * 把「本轮可用的摘要段」与「ACTIVE 摘要覆盖到的单元数」折成 {@link AppliedSummary}（049 P-1）。
+   *
+   * <p>摘要段真的能注入时，覆盖边界照旧前移；装不下时覆盖边界退到 0（覆盖区重新走历史路径），并把本该覆盖的 单元数记为 {@code
+   * notInjectedCoveredUnitCount}，供诊断区分原因。返回的 {@code applied} 仍指向那条 ACTIVE 摘要
+   * （它本身没变、也没被本轮改写），只是本轮没有注入它的正文。
+   */
+  private static AppliedSummary applySection(
+      SummarySection section, int coveredUnits, SessionSummary valid) {
+    if (section.text() != null) {
+      return new AppliedSummary(section.text(), section.tokens(), coveredUnits, valid, 0);
+    }
+    return new AppliedSummary(null, 0, 0, valid, Math.max(0, coveredUnits));
+  }
 
   private ActiveSummary resolveActiveSummary(BudgetContext context) {
     Optional<SessionSummary> active = summaryStore.findLatestActive(context.session().id());
@@ -1452,7 +1508,11 @@ public final class PromptBuilder {
     return new ActiveSummary(null, 0);
   }
 
-  /** 本轮可用的摘要段落与估算 token（装不下时为 null / 0）。 */
+  /**
+   * 本轮可用的摘要段落与估算 token（装不下时为 null / 0）。
+   *
+   * <p>返回 null 时调用方<b>不能</b>继续按 ACTIVE 摘要的覆盖边界渲染历史——那段历史既没进摘要，就会被历史路径跳过（049 P-1）。
+   */
   private record SummarySection(String text, int tokens) {}
 
   private static SummarySection usableSection(
@@ -1875,11 +1935,23 @@ public final class PromptBuilder {
       List<PendingRef> pendingRefs,
       List<ContextDiagnostics.ContextDecision> decisions) {}
 
-  /** 采用的摘要段落、占用 token、已覆盖单元数与实际摘要记录。 */
+  /**
+   * 采用的摘要段落、占用 token、已覆盖单元数、实际摘要记录与「未注入的覆盖区单元数」（049）。
+   *
+   * @param text 本轮实际注入的摘要段落；{@code null} 表示没有可注入的摘要段
+   * @param tokens 摘要段的估算 token
+   * @param coveredUnitCount 本轮<b>真的</b>由摘要承担的历史单元数——摘要段未注入时恒为 0（覆盖区改走历史路径）
+   * @param applied 本轮采用的 ACTIVE 摘要记录（未采用时为 {@code null}）
+   * @param notInjectedCoveredUnitCount 摘要未注入时，ACTIVE 摘要本应覆盖的单元数（供诊断标 {@code SUMMARY_NOT_INJECTED}）
+   */
   private record AppliedSummary(
-      String text, int tokens, int coveredUnitCount, SessionSummary applied) {
+      String text,
+      int tokens,
+      int coveredUnitCount,
+      SessionSummary applied,
+      int notInjectedCoveredUnitCount) {
 
-    private static final AppliedSummary NONE = new AppliedSummary(null, 0, 0, null);
+    private static final AppliedSummary NONE = new AppliedSummary(null, 0, 0, null, 0);
   }
 
   /**

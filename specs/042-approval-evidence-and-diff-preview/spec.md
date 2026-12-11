@@ -134,3 +134,9 @@
 - 不改 `InteractionPolicy` 的默认 7 项清单（只验证配置覆盖语义）。
 - 不做语法高亮 / 行内折叠等 diff 渲染增强；预览是等宽纯文本。
 - 不把完整文件正文落库（预览是截断后的 diff，不是原文）。
+- **已知遗留（049 / N-4，与 048 口径的交叉说明）**：`diffPreview` 落在
+  `run_interactions.prompt_payload_json`，预览**含文件变更行**（`+` / `-` 行原文），经
+  `SensitiveDataSanitizer` 脱敏后按 `sableos.filechange.max-diff-preview-bytes` 截断——脱敏只保证
+  「不出现已识别的凭据形态」，**不保证预览不含业务数据**（业务文本本身不含 token 时规则认不出来）。
+  048 的「审计入库最小化」范围只覆盖 `tool_invocations.input_json`，**不覆盖**本列。若某部署要求审批留痕零业务正文，
+  需另行评估「预览只在响应期生成、不落载荷」的方案，不在本规格范围。
