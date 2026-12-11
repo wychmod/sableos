@@ -253,6 +253,26 @@ sableos:
       stdout-max-bytes: 65536
       stderr-max-bytes: 65536
 
+      # --- shell 子命令与参数级授权（043）---
+      # 在程序白名单（shell.allowed_commands）通过之后，再按结构化 arguments 判定子命令与参数范围。
+      # **没有登记规则的可执行文件保持原行为（只比程序名）**——只收窄不放大；一旦登记，未命中即拒绝。
+      # 匹配单位是 argv 的「首个非选项 token」，大小写敏感、不做 Shell 解析；条目以 "=" 结尾表示前缀匹配。
+      # 配置非法（空条目、子命令名以 - 开头、value-options 不在 global-options 内）会让启动失败。
+      # 示例（只读仓库 Agent）：
+      #   executables:
+      #     git:
+      #       global-options: ["-C", "--no-pager"]
+      #       value-options: ["-C"]
+      #       denied-options: ["-c", "--exec-path", "--upload-pack="]
+      #       sub-commands:
+      #         status:
+      #           options: ["--short", "--porcelain"]
+      #         diff:
+      #           options: ["--stat", "--name-only", "--max-count="]
+      #           allow-positionals: true
+      arguments:
+        executables: {}
+
   # --- 一句话生成 Agent（第 30 节）---
   # 生成走既有 ProviderService.chat（落 llm_calls 审计），因此需要一个真实的 provider + model。
   # provider 缺省取 sableos.providers 清单的首项（按名大小写无关排序）；显式配置则以此为准。

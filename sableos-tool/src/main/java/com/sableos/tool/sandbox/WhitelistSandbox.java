@@ -36,6 +36,14 @@ public class WhitelistSandbox implements Sandbox {
   private final AtomicReference<WhitelistPolicy> policy;
 
   /**
+   * 参数级策略（043）：与程序白名单分开维护，程序名比对通过后再做一次参数收窄。
+   *
+   * <p>默认 {@link ShellArgumentPolicy#EMPTY}（不收紧），由装配层按配置换成真实策略——保持「从配置构造」与
+   * 「从库策略构造」两条路径的既有构造器行为完全不变。
+   */
+  private volatile ShellArgumentPolicy shellArguments = ShellArgumentPolicy.EMPTY;
+
+  /**
    * 按三项配置构造初始策略（第 24 节行为不变）。
    *
    * <p>目标与白名单根都绝对化后再比较——相对根（如 .sableos/agents/x）才能正确命中。
@@ -98,6 +106,17 @@ public class WhitelistSandbox implements Sandbox {
     return policy.get();
   }
 
+  /**
+   * 安装参数级策略（043）：装配层在启动期设置一次，之后只读。
+   *
+   * <p>刻意不做运行期热更新——参数策略来自配置文件，变更需重启，与「库为事实源」的 008 白名单是两条独立的治理面。
+   *
+   * @param arguments 参数策略；{@code null} 视为不收紧
+   */
+  public void installShellArguments(ShellArgumentPolicy arguments) {
+    this.shellArguments = (arguments == null) ? ShellArgumentPolicy.EMPTY : arguments;
+  }
+
   @Override
   public void enforce(SandboxAction action) {
     if (action == null || action.type() == null) {
@@ -111,7 +130,7 @@ public class WhitelistSandbox implements Sandbox {
         checkFilePath(current, action.target());
         break;
       case SHELL_COMMAND:
-        checkShellCommand(current, action.target());
+        checkShellCommand(current, action.target(), action.arguments());
         break;
       case HTTP_REQUEST:
         checkHttpUrl(current, action.target());
@@ -142,13 +161,27 @@ public class WhitelistSandbox implements Sandbox {
     }
   }
 
-  private void checkShellCommand(WhitelistPolicy current, String command) {
+  /**
+   * Shell 命令：先比程序白名单（既有语义不变），有参数信息时再做参数级判定（043）。
+   *
+   * <p>两段顺序固定：程序名没过就不该再讨论参数；参数策略拒绝时抛 {@link SandboxViolationException}，进程零启动。 {@code arguments ==
+   * null} 表示调用方没有带参数信息（既有二参 {@link SandboxAction}），只比程序名——这正是 {@code SandboxInteractionChecker}
+   * 等既有调用点的形态，行为与 043 之前逐项等价。
+   */
+  private void checkShellCommand(WhitelistPolicy current, String command, List<String> arguments) {
     if (command == null || command.isBlank()) {
       throw new SandboxViolationException("命令为空，无法校验");
     }
     String firstToken = command.strip().split("\\s+")[0];
     if (!current.allowedCommands().contains(firstToken)) {
       throw new SandboxViolationException("命令不在白名单内: " + firstToken);
+    }
+    if (arguments == null) {
+      return;
+    }
+    ShellArgumentPolicy.Decision decision = shellArguments.check(firstToken, arguments);
+    if (!decision.allowed()) {
+      throw new SandboxViolationException(decision.reason());
     }
   }
 

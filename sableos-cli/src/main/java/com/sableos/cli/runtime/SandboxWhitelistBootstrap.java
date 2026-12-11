@@ -7,6 +7,7 @@ import com.sableos.core.sandbox.WhitelistType;
 import com.sableos.tool.sandbox.DefaultSandboxWhitelistAdmin;
 import com.sableos.tool.sandbox.FileSandboxProperties;
 import com.sableos.tool.sandbox.HttpSandboxProperties;
+import com.sableos.tool.sandbox.ShellArgumentPolicy;
 import com.sableos.tool.sandbox.ShellSandboxProperties;
 import com.sableos.tool.sandbox.WhitelistPolicy;
 import com.sableos.tool.sandbox.WhitelistRules;
@@ -49,8 +50,28 @@ public final class SandboxWhitelistBootstrap {
       ShellSandboxProperties shellProperties,
       HttpSandboxProperties httpProperties,
       Environment environment) {
+    return buildSandbox(store, fileProperties, shellProperties, httpProperties, environment, null);
+  }
+
+  /**
+   * 043：在 008 的三类白名单之外再装一份参数级策略。
+   *
+   * <p>参数策略<b>不</b>入库：它来自配置文件 {@code sableos.tools.shell.arguments.*}，与「哪些程序可执行」分开治理 （理由见 specs/043
+   * spec.md 的 Assumptions）。这里只把它装到同一个 {@link WhitelistSandbox} 实例上，供 {@code SHELL_COMMAND}
+   * 校验的第二段使用。
+   *
+   * @param shellArguments 参数策略；{@code null} 表示不收紧（与原行为逐项等价）
+   */
+  public static WhitelistSandbox buildSandbox(
+      SandboxWhitelistStore store,
+      FileSandboxProperties fileProperties,
+      ShellSandboxProperties shellProperties,
+      HttpSandboxProperties httpProperties,
+      Environment environment,
+      ShellArgumentPolicy shellArguments) {
     seedIfNeeded(store, fileProperties, shellProperties, httpProperties);
     WhitelistSandbox sandbox = WhitelistSandbox.withPolicy(toPolicy(store.findAll(null)));
+    sandbox.installShellArguments(shellArguments);
     warnIfAdminEnabled(isAdminEnabled(environment));
     return sandbox;
   }

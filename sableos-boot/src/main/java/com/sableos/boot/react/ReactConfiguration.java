@@ -131,7 +131,8 @@ public class ReactConfiguration {
       com.sableos.core.tool.ToolInvocationIdLookup toolInvocationIdLookup,
       com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
       com.sableos.core.hook.LifecycleHookEngine lifecycleHookEngine,
-      com.sableos.core.preflight.PreflightToolGate preflightToolGate) {
+      com.sableos.core.preflight.PreflightToolGate preflightToolGate,
+      com.sableos.core.tool.ToolPreExecutionGuard toolPreExecutionGuard) {
     return new ToolExecutor(
         toolCatalog,
         toolInvocationAuditor,
@@ -145,7 +146,8 @@ public class ReactConfiguration {
         toolInvocationIdLookup,
         taskWorkspaceStore,
         lifecycleHookEngine,
-        preflightToolGate);
+        preflightToolGate,
+        toolPreExecutionGuard);
   }
 
   /** 021：单轮工具并行调度器（连续只读有界并发 + 写屏障 + 原序回填 + 取消门禁）。 */

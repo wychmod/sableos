@@ -30,7 +30,8 @@ import org.springframework.ai.tool.annotation.ToolParam;
 /**
  * 内置命令工具：直接执行获准的可执行文件，带超时兜底——命令挂死不能拖死整个 ReAct 循环。
  *
- * <p>白名单校验可执行文件名（SHELL_COMMAND，第一行 enforce）；参数作为 argv 直接传给进程，不经 Shell 解释。
+ * <p>白名单校验可执行文件名（SHELL_COMMAND，第一行 enforce）；043 起同一处再按参数策略校验获准子命令与参数范围。 参数作为 argv 直接传给进程，不经 Shell
+ * 解释。
  *
  * <p>039 交付三件事，缺一不可：
  *
@@ -81,6 +82,19 @@ public class ShellTools {
   private final int stdoutMaxBytes;
   private final int stderrMaxBytes;
 
+  /** 043：进程创建的唯一入口（可注入替身，便于断言「策略拒绝时启动零次」）。 */
+  private final ShellProcessLauncher launcher;
+
+  /**
+   * 生产启动器（无状态、可直接共享）。
+   *
+   * <p>{@code ProcessBuilder} 的构造与 {@code start()} 收在 {@link ProcessBuilderShellLauncher} 里——{@code
+   * COMMAND_INJECTION} 的抑制与唯一风险点同处一行，复审时不会找不到落点。 工厂方法让 SpotBugs 不必为「跨模块引用包可见字段」再开豁免。
+   */
+  public static ShellProcessLauncher defaultLauncher() {
+    return ProcessBuilderShellLauncher.INSTANCE;
+  }
+
   /** 既有构造器：默认超时 30 秒、每路 64 KiB（039 之前的可见行为）。 */
   public ShellTools(Sandbox sandbox) {
     this(sandbox, DEFAULT_TIMEOUT);
@@ -96,11 +110,32 @@ public class ShellTools {
     this(sandbox, properties.timeout(), properties.stdoutMaxBytes(), properties.stderrMaxBytes());
   }
 
+  /** 043 生产装配入口：在 039 的三个值之外注入进程启动入口。 */
+  public ShellTools(
+      Sandbox sandbox, ShellToolProperties properties, ShellProcessLauncher launcher) {
+    this(
+        sandbox,
+        properties.timeout(),
+        properties.stdoutMaxBytes(),
+        properties.stderrMaxBytes(),
+        launcher);
+  }
+
   ShellTools(Sandbox sandbox, Duration timeout, int stdoutMaxBytes, int stderrMaxBytes) {
+    this(sandbox, timeout, stdoutMaxBytes, stderrMaxBytes, defaultLauncher());
+  }
+
+  ShellTools(
+      Sandbox sandbox,
+      Duration timeout,
+      int stdoutMaxBytes,
+      int stderrMaxBytes,
+      ShellProcessLauncher launcher) {
     this.sandbox = sandbox;
     this.timeout = (timeout == null) ? DEFAULT_TIMEOUT : timeout;
     this.stdoutMaxBytes = stdoutMaxBytes;
     this.stderrMaxBytes = stderrMaxBytes;
+    this.launcher = (launcher == null) ? defaultLauncher() : launcher;
   }
 
   @Tool(
@@ -114,29 +149,29 @@ public class ShellTools {
   @SuppressFBWarnings(
       value = "COMMAND_INJECTION",
       justification =
-          "确认误报（有缓解）：本工具的全部意义就是执行受控外部命令。缓解有二——① 方法第一行 "
-              + "sandbox.enforce(SHELL_COMMAND, executable) 过白名单，未获准的可执行文件直接抛 "
-              + "SandboxViolationException、进程根本不启动；② 参数以 argv 数组直传 ProcessBuilder、不经 Shell 解释，"
-              + "不存在 shell 元字符注入面。白名单实现归 23/24 节，届时治理更严。撤销条件：一旦去掉首行 enforce "
-              + "或改经 Shell 解释执行，须重新评估并移除本抑制。")
+          "确认误报（有缓解）：本工具的全部意义就是执行受控外部命令。缓解有四——① 方法第一行 "
+              + "sandbox.enforce(SHELL_COMMAND, executable, arguments) 过可执行文件白名单，未获准的程序直接抛 "
+              + "SandboxViolationException、进程根本不启动；② 043 在同一处再叠参数策略（ShellArgumentPolicy），"
+              + "按结构化 arguments 校验获准子命令与参数范围（含 -c / --exec-path / --upload-pack= 等危险选项），"
+              + "未获准的参数组合同样在启动前被拒；③ 参数以 argv 数组直传进程构造器、不经 Shell 解释，"
+              + "不存在 shell 元字符注入面（参数策略只是进一步收窄，不放宽 argv 直传这一事实）；"
+              + "④ 执行器层还有一道 ToolPreExecutionGuard，拒绝时 tool.execute() 与进程启动均为零次。"
+              + "撤销条件：一旦去掉首行 enforce、移除参数策略、或改经 Shell 解释执行，须重新评估并移除本抑制。")
   public String shell(
       @ToolParam(description = "要执行的、已在白名单中的可执行文件") String executable,
       @ToolParam(description = "传给可执行文件的独立参数数组，不支持 shell 语法") List<String> arguments) {
-    sandbox.enforce(new SandboxAction(ActionType.SHELL_COMMAND, executable));
+    // 043：参数一并交给沙箱——程序白名单通过后再按获准的子命令 / 参数范围收窄，拒绝时进程零启动。
+    sandbox.enforce(new SandboxAction(ActionType.SHELL_COMMAND, executable, arguments));
     List<String> command = new ArrayList<>();
     command.add(executable);
     if (arguments != null) {
       command.addAll(arguments);
     }
-    ProcessBuilder builder = new ProcessBuilder(command);
     // 025：有活动任务工作区时把子进程工作目录钉到任务根，避免相对路径写回共享工作区。
     TaskWorkspace workspace = TaskWorkspaceContext.current();
-    if (workspace != null) {
-      builder.directory(workspace.rootPath().toFile());
-    }
     Process process;
     try {
-      process = builder.start();
+      process = launcher.start(command, workspace == null ? null : workspace.rootPath());
     } catch (IOException e) {
       throw new UncheckedIOException("命令启动失败: " + executable, e);
     }

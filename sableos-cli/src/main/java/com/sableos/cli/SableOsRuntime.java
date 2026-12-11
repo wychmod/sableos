@@ -200,9 +200,15 @@ public class SableOsRuntime {
       FileSandboxProperties fileProperties,
       ShellSandboxProperties shellProperties,
       HttpSandboxProperties httpProperties,
-      Environment environment) {
+      Environment environment,
+      com.sableos.tool.sandbox.ShellArgumentPolicyProperties shellArgumentPolicy) {
     return SandboxWhitelistBootstrap.buildSandbox(
-        store, fileProperties, shellProperties, httpProperties, environment);
+        store,
+        fileProperties,
+        shellProperties,
+        httpProperties,
+        environment,
+        shellArgumentPolicy.toPolicy());
   }
 
   /** 与 {@link #whitelistSandbox} 同一实例，按 {@code Sandbox} 接口暴露（工具侧注入点用这个类型）。 */

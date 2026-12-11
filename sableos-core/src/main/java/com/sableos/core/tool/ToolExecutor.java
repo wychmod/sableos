@@ -98,6 +98,9 @@ public final class ToolExecutor {
   /** 030：试跑工具闸口；null 时旧构造行为完全不变。 */
   private final com.sableos.core.preflight.PreflightToolGate preflightGate;
 
+  /** 043：参数级前置守卫；null 时保持既有语义（不做参数收窄）。 */
+  private final ToolPreExecutionGuard preExecutionGuard;
+
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
   }
@@ -270,6 +273,43 @@ public final class ToolExecutor {
       com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
       LifecycleHookEngine lifecycleHookEngine,
       com.sableos.core.preflight.PreflightToolGate preflightGate) {
+    this(
+        toolCatalog,
+        auditor,
+        sanitizer,
+        authorizationService,
+        interactionPolicy,
+        targetVersionResolver,
+        sandboxChecker,
+        interactionStore,
+        clock,
+        invocationIdLookup,
+        taskWorkspaceStore,
+        lifecycleHookEngine,
+        preflightGate,
+        null);
+  }
+
+  /**
+   * 043 生产装配：在 030 的闸口之上增加参数级前置守卫。
+   *
+   * @param preExecutionGuard 参数级守卫；null 时保持 030 及以前的执行语义完全不变
+   */
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService,
+      InteractionPolicy interactionPolicy,
+      TargetVersionResolver targetVersionResolver,
+      InteractionSandboxChecker sandboxChecker,
+      InteractionStore interactionStore,
+      Clock clock,
+      ToolInvocationIdLookup invocationIdLookup,
+      com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
+      LifecycleHookEngine lifecycleHookEngine,
+      com.sableos.core.preflight.PreflightToolGate preflightGate,
+      ToolPreExecutionGuard preExecutionGuard) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
@@ -285,6 +325,7 @@ public final class ToolExecutor {
     this.taskWorkspaceStore = taskWorkspaceStore;
     this.lifecycleHookEngine = lifecycleHookEngine;
     this.preflightGate = preflightGate;
+    this.preExecutionGuard = preExecutionGuard;
   }
 
   /**
@@ -377,25 +418,17 @@ public final class ToolExecutor {
       failUnattendedIfNeeded(sessionId, call, toolCallId, start);
     }
 
+    // PRE_TOOL 与执行前复检（029 / 021）：拒绝时一律零执行。
     if (lifecycleHookEngine != null && runPreHooks) {
-      PreToolHookOutcome outcome = evaluatePreTool(sessionId, call, toolCallId, tool);
-      if (!outcome.allowed()) {
-        ToolResult denied =
-            ToolResult.failure("[DENIED:HOOK_PRE_TOOL] " + outcome.denialReason(), false);
+      String hookDenial = evaluatePreToolGate(sessionId, call, toolCallId, tool, grantOverride);
+      if (hookDenial != null) {
         return finishWithoutExecution(
-            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
-      }
-      ToolAuthorizationDecision recheck = authorize(call.name(), grantOverride);
-      if (!recheck.allowed()) {
-        ToolResult denied = ToolResult.failure(recheck.message(), false);
-        return finishWithoutExecution(
-            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
-      }
-      String cancellation = cancellationMessage();
-      if (cancellation != null) {
-        ToolResult denied = ToolResult.failure(cancellation, false);
-        return finishWithoutExecution(
-            sessionId, call, toolCallId, denied, start, ToolExecutionMode.DENIED);
+            sessionId,
+            call,
+            toolCallId,
+            ToolResult.failure(hookDenial, false),
+            start,
+            ToolExecutionMode.DENIED);
       }
     }
 
@@ -413,6 +446,19 @@ public final class ToolExecutor {
       }
     }
 
+    // 043：参数级前置守卫。放在所有闸口之后、tool.execute() 之前——拒绝时工具零执行、进程零启动，
+    // 审计落 DENIED 而不是 REAL（若把判定塞进工具内部，execute 已经进入，口径就变成 REAL 了）。
+    String guardDenial = evaluatePreExecutionGuard(call);
+    if (guardDenial != null) {
+      return finishWithoutExecution(
+          sessionId,
+          call,
+          toolCallId,
+          ToolResult.failure(guardDenial, false),
+          start,
+          ToolExecutionMode.DENIED);
+    }
+
     try {
       ToolResult result = withAgentContext(() -> tool.execute(input));
       return finishExecuted(sessionId, call, toolCallId, tool, result, start);
@@ -420,6 +466,52 @@ public final class ToolExecutor {
       ToolResult result = ToolResult.failure(EXECUTION_FAILURE_PREFIX + e.getMessage(), true);
       return finishExecuted(sessionId, call, toolCallId, tool, result, start);
     }
+  }
+
+  /**
+   * 029 / 021：PRE_TOOL Hook 与紧随其后的授权复检、取消检查。
+   *
+   * <p>三步顺序固定：钩子必须先于复检（放行不得扩大审批范围），取消检查必须在真正派发之前。任一步拒绝即返回原因。
+   *
+   * @return 拒绝原因（非 null 即拒绝）；全部放行返回 {@code null}
+   */
+  private String evaluatePreToolGate(
+      String sessionId,
+      ToolCallRequest call,
+      String toolCallId,
+      SableTool tool,
+      ToolGrant grantOverride) {
+    PreToolHookOutcome outcome = evaluatePreTool(sessionId, call, toolCallId, tool);
+    if (!outcome.allowed()) {
+      return "[DENIED:HOOK_PRE_TOOL] " + outcome.denialReason();
+    }
+    ToolAuthorizationDecision recheck = authorize(call.name(), grantOverride);
+    if (!recheck.allowed()) {
+      return recheck.message();
+    }
+    return cancellationMessage();
+  }
+
+  /**
+   * 043：参数级守卫的裁决。
+   *
+   * @return 拒绝原因（非 null 即拒绝，直接落失败结果与审计）；放行或无守卫返回 {@code null}
+   */
+  private String evaluatePreExecutionGuard(ToolCallRequest call) {
+    if (preExecutionGuard == null) {
+      return null;
+    }
+    ToolPreExecutionGuard.Decision decision;
+    try {
+      decision = preExecutionGuard.check(call.name(), call.argumentsJson());
+    } catch (RuntimeException failure) {
+      // 守卫自身异常按 fail-closed 拒绝：参数无法判定时不能默认放行。
+      return "[DENIED:GUARD_ERROR] 参数策略判定失败，已按 fail-closed 阻断";
+    }
+    if (decision == null || decision.allowed()) {
+      return null;
+    }
+    return (decision.reason() == null) ? "[DENIED:ARGUMENT_POLICY] 参数策略拒绝" : decision.reason();
   }
 
   /** 未进入实际执行的路径：只写审计与结束事件，绝不触发 POST_TOOL。 */

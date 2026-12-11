@@ -55,7 +55,8 @@ import org.springframework.web.context.WebApplicationContext;
   ToolParallelProperties.class,
   ToolBeanScanProperties.class,
   com.sableos.tool.builtin.SearchToolProperties.class,
-  com.sableos.tool.builtin.ShellToolProperties.class
+  com.sableos.tool.builtin.ShellToolProperties.class,
+  com.sableos.tool.sandbox.ShellArgumentPolicyProperties.class
 })
 public class ToolConfiguration {
 
@@ -63,6 +64,25 @@ public class ToolConfiguration {
   @Bean
   public com.sableos.core.tool.SessionToolDiscoveryState sessionToolDiscoveryState() {
     return new com.sableos.core.tool.SessionToolDiscoveryState();
+  }
+
+  /**
+   * 043：参数级前置守卫。策略来自 {@code sableos.tools.shell.arguments.*}，空配置为 {@link
+   * com.sableos.tool.sandbox.ShellArgumentPolicy#EMPTY}（不收紧，与原行为逐项等价）。
+   *
+   * <p>沙箱与守卫<b>共享同一实例</b>：{@link com.sableos.tool.sandbox.ShellArgumentPolicyProperties} 是
+   * {@code @ConfigurationProperties} 的不可变 record，构造期已折成策略；两处引用同一策略，结论必然一致。
+   */
+  @Bean
+  public com.sableos.core.tool.ToolPreExecutionGuard shellArgumentGuard(
+      com.sableos.tool.sandbox.ShellArgumentPolicyProperties properties) {
+    return new com.sableos.tool.sandbox.ShellArgumentGuard(properties.toPolicy());
+  }
+
+  /** 043：进程启动入口的生产实现（{@code ProcessBuilder} + 可选工作目录 + {@code start()}）。 */
+  @Bean
+  public com.sableos.tool.builtin.ShellProcessLauncher shellProcessLauncher() {
+    return com.sableos.tool.builtin.ShellTools.defaultLauncher();
   }
 
   /**
@@ -259,6 +279,7 @@ public class ToolConfiguration {
       com.sableos.core.filechange.FileChangePolicy fileChangePolicy,
       com.sableos.tool.builtin.SearchToolProperties searchToolProperties,
       com.sableos.tool.builtin.ShellToolProperties shellToolProperties,
+      com.sableos.tool.builtin.ShellProcessLauncher shellProcessLauncher,
       @org.springframework.context.annotation.Lazy
           com.sableos.core.delegation.DelegationService delegationService) {
     ToolRegistry registry = new ToolRegistry();
@@ -271,7 +292,8 @@ public class ToolConfiguration {
             fileChangePolicy,
             searchToolProperties.exclusions()));
     // 039：整次调用的截止时间与两路输出上限由 sableos.tools.shell.* 提供，默认仍是 30 秒 / 每路 64 KiB。
-    registry.registerAnnotated(new ShellTools(sandbox, shellToolProperties));
+    // 043：进程启动改走可注入的 ShellProcessLauncher（生产即 ProcessBuilder，测试可换计数替身）。
+    registry.registerAnnotated(new ShellTools(sandbox, shellToolProperties, shellProcessLauncher));
     registry.registerAnnotated(new HttpTools(sandbox, restClient));
     registry.registerAnnotated(new InteractionTools(userInteraction));
     registry.registerAnnotated(new WebSearchTools(searchProvider));
