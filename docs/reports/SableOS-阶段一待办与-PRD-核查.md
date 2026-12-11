@@ -151,6 +151,12 @@ flowchart LR
   - 落点（2026-12-07）：`RunStore` 单终态条件 CAS（仅 `ACCEPTED`/`RUNNING`/`WAITING_INPUT` 可写终态）；`RunCoordinator` 唯一 `RUN_TERMINAL`；断线只摘订阅不取消运行，取消走 `POST /api/v1/runs/{runId}/cancel`；截止时间在 `accept` 固定。
 - [x] **页面边生成边显示。** 管理台会话页和第 6.3 节的对话页消费同一套事件。有脚本消费需求时，CLI 可直接把该事件序列输出为 JSON Lines。
   - 落点（2026-12-07）：管理台 `SessionsPage.vue` / `AgentDetailPage.vue` 经 `streamSessionRun` / `streamAgentSessionRun` 消费 SSE，`RunProgressPanel` 实时渲染；CLI 侧由 **026** 的 `RunEventRenderer` 渲染进度，**033** 的 `sableos run --output jsonl` 输出 JSON Lines（`SingleRunOutputWriter`）。
+- [ ] **让 CLI 和 Web 的进度提示对应实际运行阶段。** 请求模型后、收到首段文本前，显示「正在请求模型」。收到 `TOOL_STARTED` 时显示「正在处理工具请求」，按后续事件区分等待审批、实际执行和被拒绝。 [工具事件入口](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutor.java#L337) · [管理台进度面板](../../sableos-web/src/main/frontend/src/components/RunProgressPanel.vue#L82) · [课件参考](https://aicodex.cc/student/lesson/e92639b6-0b57-4cee-a03f-4d4dbe9e234a)
+  - 验收用延迟首段输出的模型和需要审批的工具，核对 CLI 与 Web 在等待、批准后执行及拒绝时的提示，并与运行审计核对工具是否实际执行。
+- [ ] **运行结束后将 Web 流式回答交给会话历史展示。** 确认本次运行的最终回答已载入历史后，再收起运行面板中相同的正文，保留工具进度和完成统计。 [会话历史刷新](../../sableos-web/src/main/frontend/src/pages/SessionsPage.vue#L454) · [课件参考](https://aicodex.cc/student/lesson/6ac2cd25-2fb1-4834-b5b0-3eaa4476e7fa)
+  - 验收正常完成、历史刷新失败和中途出错三种场景。成功载入历史后正文只显示一次。历史刷新失败或输出中断时，保留已收到的文本，并沿用对应的错误或「输出未完成」提示。
+- [ ] **在 CLI 详细视图和 Web 进度面板标记工具结果预览已截断。** 使用 `TOOL_FINISHED` 的 `truncated` 字段，只在后端摘要被截断时显示「预览已截断」。 [工具事件字段](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutor.java#L969) · [课件参考](https://aicodex.cc/student/lesson/6ac2cd25-2fb1-4834-b5b0-3eaa4476e7fa)
+  - 验收短结果和超过摘要上限的长结果。核对两个界面的截断标记一致，工具成功或失败仍按 `success` 字段展示。
 
 ### 6.3 对话页
 
@@ -171,6 +177,9 @@ flowchart LR
   - 落点（2026-12-07）：`InteractionType.APPROVAL` + `ExecutionPhase` 状态机；审批记录绑定 `runId` / `requestId` / `toolName` / `logicalTarget` / `resolvedTarget` / `targetVersion` / `paramsHash` / `paramsSummary`；`ToolExecutor#executeApproved` 按 PRE_TOOL（装了 Hook 时）→ 取消 → 授权 → 目标版本 / 参数 → 沙箱 → `DISPATCHING` 顺序复检；审批人按 `InteractionPolicy.approverRoles()` 判定。
   - 复核（2026-12-08）：**TC-022-02 / 03 的自动化留证已补齐**（[040](../../specs/040-approval-recheck-evidence/spec.md)）。`ToolExecutorApprovalTest` 2 → 15 条：TC-022-02 断言挂起时 `ResolvedTarget` 五字段逐项相等、载荷往返等价；TC-022-03 覆盖授权撤销（`AUTHORIZATION_REVOKED`）、漂移三态与漂移重审（`TARGET_DRIFT`）、沙箱拒绝（`SANDBOX_DENIED`）、`[DENIED:CANCELLED]` / `[DENIED:TIMED_OUT]` 前缀，每条都断言 `tool.execute()` 零调用、至少一条失败审计、零派发。零生产代码改动，随默认构建执行（未打 integration tag）。
   - **取消留痕缺口（2026-12-08 发现，2026-12-10 已修）**：原三处缺陷——① `executeApproved` 的取消检查抛在 `closeInteraction` / `auditedFailure` 之前（无失败审计、交互行停在 `PRE_EXEC`）；② `onRunCancelled` 只查 `PENDING`，已批准未执行的关不掉；③ 无 `APPROVED + PRE_EXEC` 的对账方，被取消或崩溃后留下永久悬空行。现均已修复：取消分支改为先收口交互行并落审计、再抛运行信号；`onRunCancelled` 追加扫 `findApprovedPreExecByRunId`；`reconcileOnStartup` 新增 `reconcileExpiredApprovedPreExec`（只收口**已过期**的，未过期不碰）。用例见 `ToolExecutorApprovalTest` 的两条取消断言与 `DispatchingReconciliationTest` 新增的 3 条。详见 `AGENTS.md` §10-A。
+  - [ ] 补齐 TC-022-03 的目标变化自动化用例。发起文件编辑审批，等待期间由另一操作修改目标文件，再批准原请求。断言原请求记录 `TARGET_DRIFT` 且工具 `execute()` 未被调用。按策略分别核对返回拒绝和发起新审批，并确认磁盘保留等待期间的修改。 [022 验收报告](../../specs/022-web-interaction-approval/acceptance-report.md#L62)
+  - [ ] 验证审批清单的配置覆盖。在隔离的 Web 交互测试环境，将 `sableos.interaction.approval-required-tools` 仅配置为 `edit_file`。在两个工具均获授权且目标合法的前提下，核对 `edit_file` 进入审批等待，`write_file` 创建新文件时无需审批，确认该配置决定完整的生效清单。 [审批策略装配](../../sableos-boot/src/main/java/com/sableos/boot/interaction/InteractionConfiguration.java#L49)
+  - [ ] 在 Web 文件审批抽屉中展示限长、脱敏的 diff 预览。复用 025 的文件差异计算，将预览关联到当前 `requestId` 和 diff 指纹。验收时核对批准前能看到预期增删行，截断有明确提示，敏感值已隐藏。等待期间若目标发生变化，重新审批时同步刷新预览。 [025 审批绑定验收](../../specs/025-safe-file-changes/acceptance-report.md#L112) · [课程参考](https://aicodex.cc/student/lesson/e97009f9-b4e5-470a-a24e-d60f467a4a86)
 - [x] **等待与继续的执行边界。** 当前同步调用最长 60 秒，`AgentService` 在整轮持有会话锁。交互运行需要可恢复的等待状态，避免等待人类时占住同步请求或会话锁。继续时校验仍是同一待处理请求，并延续同一会话的写入串行化。验证超时、归档或重复答复时的处理。
   - 落点（2026-12-07）：`RunCoordinator.markWaiting` 把运行切 `WAITING_INPUT` 并暂停活动预算，工作线程立即退出、**释放会话锁**；恢复时按剩余活动预算刷新本段截止；等待中会话拒绝新运行（409）；`SuspendedRunState` 持久化挂起快照供重启恢复（重启对账的自动化留证仍见上一条）。
 - [x] **沿用现有失败约定。** 空态、发送中、超长输入（32768 字符）、错误文案与 `traceId` 诊断，和现在的会话页一致。
@@ -190,6 +199,7 @@ flowchart LR
   - 复核（2026-12-08）：**已交付**。`SandboxWhitelistPage.vue` 支持三类筛选与完整 CRUD，400 拒绝原因直接展示，`sableos.sandbox.admin.enabled=false` 时提示 404；路由 `/sandbox-whitelist`。
 - [x] **审计查询。** `llm_calls` 与 `tool_invocations` 已写入。补按会话和 `traceId` 查询的 API，以及管理台列表。带 Token 统计。第 6.5 节落地后，要能从父会话翻到子会话的账。没有查询接口之前不做只有空壳的看板。
   - 复核（2026-12-08）：**已交付（API + 页面）。** 新增 `GET /api/v1/sessions/{sessionId}/audit` 与 `GET /api/v1/audit/traces/{traceId}`（`AuditQueryApiController`）：双列表独立 `id DESC` 游标、SQL 侧分页、三态用量汇总（`null` / `0` / 正数严格区分，缓存字段不参与求和）、复用 018 `AccessAuthorizer`。运行时实测：同一会话返回 2 条模型审计 + 1 条工具审计、`totalTokens=4`、`llmLimit=1` 时分页 `nextCursor` 正确。管理台 `AuditPage.vue`（路由 `/audit`）提供按会话 / 按 `traceId` 双模式、两张表各自独立的上一页 / 下一页、三态用量卡片（`null` 显示「不可用」且缓存字段注明「已含在输入 Token 内，不重复计入」）与 401/403/404/400 可读失败态。
+  - [ ] 在工具审计入库前最小化参数。按工具字段保留对账所需的目标路径、参数指纹和操作摘要，隐藏文件正文、替换文本及凭据。用假 token 验证审批摘要、数据库审计记录和查询响应，确认三处都隐藏凭据原值，并保留足以关联运行和工具调用的信息。 [现有审计落库](../../sableos-storage/src/main/java/com/sableos/storage/JpaToolInvocationAuditor.java#L110)
 - [x] **长期记忆的写入与清理。** 现在只有 `GET /api/v1/agents/{name}/memory`，页面只读。需求里的手动写入和清理要补 API，再补到 Agent 记忆页。`recall_memory` 仍是 Agent 工具，不做成第二个搜索框，除非写入 API 需要按关键词定位某一条。
   - 复核（2026-12-08）：**已交付**。后端在 `MemoryAdminApiController` 的写入 / 作废之外，补了 `GET /{name}/memory/entries?includeInvalidated=`（按 Agent 列出结构化条目）；`MemoryPage.vue` 新增结构化条目区（列表 / 新增 / 作废 / 候选批准·拒绝·对账），并删除了「控制台不提供任何修改入口」的旧文案。运行时实测：能读到 Agent 运行时 `save_memory` 写入的条目，手工写入返回新 `entryId`。
 
@@ -261,6 +271,12 @@ flowchart LR
   - **落点（2026-12-08）**：`SableToolContractTest` 扩到 38 项——`required` 与声明交叉核对、`read_file` 的 `offset` / `limit` 默认值经真实执行验证、缺参与类型错误可定位（新增 `ToolArgumentValidator` 按注册 schema 前置校验，把裸 NPE 变成「缺少必填参数：path」）、「无命中」与「执行失败」语义分离。
   - **行为收紧（有意，与 schema 对齐）**：`edit_file` 显式省略 `newString`、`write_file` 传 `content: null` 不再走实现里的宽松兜底（前者曾被静默当作「删除该段」、后者会清空文件），现在按声明的契约失败并点名参数。
 - [ ] **验收一次完整的「修改 → 查看差异 → 跑目标测试」。**（人工验收脚本，尚未执行；步骤见 [037 T016](../../specs/037-tool-contracts-and-search-efficiency/tasks.md)） 在隔离的练习仓库交给 Agent 一处有目标测试的小修改，使用现有文件工具和获准的 `shell` 命令。按同一 `runId` 核对真实写入、Git 差异和目标测试结果。 [运行审计](../../sableos-web/src/main/java/com/sableos/web/api/RunApiController.java#L186) · [工具执行模式](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutionMode.java#L4)
+  - [ ] 验收新文件的写、读、跑、验。新建实现和测试，局部修改测试后回读，运行目标测试，并用 `git status --short` 核对两个 `??` 路径。 [037 T016 验收步骤](../../specs/037-tool-contracts-and-search-efficiency/tasks.md#新文件的写读跑验)
+  - [ ] 验收同一条目标测试先失败后通过。先用测试捕获故意写错的实现，修正实现后用同一命令复跑，保留两次结果。 [037 T016 验收步骤](../../specs/037-tool-contracts-and-search-efficiency/tasks.md#同一条目标测试先失败后通过)
+  - [ ] 验收批准创建后拒绝编辑。批准 `write_file` 并回读文件，再拒绝 `edit_file`，核对文件内容、Git 状态及 `REAL` / `DENIED` 审计。 [037 T016 验收步骤](../../specs/037-tool-contracts-and-search-efficiency/tasks.md#批准创建后拒绝编辑)
+  - [ ] 对照同一个 `edit_file` 调用的两种拒绝。规则拒绝直接返回 `RUN_GRANT_DENIED`，人工拒绝经审批返回「审批已拒绝」。分别核对审批记录、`DENIED` 审计和目标文件内容。 [037 T016 验收步骤](../../specs/037-tool-contracts-and-search-efficiency/tasks.md#批准创建后拒绝编辑)
+  - [ ] 验收同一轮的两次写入分别审批。批准第一项、拒绝第二项，按同一 `runId` 对照两个审批请求和工具调用，核对第一份文件只写一次，第二份文件未创建。 [037 T016 验收步骤](../../specs/037-tool-contracts-and-search-efficiency/tasks.md#同一轮的两次写入分别审批)
+  - [ ] 验收文件修改和运行测试分别审批。批准 `edit_file` 后回读，等待独立的 `shell` 审批时核对测试进程尚未启动，批准命令后核对目标测试实际通过。 [037 T016 验收步骤](../../specs/037-tool-contracts-and-search-efficiency/tasks.md#文件修改和运行测试分别审批)
   - 验收以预期文件差异、目标测试的成功状态及输出为依据。用试跑或跳过的记录做对照，核对验收结论能区分实际改动与模拟结果。
 
 ### 6.9 搜索读取与目录排除
@@ -298,6 +314,13 @@ flowchart LR
 - [x] **让整次 `shell` 调用共用一个截止时间。** 等待进程结束、收集输出和有界清理都使用同一份剩余时间。到达期限时保留已收集的输出和明确的超时状态，并触发现有进程树清理。 [现有等待与清理](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L88)
   - 验收覆盖命令超时、命令接近截止时间退出但输出仍在收尾两种场景。核对调用能在预算内收尾，并保留可用的诊断信息。
   - **落点（2026-12-08）**：`shell` 起进程后立刻以 `System.nanoTime()` 落一个 `deadline`，`process.waitFor` 与两路 `awaitBounded(future, remaining(deadline))` 都只拿**剩余预算**；剩余 ≤ 0 时 `Future#get(0)` 立即超时、不退化成无界等待（此前 `stdout.get()` / `stderr.get()` 无参数，命令已退出但残留子进程攥着管道就会挂到进程树自然死掉）。超时路径先 `killTree`（子孙 → 自身）再在 `KILL_GRACE`（200 ms）内收已读内容。`awaitBounded` 刻意**不** `cancel(true)`：`InputStream.read` 不响应中断，真正让排空线程停下的是 `killTree` 关掉写端；`DRAINER` 也刻意不 `close()`，因为 `ExecutorService.close()` 会无限期等在途任务，等于把无界等待引回来。用例 `#shell_timeoutKeepsCollectedOutput` / `#shell_exitedButPipeHeldReturnsWithinBudget`（父进程立刻退出、派生进程继承管道的跨平台夹具）。
+- [ ] **让 `shell` 实时发布脱敏后的命令输出。** 复用运行事件，按 `toolCallId` 关联增量并标明 `stdout` 或 `stderr`。增量在发布前按各通道缓冲和脱敏，与输出限长一并验证。命令结束后仍返回退出码、终止状态和最终工具结果。 [现有输出读取](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L85) · [课件参考](https://aicodex.cc/student/lesson/e92639b6-0b57-4cee-a03f-4d4dbe9e234a)
+  - 验收用分两次输出的测试命令，确认首段在进程退出前可见，两路标记正确，跨片段的假凭据已经脱敏。进程结束后核对退出码和最终结果。
+- [ ] **为 `shell` 流式输出补充无换行尾段的验收。** 命令退出时将各通道缓冲的尾段脱敏后发出，再展示结束状态。 [命令输出读取](../../sableos-tool/src/main/java/com/sableos/tool/builtin/ShellTools.java#L85) · [课件参考](https://aicodex.cc/student/lesson/6ac2cd25-2fb1-4834-b5b0-3eaa4476e7fa)
+  - 用测试命令在 `stdout` 和 `stderr` 各写一段不带换行的尾部文字。核对每段文字完整显示一次、通道标记正确，随后独立展示退出状态和最终工具结果。
+- [ ] **为 `shell` 增加子命令和参数级授权。** 保留可执行程序白名单，在启动进程前按结构化 `arguments` 检查获准的子命令和参数范围。例如为只查仓库的 Agent 允许 `git status`、`git diff` 等明确的查询操作。 [现有程序白名单](../../sableos-tool/src/main/java/com/sableos/tool/sandbox/WhitelistSandbox.java#L145) · [课件参考](https://aicodex.cc/student/lesson/0e54a080-3279-453f-9023-ea0c71c7e142)
+  - 验收对同一个已在白名单内的可执行程序提供一组获准参数和一组未获准参数。核对获准请求按现有流程执行，未获准请求返回参数策略拒绝原因。
+- [ ] **验收启动进程前的拒绝与启动后的失败。** 复用现有白名单测试，用进程启动测试替身断言程序或参数策略拒绝时启动调用为零。再用可控的测试进程返回非零退出码，核对命令结果和审计能区分两种情况，并且只有实际退出时才记录退出码。`REAL` 表示进入工具 `execute()`，子进程是否启动需单独核对。 [现有命令测试](../../sableos-tool/src/test/java/com/sableos/tool/builtin/ShellToolsTest.java#L36) · [执行审计](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutor.java#L436)
 
 ## 7. MewCode Java 对照新增及补充待办
 
@@ -335,6 +358,17 @@ flowchart LR
   - 落点（2026-12-07）：**019（V9）**。`PromptBuilder.buildWithBudget` 按模型窗口分段留量，必需段永不裁剪，超限抛 `BudgetExceededException`（400 快速失败）；历史按 `HistoryUnit` 整组进退，禁止拆散工具配对；`sableos.context.*` 启动期 fail-fast。
 - [x] **工具大结果引用与会话摘要。** 对进入模型的结果做截取或用受控引用按需读取。原始历史和现行审计按原有契约保留。先交付结果预算，再加可恢复的摘要边界和原样保留的近期消息。用 `web_fetch`、长日志和连续工具调用验证输入量、当前任务保留与重启恢复。摘要模型调用纳入原有审计。
   - 落点（2026-12-07）：**019（V9）**。超预算结果替换为 `ToolResultRefSnippetFormatter` + `ToolResultRef`，原文仍完整留在 `sessions.messages_json` / `tool_invocations.result_json`；`GET .../tool-result-refs/{refId}` 按 `(session_id, ref_id)` 回查；`session_summaries` 用 `covered_until_index` + `covered_digest` + `history_version` 三重锚定，单会话至多一条 `ACTIVE`；摘要走 `ProviderService.chat` 自动落 `llm_calls`。
+- [ ] **区分旧文件读取结果和当前文件内容。** 为成功的 `read_file` 结果记录当次读取的路径、行范围和内容版本，按会话和工具调用 ID 关联。组装模型请求时，只检查本次准备提供给模型的相关文件结果。同一路径在一次组装中只检查一次。若发现文件已变更或删除，保留原始会话、审计和结果引用，在本次模型消息中注明状态。需要回答当前文件内容时，通过原有权限检查后重新读取。 [版本判定](../../sableos-core/src/main/java/com/sableos/core/filechange/FileVersion.java#L34) · [上下文组装](../../sableos-core/src/main/java/com/sableos/core/prompt/PromptBuilder.java#L732) · [课件参考](https://aicodex.cc/student/lesson/b66e0aa5-9986-43d9-9d48-476be24a4273)
+  - 复用现有的文件版本判定。每次读取结果绑定自己的版本，避免同一会话后来又读到新版本时，把之前的结果也误判为最新。旧会话缺少版本或当前无权核验时，标记为无法确认版本。过期提示保留工具请求与结果的配对关系。
+  - 验收覆盖文件未变、同长度修改、删除以及缺少版本记录。先读取返回 `a + b` 的文件，再由外部改成返回 `a - b`，追问「现在返回什么」。检查旧结果被标为历史版本，重新读取能取得新内容，原工具记录仍可查。
+- [ ] **限制系统消息规则文件的读取大小。** 给 `ContextLoader` 加载的 `AGENT.md` 正文来源文件和 `bootstrap` 启动文件设置单文件字节上限。读取时限制实际读入量。超限时明确报告文件相对路径和上限，停止本次规则组装，避免模型只收到半份规则。保留现有的模型请求总预算检查。 [规则文件读取](../../sableos-core/src/main/java/com/sableos/core/context/ContextLoader.java#L399) · [请求预算检查](../../sableos-core/src/main/java/com/sableos/core/prompt/PromptBuilder.java#L309) · [课件参考](https://aicodex.cc/student/lesson/3c0e1371-7b53-463a-8861-206fe0f2a8ac)
+  - 验收普通文件、恰好达到上限和超限三种情况，覆盖包含中文的 UTF-8 文件。核对上限按字节计算，限内规则完整加载，超限时用户能定位到对应文件，本次未向模型发送不完整的规则。
+- [ ] **为所有 Agent 增加工作区级 `bootstrap` 默认清单。** 在工作区配置里统一指定 `AGENTS.md` 等共享启动文件，现有和新建 Agent 都自动加载。先加载工作区默认文件，再加载该 Agent 自己配置的 `bootstrap` 文件，重复引用同一文件时只加载一次。默认清单初始为空，由工作区显式启用。 [工作区装配](../../sableos-boot/src/main/java/com/sableos/boot/react/ReactConfiguration.java#L60) · [现有启动文件加载](../../sableos-core/src/main/java/com/sableos/core/context/ContextLoader.java#L72)
+  - 验收工作区只配置一次 `AGENTS.md`。核对已有 Agent 和后来新建的 Agent 都能在系统消息中看到共享规则。带有专用启动文件的 Agent 仍会加载自己的文件。同一个 `AGENTS.md` 在两处同时引用时，系统消息只含一份。
+- [ ] **记录每次模型请求的上下文取舍原因。** 在现有 `BudgetBreakdown` 的汇总上提供按需诊断，按 `runId` 和模型轮次或请求标识定位。本次工具输出若改为引用，记录工具调用 ID、引用 ID 和触发原因。历史若因预算不足整组跳过或已被会话摘要覆盖，记录对应历史单元和原因。用编号、估算用量与原因排查，诊断中避免复制工具原文和提示词正文。 [现有预算汇总](../../sableos-core/src/main/java/com/sableos/core/prompt/BudgetBreakdown.java#L26) · [历史筛选](../../sableos-core/src/main/java/com/sableos/core/prompt/PromptBuilder.java#L599) · [课件参考](https://aicodex.cc/student/lesson/211a6bc4-6e66-4f6a-b0a7-9f55e909dd88)
+  - 验收用受限模型窗口，在同一次运行中覆盖工具原文保留、工具结果改用引用和较早历史整组跳过。将诊断与测试模型实际收到的消息逐项对照，并确认可用工具调用 ID 或引用 ID 找到原始记录。
+- [ ] **让会话摘要的覆盖范围与模型实际收到的历史一致。** 给独立摘要请求按所用摘要模型的窗口计算输入预算，为固定说明、已有摘要和输出留出空间。从上次覆盖边界之后按顺序选取能够容纳的连续完整历史单元，保持工具请求和结果成对。摘要成功后只按实际送入的历史范围保存覆盖边界和指纹。装不下一个完整单元或摘要生成失败时，沿用原有覆盖边界。 [现有摘要输入截取](../../sableos-core/src/main/java/com/sableos/core/prompt/ProviderBackedSessionSummarizer.java#L75) · [覆盖范围保存](../../sableos-core/src/main/java/com/sableos/core/prompt/PromptBuilder.java#L1128) · [课件参考](https://aicodex.cc/student/lesson/85f991fe-8350-4feb-b63a-e1cd3cc73cb8)
+  - 用小窗口的测试摘要模型捕获实际请求，让分界处包含一组工具请求和结果，并在预算之外放一条关键约定。核对摘要请求没有拆散工具配对，入库边界和指纹只对应实际送入的历史。留在预算之外的约定仍属于未覆盖历史，摘要失败时覆盖边界保持在原位置。
 
 ### 7.3 工具发现与只读并发
 
