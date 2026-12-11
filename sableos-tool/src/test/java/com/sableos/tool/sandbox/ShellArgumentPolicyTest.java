@@ -170,6 +170,10 @@ class ShellArgumentPolicyTest {
 
     assertThat(decision.allowed()).isFalse();
     assertThat(decision.reason()).contains("status").contains("-C");
+    // 049（N-1）：理由必须点明「全局选项必须位于子命令之前」，不能只写「未获准选项」——
+    // 后者会让运维去改 global-options，而它本来就登记过，真正的问题是位置。
+    assertThat(decision.reason()).contains("全局选项").contains("必须位于子命令").contains("之前");
+    assertThat(decision.reason()).as("不能退化成「未获准选项」的理由").doesNotContain("未获准选项");
   }
 
   @Test
@@ -186,7 +190,7 @@ class ShellArgumentPolicyTest {
   void valueOptionMissingValue_isDenied() {
     ShellArgumentPolicy.Decision decision = GIT.check("git", List.of("status", "-C"));
 
-    assertThat(decision.allowed()).as("子命令之后的 -C 不属于 global-options，按未获准选项拒绝").isFalse();
+    assertThat(decision.allowed()).as("子命令之后的取值型全局选项同样拒绝（位置规则，见 N-1）").isFalse();
 
     ShellArgumentPolicy.Decision trailing = GIT.check("git", List.of("-C"));
     assertThat(trailing.allowed()).isFalse();

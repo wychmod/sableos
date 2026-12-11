@@ -198,6 +198,9 @@
 
 ## 范围之外
 
+- **`SUMMARY_COVERED` 的语义在 049 收窄**：只有当摘要段**真的注入**本轮上下文时，覆盖区单元才记
+  `SUMMARY_COVERED`；摘要段装不下预算时改用新增的 `SUMMARY_NOT_INJECTED`（并让覆盖区回退到历史路径）。
+  见 [049 P-1](../049-review-followups/spec.md)。
 - 不把诊断写入数据库或运行事件流（方案①被否决，见 Clarifications）。
 - 不改 `BudgetBreakdown` 的字段（汇总保持原样，诊断是并列的逐条视图）。
 - 不改 `HistoryUnit.slice` 的分组规则，也不改 019 的「必需段永不裁剪 + 超限零调用」语义。

@@ -106,6 +106,7 @@ Skill 元信息拼成 system prompt。现状有两个缺口：
 - 上限只作用于**规则文件**（`AGENT.md` 正文来源 / `bootstrap`），不影响 Skill 正文按需读取（那是 028 的 `load_skill_body`，
   有自己的校验，不在本规格范围）。
 - 去重按**相对路径文本**判等（规范化后），不做真实路径（`toRealPath`）解析——规则文件不跟随软链，避免在热路径上做 IO。
+  **代价（049 / N-7）**：同一文件的相对 / 绝对两种写法不去重，会各加载一次（只影响 token，不影响内容正确性）。
 - 默认清单的缺失文件沿用既有 WARN 语义（不 fail-fast），因为工作区配置可能分环境；只有**超限**才 fail-fast。
 
 ## Clarifications
@@ -122,6 +123,9 @@ Skill 元信息拼成 system prompt。现状有两个缺口：
 - **Q：默认清单能不能用绝对路径？** A：定位根与 `Profile.bootstrap()` 相同（工作区根），语义上应是工作区内相对路径；
   与既有 `bootstrap` 一致，不额外禁止绝对路径（它就是会让 `bootstrapDir.resolve(abs)` 得到该绝对路径），
   但本规格不为其提供保证，且默认清单为工作区显式启用，由运维负责。
+  **049 / N-7（已知边界）**：同一文件的相对 / 绝对两种写法（`AGENTS.md` 与 `/abs/ws/AGENTS.md`）**不会去重**，
+  会各加载一次、prompt 里出现两份正文。去重键是规范化后的相对路径文本（见上一条），不做真实路径判等，
+  理由与代价见 Assumptions。这是有意取舍，不是缺陷；要改须先解决热路径 IO 问题。
 - **Q：为什么 `ContextRuleFileTooLargeException` 不继承 `IllegalArgumentException`？** A：项目既有的通用
   `IllegalArgumentException` → 400 会**原样回显** `ex.getMessage()`；本异常是领域失败，用独立类型 + 精确 handler 才能
   与「参数格式非法」区分，并与 `WhitelistValidationException` 的既有取舍一致。
