@@ -50,6 +50,45 @@ const questionPayload = computed<InteractionQuestionPayload | null>(() => {
 
 const options = computed(() => questionPayload.value?.options ?? [])
 const showQuestionNote = computed(() => questionPayload.value?.allowNote !== false)
+
+/**
+ * 042：审批的 diff 预览。只做「按行首字符分类 + 文本渲染」，**不用 v-html**——
+ * 预览正文来自模型生成的工具参数，把它当 HTML 插入等于让模型直接写页面。
+ */
+interface DiffLine {
+  kind: 'add' | 'remove' | 'meta' | 'context'
+  text: string
+}
+
+const diffPreview = computed<string | null>(() => {
+  const raw = props.interaction?.diffPreview
+  return typeof raw === 'string' && raw.length > 0 ? raw : null
+})
+
+const diffLines = computed<DiffLine[]>(() => {
+  const raw = diffPreview.value
+  if (!raw) return []
+  // 去掉末尾换行再切：否则最后一行永远是空的占位行。
+  const normalized = raw.endsWith('\n') ? raw.slice(0, -1) : raw
+  return normalized.split('\n').map((line) => {
+    if (line.startsWith('+++') || line.startsWith('---')) {
+      return { kind: 'meta', text: line }
+    }
+    if (line.startsWith('@@')) {
+      return { kind: 'meta', text: line }
+    }
+    if (line.startsWith('+')) {
+      return { kind: 'add', text: line }
+    }
+    if (line.startsWith('-')) {
+      return { kind: 'remove', text: line }
+    }
+    return { kind: 'context', text: line }
+  })
+})
+
+const diffTruncated = computed(() => props.interaction?.diffPreviewTruncated === true)
+const diffRedacted = computed(() => props.interaction?.diffPreviewRedacted === true)
 const questionPrompt = computed(
   () => questionPayload.value?.prompt || t('Agent 正在等待你的答复'),
 )
@@ -339,6 +378,29 @@ function handleKeydown(event: KeyboardEvent): void {
           </div>
         </div>
 
+        <!-- 042：批准前看得见增删行。文本节点逐行渲染，禁 v-html。 -->
+        <section v-if="diffPreview" class="interaction-diff" aria-label="变更预览">
+          <div class="interaction-diff__head">
+            <span class="interaction-diff__title">{{ t('变更预览') }}</span>
+            <span v-if="diffRedacted" class="interaction-diff__badge interaction-diff__badge--warn">
+              {{ t('敏感值已隐藏') }}
+            </span>
+            <span v-if="diffTruncated" class="interaction-diff__badge">
+              {{ t('预览已截断') }}
+            </span>
+          </div>
+          <pre class="interaction-diff__body"><code><span
+            v-for="(line, index) in diffLines"
+            :key="index"
+            class="interaction-diff__line"
+            :class="`interaction-diff__line--${line.kind}`"
+          >{{ line.text }}</span></code></pre>
+          <p v-if="interaction.diffFingerprint" class="interaction-diff__fingerprint">
+            <span>{{ t('变更指纹') }}</span>
+            <span class="mono">{{ interaction.diffFingerprint }}</span>
+          </p>
+        </section>
+
         <details class="interaction-details">
           <summary>{{ t('查看版本与参数指纹') }}</summary>
           <dl class="interaction-detail-grid">
@@ -614,6 +676,99 @@ function handleKeydown(event: KeyboardEvent): void {
 }
 
 .interaction-target__value .mono {
+  color: var(--text-secondary);
+}
+
+/* 042：diff 预览。等宽、可滚动；增删行只靠左侧色条与文字色区分，不引入图标依赖。 */
+.interaction-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: #080808;
+}
+
+.interaction-diff__head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.interaction-diff__title {
+  color: var(--text-faint);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.interaction-diff__badge {
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.interaction-diff__badge--warn {
+  border-color: #7c4a12;
+  color: #f0b46c;
+}
+
+.interaction-diff__body {
+  max-height: 260px;
+  margin: 0;
+  padding: var(--space-2) 0;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: #040404;
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  line-height: 1.5;
+}
+
+.interaction-diff__line {
+  display: block;
+  padding: 0 var(--space-2);
+  white-space: pre;
+  /* 行内换行不折行：diff 的对齐信息在行首，折行会让看不出来哪条是增删。 */
+}
+
+.interaction-diff__line--add {
+  border-left: 2px solid #2f7d4f;
+  background: rgba(47, 125, 79, 0.14);
+  color: #8fd6a8;
+}
+
+.interaction-diff__line--remove {
+  border-left: 2px solid #8f3a3a;
+  background: rgba(143, 58, 58, 0.14);
+  color: #f0a0a0;
+}
+
+.interaction-diff__line--meta {
+  border-left: 2px solid transparent;
+  color: var(--text-faint);
+}
+
+.interaction-diff__line--context {
+  border-left: 2px solid transparent;
+  color: var(--text-secondary);
+}
+
+.interaction-diff__fingerprint {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--text-faint);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.interaction-diff__fingerprint .mono {
   color: var(--text-secondary);
 }
 

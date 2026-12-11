@@ -400,6 +400,10 @@ export const en: Record<string, string> = {
   '审批请求': 'Approval request',
   '（无参数摘要）': '(no parameter summary)',
   '逻辑目标 → 实际目标': 'Logical target → resolved target',
+  // 042：审批抽屉的 diff 预览（'预览已截断' 已由 041 在本文件前部定义，此处复用不重复声明）
+  '变更预览': 'Change preview',
+  '敏感值已隐藏': 'Sensitive values hidden',
+  '变更指纹': 'Change fingerprint',
   '查看版本与参数指纹': 'View version and parameter fingerprint',
   '目标版本': 'Target version',
   '参数指纹': 'Parameter fingerprint',

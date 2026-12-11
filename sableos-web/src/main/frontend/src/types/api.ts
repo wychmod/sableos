@@ -241,6 +241,13 @@ export interface RunInteractionView {
   invalidationReason: string | null
   expiresAt: string | null
   createdAt: string
+  // 042：审批的 diff 预览。只有文件类写工具（write_file / edit_file / multi_edit）才有；
+  // 其余工具与旧载荷是 null。预览**不参与**批准判定，只是「批准前看得见改什么」。
+  diffPreview: string | null
+  diffPreviewTruncated: boolean | null
+  diffPreviewRedacted: boolean | null
+  /** 与 025 审批绑定串 `file:<实路径>@<写前哈希>#<diffSha>` 的 `#` 分量同值。 */
+  diffFingerprint: string | null
 }
 
 /** QUESTION 的题目结构。 */

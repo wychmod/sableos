@@ -9,6 +9,8 @@ import com.sableos.core.filechange.ApprovalBindingContext;
 import com.sableos.core.hook.HookExecutionStatus;
 import com.sableos.core.hook.LifecycleHookEngine;
 import com.sableos.core.hook.PreToolHookOutcome;
+import com.sableos.core.interaction.ApprovalPreview;
+import com.sableos.core.interaction.ApprovalResolution;
 import com.sableos.core.interaction.ExecutionOutcome;
 import com.sableos.core.interaction.ExecutionPhase;
 import com.sableos.core.interaction.InteractionPolicy;
@@ -604,11 +606,16 @@ public final class ToolExecutor {
     }
     InteractionPolicy policy = policy(context);
     if (policy.requiresApproval(call.name())) {
-      ResolvedTarget target = resolve(call).orElse(null);
-      if (target == null) {
+      ApprovalResolution resolution = resolveForApproval(call).orElse(null);
+      if (resolution == null) {
         return auditedFailure(sessionId, call, "审批目标无法解析，拒绝执行", false);
       }
-      throw new RunSuspendException(InteractionType.APPROVAL, call, null, target, toJson(target));
+      throw new RunSuspendException(
+          InteractionType.APPROVAL,
+          call,
+          null,
+          resolution.target(),
+          approvalPayload(resolution.target(), resolution.preview()));
     }
     return execute(sessionId, call);
   }
@@ -659,6 +666,40 @@ public final class ToolExecutor {
             sessionId, call, "[DENIED:HOOK_PRE_TOOL] " + outcome.denialReason(), false);
       }
     }
+    ToolResult denied = recheckBeforeDispatch(sessionId, call, interaction);
+    if (denied != null) {
+      return denied;
+    }
+    Instant now = clock.instant();
+    if (interactionStore != null
+        && !interactionStore.casMarkDispatching(
+            interaction.requestId(), interaction.version(), now)) {
+      return auditedFailure(sessionId, call, "审批执行状态冲突，未执行", false);
+    }
+    ToolResult result;
+    // 025：把已批准的文件绑定带进受保护提交临界区，由提交器在锁内按最新实盘重算后逐项比对，
+    // 堵住「执行前复核通过 → 写盘前文件又被改」的时间窗。
+    try (ApprovalBindingContext.Scope ignored =
+        ApprovalBindingContext.open(
+            ApprovalBinding.fromTargetVersionToken(
+                    interaction.requestId(), interaction.targetVersion())
+                .orElse(null))) {
+      result = executePipeline(sessionId, call, null, false);
+    }
+    recordApprovedOutcome(call, interaction, result);
+    return result;
+  }
+
+  /**
+   * 022 的四道执行前复检（取消 → 授权 → 目标漂移 → 沙箱），顺序固定、不得重排。
+   *
+   * <p>抽成独立方法只为一件事：`executeApproved` 超过 80 行会被阿里 P3C 的 {@code MethodTooLongRule} 拦下。
+   * 顺序与各分支的收口原因码保持原样，未做任何语义改动。
+   *
+   * @return 拒绝时的失败结果；全部通过返回 {@code null}（继续派发）
+   */
+  private ToolResult recheckBeforeDispatch(
+      String sessionId, ToolCallRequest call, RunInteraction interaction) {
     RunContext context = RunContext.current();
     // 取消 / 超时：先收口交互行、落一条失败审计，再把异常抛给上层。
     // 此前这里直接 throwIfCancelled()，抛点位于 closeInteraction / auditedFailure 之前，
@@ -678,58 +719,53 @@ public final class ToolExecutor {
           interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "AUTHORIZATION_REVOKED");
       return auditedFailure(sessionId, call, decision.message(), false);
     }
-    ResolvedTarget current = resolve(call).orElse(null);
-    if (current == null || drifted(interaction, current)) {
+    ApprovalResolution current = resolveForApproval(call).orElse(null);
+    if (current == null || drifted(interaction, current.target())) {
       closeInteraction(interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "TARGET_DRIFT");
       InteractionPolicy policy = policy(context);
       if (current != null && policy.repromptOnTargetDrift()) {
+        // 042：重审时的预览按**当前**磁盘重算（解析器刚读过盘），新 requestId 自然带上新预览。
         throw new RunSuspendException(
-            InteractionType.APPROVAL, call, null, current, toJson(current));
+            InteractionType.APPROVAL,
+            call,
+            null,
+            current.target(),
+            approvalPayload(current.target(), current.preview()));
       }
       return auditedFailure(sessionId, call, "审批目标已变化，拒绝执行", false);
     }
     if (sandboxChecker != null) {
       try {
-        sandboxChecker.verifyBeforeDispatch(call.name(), call.argumentsJson(), current);
+        sandboxChecker.verifyBeforeDispatch(call.name(), call.argumentsJson(), current.target());
       } catch (RuntimeException denied) {
         closeInteraction(
             interaction, ExecutionPhase.PRE_EXEC, ExecutionOutcome.NONE, "SANDBOX_DENIED");
         return auditedFailure(sessionId, call, "审批后沙箱校验未通过，已拒绝执行", false);
       }
     }
-    Instant now = clock.instant();
-    if (interactionStore != null
-        && !interactionStore.casMarkDispatching(
-            interaction.requestId(), interaction.version(), now)) {
-      return auditedFailure(sessionId, call, "审批执行状态冲突，未执行", false);
+    return null;
+  }
+
+  /** 批准后执行已发生：把 {@code tool_invocations.id} 与终态回写到交互行。 */
+  private void recordApprovedOutcome(
+      ToolCallRequest call, RunInteraction interaction, ToolResult result) {
+    if (interactionStore == null) {
+      return;
     }
-    ToolResult result;
-    // 025：把已批准的文件绑定带进受保护提交临界区，由提交器在锁内按最新实盘重算后逐项比对，
-    // 堵住「执行前复核通过 → 写盘前文件又被改」的时间窗。
-    try (ApprovalBindingContext.Scope ignored =
-        ApprovalBindingContext.open(
-            ApprovalBinding.fromTargetVersionToken(
-                    interaction.requestId(), interaction.targetVersion())
-                .orElse(null))) {
-      result = executePipeline(sessionId, call, null, false);
+    if (result.success()) {
+      interactionStore.markExecutionConfirmed(
+          interaction.requestId(),
+          lookupInvocationId(call),
+          ExecutionPhase.COMPLETED,
+          clock.instant());
+    } else {
+      interactionStore.markExecutionClosed(
+          interaction.requestId(),
+          ExecutionPhase.COMPLETED,
+          ExecutionOutcome.UNKNOWN,
+          "EXECUTION_FAILED",
+          clock.instant());
     }
-    if (interactionStore != null) {
-      if (result.success()) {
-        interactionStore.markExecutionConfirmed(
-            interaction.requestId(),
-            lookupInvocationId(call),
-            ExecutionPhase.COMPLETED,
-            clock.instant());
-      } else {
-        interactionStore.markExecutionClosed(
-            interaction.requestId(),
-            ExecutionPhase.COMPLETED,
-            ExecutionOutcome.UNKNOWN,
-            "EXECUTION_FAILED",
-            clock.instant());
-      }
-    }
-    return result;
   }
 
   private void closeInteraction(
@@ -772,11 +808,42 @@ public final class ToolExecutor {
     return invocationIdLookup.findLatestId(runId, toolCallId(call));
   }
 
-  private Optional<ResolvedTarget> resolve(ToolCallRequest call) {
+  /**
+   * 042：一次解析出目标与预览，供挂起与重审共用。
+   *
+   * <p>不再分两次调 {@code resolve()} 与「取预览」：拆开就多一次文件读，且两次读之间文件能被改， 审批人看到的 diff 与批准绑定的 diff 会不同源（正是 022 /
+   * 025 要堵的时间窗）。
+   */
+  private Optional<ApprovalResolution> resolveForApproval(ToolCallRequest call) {
     if (targetVersionResolver == null) {
       return Optional.empty();
     }
-    return targetVersionResolver.resolve(call.name(), call.argumentsJson());
+    return targetVersionResolver.resolveForApproval(call.name(), call.argumentsJson());
+  }
+
+  /**
+   * 042：审批挂起载荷。有预览时是「目标字段 + 预览字段」的对象，没有时保持 022 的裸 {@link ResolvedTarget} JSON。
+   *
+   * <p>兼容性要点：022 的挂起载荷往返用例（{@code ToolExecutorApprovalTest}）喂的是假解析器，走不到预览分支， 所以那里读到的仍是裸目标
+   * JSON；生产文件工具才多出预览键。
+   */
+  private static String approvalPayload(ResolvedTarget target, ApprovalPreview preview) {
+    if (preview == null) {
+      return toJson(target);
+    }
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("toolName", target.toolName());
+    payload.put("logicalTarget", target.logicalTarget());
+    payload.put("resolvedTarget", target.resolvedTarget());
+    payload.put("targetVersion", target.targetVersion());
+    payload.put("paramsHash", target.paramsHash());
+    payload.put("paramsSummary", target.paramsSummary());
+    payload.put("redacted", target.redacted());
+    payload.put("diffPreview", preview.diffPreview());
+    payload.put("diffPreviewTruncated", preview.truncated());
+    payload.put("diffPreviewRedacted", preview.redacted());
+    payload.put("diffFingerprint", preview.diffFingerprint());
+    return toJson(payload);
   }
 
   private static boolean drifted(RunInteraction interaction, ResolvedTarget current) {
