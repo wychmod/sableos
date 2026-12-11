@@ -4,6 +4,8 @@ import com.sableos.core.run.RunEvent;
 import com.sableos.core.terminal.TerminalRenderMode;
 import com.sableos.core.terminal.TerminalViewMode;
 import java.io.PrintStream;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -50,6 +52,14 @@ public final class RunEventRenderer {
   /** 041：工具结果摘要被后端截断（{@code TOOL_FINISHED.truncated}）。 */
   private static final String TRUNCATED_LABEL = "预览已截断";
 
+  /** 045：该通道的实时输出已达发布上限，后续不再推送（与「摘要被截断」不是一回事）。 */
+  private static final String OUTPUT_LIMIT_LABEL = "实时输出已达上限，后续不再显示";
+
+  /** 045：{@code TOOL_OUTPUT.stream} 的两个取值，与服务端 {@code ToolOutputStream} 同源。 */
+  private static final String STDOUT_CHANNEL = "stdout";
+
+  private static final String STDERR_CHANNEL = "stderr";
+
   private static final String APPROVAL_TYPE = "APPROVAL";
   private static final String APPROVED_STATUS = "APPROVED";
   private static final String DENIED_STATUS = "DENIED";
@@ -79,6 +89,14 @@ public final class RunEventRenderer {
       new AtomicReference<>(TerminalViewMode.COMPACT);
   private final ReentrantLock writeLock = new ReentrantLock();
   private final StringBuilder pendingText = new StringBuilder();
+
+  /**
+   * 045：各通道「最后一段还没换行」的增量。
+   *
+   * <p>只有 DETAIL 视图会填充：COMPACT 完全不碰增量输出（既有输出零变化）。残留段在该工具的 {@code TOOL_FINISHED}
+   * 到达时补一行，随后清空——因此「无换行尾段」在终端上仍然是完整的一行。
+   */
+  private final Map<String, String> toolOutputCarry = new HashMap<>();
 
   private String currentRunId;
   private long lastSeq;
@@ -114,6 +132,7 @@ public final class RunEventRenderer {
         lastSeq = 0;
         lastStage = null;
         suppressNextToolStart = false;
+        toolOutputCarry.clear();
       }
       if (event.seq() > lastSeq) {
         lastSeq = event.seq();
@@ -132,8 +151,10 @@ public final class RunEventRenderer {
         }
         case TOOL_FINISHED -> {
           flushPending();
+          flushToolOutputCarry(event);
           renderToolFinished(event);
         }
+        case TOOL_OUTPUT -> renderToolOutput(event);
         case MODEL_REQUESTED -> {
           // 041：每轮模型请求前都会发；连续出现（含 032 的多次物理尝试）只提示一次。
           flushPending();
@@ -149,6 +170,7 @@ public final class RunEventRenderer {
         }
         case RUN_TERMINAL -> {
           flushPending();
+          flushAllToolOutputCarry();
           renderTerminal(event);
         }
         default -> {
@@ -294,6 +316,84 @@ public final class RunEventRenderer {
       lastStage = Stage.TOOL;
     }
     line(renderMode == TerminalRenderMode.TTY_RICH ? YELLOW + message + RESET : message.toString());
+  }
+
+  /**
+   * 045：工具增量输出。**仅 DETAIL 视图**渲染，按 {@code [stdout] } / {@code [stderr] } 前缀逐行输出； COMPACT
+   * 完全不输出（既有输出零变化）。
+   *
+   * <p>文本在服务端已脱敏，这里只做换行归一与行切分。没有换行的残段留在 {@link #toolOutputCarry} 里， 等该工具的 {@code TOOL_FINISHED}
+   * 到达时补一行——这样无换行尾段在终端上仍然是完整的一行、且只出现一次。
+   */
+  private void renderToolOutput(RunEvent event) {
+    if (viewMode.get() != TerminalViewMode.DETAIL) {
+      return;
+    }
+    String text = asString(event.payload().get("text"));
+    if (text == null || text.isEmpty()) {
+      return;
+    }
+    String toolCallId = asString(event.payload().get("toolCallId"));
+    String channel = channelLabel(asString(event.payload().get("stream")));
+    String key = (toolCallId == null ? "" : toolCallId) + '|' + channel;
+    boolean truncated = Boolean.TRUE.equals(event.payload().get("truncated"));
+    StringBuilder buffer = new StringBuilder(toolOutputCarry.getOrDefault(key, ""));
+    buffer.append(text.replace("\r\n", NEWLINE).replace('\r', '\n'));
+    int newline;
+    while ((newline = buffer.indexOf(NEWLINE)) >= 0) {
+      emitToolOutputLine(channel, buffer.substring(0, newline));
+      buffer.delete(0, newline + 1);
+    }
+    if (buffer.length() == 0) {
+      toolOutputCarry.remove(key);
+    } else {
+      toolOutputCarry.put(key, buffer.toString());
+    }
+    if (truncated) {
+      // 发布上限提示：单独一行，且与正文区分，避免被当成命令的真实输出。
+      line(dim("[" + channel + "] " + OUTPUT_LIMIT_LABEL));
+    }
+  }
+
+  /** 该工具收尾：把它两路残段各补一行，然后清掉。 */
+  private void flushToolOutputCarry(RunEvent event) {
+    if (viewMode.get() != TerminalViewMode.DETAIL || toolOutputCarry.isEmpty()) {
+      return;
+    }
+    String toolCallId = asString(event.payload().get("toolCallId"));
+    String prefix = (toolCallId == null ? "" : toolCallId) + '|';
+    for (String channel : new String[] {STDOUT_CHANNEL, STDERR_CHANNEL}) {
+      String remainder = toolOutputCarry.remove(prefix + channel);
+      if (remainder != null && !remainder.isEmpty()) {
+        emitToolOutputLine(channel, remainder);
+      }
+    }
+  }
+
+  /** 运行收尾：把任何还没补出的残段全部补出（异常路径兜底，保证不丢文字）。 */
+  private void flushAllToolOutputCarry() {
+    if (toolOutputCarry.isEmpty()) {
+      return;
+    }
+    for (String channel : new String[] {STDOUT_CHANNEL, STDERR_CHANNEL}) {
+      String suffix = '|' + channel;
+      for (Map.Entry<String, String> entry : Map.copyOf(toolOutputCarry).entrySet()) {
+        if (!entry.getKey().endsWith(suffix)) {
+          continue;
+        }
+        toolOutputCarry.remove(entry.getKey());
+        emitToolOutputLine(channel, entry.getValue());
+      }
+    }
+  }
+
+  private void emitToolOutputLine(String channel, String text) {
+    line(dim("[" + channel + "] ") + text);
+  }
+
+  private static String channelLabel(String stream) {
+    // 通道取值由服务端枚举固定为 stdout / stderr，不依赖 toLowerCase 的 Unicode 区域语义。
+    return STDERR_CHANNEL.equals(stream) ? STDERR_CHANNEL : STDOUT_CHANNEL;
   }
 
   private void renderToolFinished(RunEvent event) {

@@ -99,6 +99,8 @@ const sending = ref(false)
 const sendError = shallowRef<ApiError | null>(null)
 const liveText = ref('')
 const liveTools = ref<ToolProgress[]>([])
+/** 045：每个工具条目保留的实时输出字符数上限，避免长跑把 DOM 拖大。 */
+const TOOL_OUTPUT_LIMIT = 4096
 const liveStatus = ref('')
 const livePartial = ref(false)
 const liveTerminalReason = ref('')
@@ -551,6 +553,9 @@ function applyLiveEvent(event: RunEvent): void {
       void loadTodos(event.sessionId, true)
     }
   }
+  if (event.type === 'TOOL_OUTPUT') {
+    appendToolOutput(event)
+  }
   if (event.type === 'RUN_WAITING') {
     liveStatus.value = 'WAITING_INPUT'
     // 041：审批挂起与 ask_user 反问是两种等待，面板文案不同。
@@ -575,6 +580,29 @@ function applyLiveEvent(event: RunEvent): void {
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
   }
+}
+
+/**
+ * 045：把一条 `TOOL_OUTPUT` 追加到对应工具条目。
+ *
+ * <p>每通道至多保留最后 {@link TOOL_OUTPUT_LIMIT} 个字符——后端已按「发布上限」限了总推送量，这里再兜一层，
+ * 避免长跑把 DOM 拖大。`TOOL_FINISHED` 到达后条目的最终结果摘要照常覆盖 `summary`，增量保留在折叠块里。
+ */
+function appendToolOutput(event: RunEvent): void {
+  const id = String(event.payload.toolCallId ?? '')
+  const text = typeof event.payload.text === 'string' ? event.payload.text : ''
+  if (!id || !text) return
+  const truncated = event.payload.truncated === true
+  liveTools.value = liveTools.value.map((tool) => {
+    if (tool.toolCallId !== id) return tool
+    const merged = (tool.output ?? '') + text
+    return {
+      ...tool,
+      output:
+        merged.length > TOOL_OUTPUT_LIMIT ? merged.slice(merged.length - TOOL_OUTPUT_LIMIT) : merged,
+      outputTruncated: tool.outputTruncated === true || truncated,
+    }
+  })
 }
 
 /** 041：RUN_RESUMED 的审批结论 → 面板阶段。非审批（ask_user）没有 decisionStatus，按无阶段处理。 */
@@ -640,6 +668,8 @@ function readSummary(raw: unknown): RunSummaryView | null {
 
 function knownLiveType(type: string): boolean {
   return (
+    // 045：工具增量输出；未知类型的跳过规则对其它消费方（如 033 的 JSONL）仍然成立。
+    type === 'TOOL_OUTPUT' ||
     type === 'RUN_ACCEPTED' ||
     type === 'TEXT_DELTA' ||
     type === 'TOOL_STARTED' ||

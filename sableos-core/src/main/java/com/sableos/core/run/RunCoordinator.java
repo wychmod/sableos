@@ -865,7 +865,12 @@ public final class RunCoordinator implements AutoCloseable {
     }
     RunEvent event = event(run, seq, type, payload);
     bus.publish(event);
-    store.noteProgress(run.runId, seq, run.context.hasEmittedText());
+    if (type != RunEventType.TOOL_OUTPUT) {
+      // 045：TOOL_OUTPUT 是行级高频事件，每条都 UPDATE 一次 runs.last_seq 会把 10k 行命令变成 10k 次写库。
+      // last_seq 只服务「重连 / 重启后判断是否有部分输出」，紧随其后的 TOOL_FINISHED 会把它一次性追上，
+      // 因此这里跳过进度回写；其余事件类型的口径不变。
+      store.noteProgress(run.runId, seq, run.context.hasEmittedText());
+    }
     return event;
   }
 

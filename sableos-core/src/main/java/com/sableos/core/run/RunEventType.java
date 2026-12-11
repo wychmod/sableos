@@ -6,6 +6,16 @@ public enum RunEventType {
   TEXT_DELTA,
   TOOL_STARTED,
   TOOL_FINISHED,
+  /**
+   * 045：工具执行过程中的增量输出（当前只有 {@code shell} 发布）。非终态。
+   *
+   * <p>负载 {@code {toolCallId, toolName, stream, seq, text, redacted}}，{@code stream} 取 {@code
+   * stdout} / {@code stderr}，{@code seq} 按<b>通道</b>从 1 递增，{@code text} 已在发布前脱敏。超发布上限时额外一条 {@code
+   * truncated=true} 的提示段。放在 {@link #TOOL_FINISHED} 之后、{@link #RUN_TERMINAL} 之前。
+   *
+   * <p>新增枚举值向后兼容——018 契约要求消费方跳过未知非终态类型。
+   */
+  TOOL_OUTPUT,
   RUN_WAITING,
   RUN_RESUMED,
   RECOVERY_STAGE,

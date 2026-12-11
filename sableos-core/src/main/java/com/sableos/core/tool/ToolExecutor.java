@@ -460,7 +460,8 @@ public final class ToolExecutor {
     }
 
     try {
-      ToolResult result = withAgentContext(toolCallId, () -> tool.execute(input));
+      // 044 + 045：toolCallId 供「读取版本按调用绑定」与「TOOL_OUTPUT 关联」共用，toolName 供 045 发布口标识来源。
+      ToolResult result = withAgentContext(toolCallId, call.name(), () -> tool.execute(input));
       return finishExecuted(sessionId, call, toolCallId, tool, result, start);
     } catch (RuntimeException e) {
       ToolResult result = ToolResult.failure(EXECUTION_FAILURE_PREFIX + e.getMessage(), true);
@@ -1036,23 +1037,41 @@ public final class ToolExecutor {
   }
 
   /**
-   * 在「当前 Agent + 当前工具调用 + 当前任务工作区」上下文里执行工具。
+   * 在「当前 Agent + 当前工具调用 + 当前任务工作区 + 增量输出发布口」上下文里执行工具。
    *
    * <p>Agent 名来自 {@link ProfileContext#current()}（第 30 节 per-agent 记忆）；工具调用标识供工具把「本次结果绑定的版本」 按
-   * {@code toolCallId} 带出（044）；任务工作区来自当前运行的 {@code ACTIVE} 绑定（025 FR-006）。执行的线程就是真正跑 {@code
-   * execute()} 的线程（并行派发时是工作线程），三者执行完（含异常）一律恢复原值，避免线程复用串台。
+   * {@code toolCallId} 带出（044）；任务工作区来自当前运行的 {@code ACTIVE} 绑定（025 FR-006）；发布口（045）只在有 {@link
+   * RunContext} 与 {@code RunEventSink} 时安装，因此「没有运行事件口就零发布」由这一处决定，工具自己不做判断。 执行的线程就是真正跑 {@code
+   * execute()} 的线程（并行派发时是工作线程），四者执行完（含异常）一律恢复原值，避免线程复用串台。
+   *
+   * @param toolCallId 本次工具调用标识，随每条 {@code TOOL_OUTPUT} 下发
+   * @param toolName 工具名
+   * @param action 实际执行体
+   * @return 工具结果
    */
-  private ToolResult withAgentContext(String toolCallId, Supplier<ToolResult> action) {
+  private ToolResult withAgentContext(
+      String toolCallId, String toolName, Supplier<ToolResult> action) {
     Profile profile = ProfileContext.current();
     ToolExecutionContext.setAgentName(profile == null ? null : profile.name());
     ToolInvocationContext.setToolCallId(toolCallId);
     try (com.sableos.core.filechange.TaskWorkspaceContext.Scope ignored =
-        com.sableos.core.filechange.TaskWorkspaceContext.open(resolveTaskWorkspace())) {
+            com.sableos.core.filechange.TaskWorkspaceContext.open(resolveTaskWorkspace());
+        ToolOutputContext.Scope ignoredOutput =
+            ToolOutputContext.open(outputPublisher(toolCallId, toolName))) {
       return action.get();
     } finally {
       ToolInvocationContext.clear();
       ToolExecutionContext.clear();
     }
+  }
+
+  /** 045：当前运行事件口可用时才建发布口；无运行上下文 / 无 sink 时返回 null（工具侧据此零发布）。 */
+  private ToolOutputPublisher outputPublisher(String toolCallId, String toolName) {
+    RunContext context = RunContext.current();
+    if (context == null || context.eventSink() == null) {
+      return null;
+    }
+    return new RunEventToolOutputPublisher(context.eventSink(), toolCallId, toolName, sanitizer);
   }
 
   /**

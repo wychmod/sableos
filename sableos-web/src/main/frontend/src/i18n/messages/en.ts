@@ -24,6 +24,8 @@ export const en: Record<string, string> = {
   '正在处理工具请求': 'Handling tool request',
   '已批准执行': 'Approved; executing',
   '预览已截断': 'Preview truncated',
+  '实时输出': 'Live output',
+  '实时输出已达上限': 'Live output limit reached',
   '刷新中': 'Refreshing',
   '保存': 'Save',
   '保存中…': 'Saving…',

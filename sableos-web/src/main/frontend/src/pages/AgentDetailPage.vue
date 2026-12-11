@@ -214,6 +214,8 @@ const interactiveEnabled = ref(false)
 const sessionSending = ref(false)
 const liveText = ref('')
 const liveTools = ref<ToolProgress[]>([])
+/** 045：每个工具条目保留的实时输出字符数上限，与 SessionsPage 同口径。 */
+const TOOL_OUTPUT_LIMIT = 4096
 const liveStatus = ref('')
 const livePartial = ref(false)
 const liveTerminalReason = ref('')
@@ -366,7 +368,9 @@ function applyLiveEvent(event: RunEvent): void {
     event.type !== 'RUN_WAITING' &&
     event.type !== 'RUN_RESUMED' &&
     // 041：非终态阶段事件；其余未知类型仍然跳过。
-    event.type !== 'MODEL_REQUESTED'
+    event.type !== 'MODEL_REQUESTED' &&
+    // 045：工具增量输出。
+    event.type !== 'TOOL_OUTPUT'
   ) {
     return
   }
@@ -410,6 +414,9 @@ function applyLiveEvent(event: RunEvent): void {
         : tool,
     )
   }
+  if (event.type === 'TOOL_OUTPUT') {
+    appendToolOutput(event)
+  }
   if (event.type === 'RUN_WAITING') {
     liveStatus.value = 'WAITING_INPUT'
     liveStage.value =
@@ -432,6 +439,28 @@ function applyLiveEvent(event: RunEvent): void {
   } else if (!liveStatus.value) {
     liveStatus.value = 'RUNNING'
   }
+}
+
+/**
+ * 045：把一条 `TOOL_OUTPUT` 追加到对应工具条目（与 SessionsPage 同口径）。
+ *
+ * <p>每通道至多保留最后 {@link TOOL_OUTPUT_LIMIT} 个字符；`TOOL_FINISHED` 到达后最终结果摘要照常覆盖 `summary`。
+ */
+function appendToolOutput(event: RunEvent): void {
+  const id = String(event.payload.toolCallId ?? '')
+  const text = typeof event.payload.text === 'string' ? event.payload.text : ''
+  if (!id || !text) return
+  const truncated = event.payload.truncated === true
+  liveTools.value = liveTools.value.map((tool) => {
+    if (tool.toolCallId !== id) return tool
+    const merged = (tool.output ?? '') + text
+    return {
+      ...tool,
+      output:
+        merged.length > TOOL_OUTPUT_LIMIT ? merged.slice(merged.length - TOOL_OUTPUT_LIMIT) : merged,
+      outputTruncated: tool.outputTruncated === true || truncated,
+    }
+  })
 }
 
 /** 041：RUN_RESUMED 的审批结论 → 面板阶段（与 SessionsPage 同口径）。 */

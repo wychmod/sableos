@@ -248,10 +248,15 @@ sableos:
     # 两个 max-bytes 是每路**保留**上限（头部 + 尾部两段合计，不是总读入量）：超限后管道仍持续
     # 排空，否则子进程写阻塞会被误判超时；只截断模型看到的内容，截断标记按通道分别给出。
     # timeout ≤ 0 或任一 max-bytes < 2 会在启动期快速失败（不静默回落）。
+    #
+    # publish-max-bytes 是 045 的**发布上限**，与上面的**保留上限**是两个独立的界：
+    # 保留上限管「模型最终看到的结果」，发布上限管「执行过程中推给运行事件（SSE / JSONL）的增量」。
+    # 超限后只发一条「后续输出不再发布」提示，命令本身仍完整排空、结果 JSON 不受影响。
     shell:
       timeout: 30s
       stdout-max-bytes: 65536
       stderr-max-bytes: 65536
+      publish-max-bytes: 32768
 
       # --- shell 子命令与参数级授权（043）---
       # 在程序白名单（shell.allowed_commands）通过之后，再按结构化 arguments 判定子命令与参数范围。

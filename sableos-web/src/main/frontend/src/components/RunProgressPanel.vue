@@ -15,6 +15,10 @@ export interface ToolProgress {
   truncated?: boolean
   /** 041：审批结论（APPROVED / DENIED）；非交互工具为 null。 */
   decisionStatus?: string | null
+  /** 045：工具执行过程中的增量输出（TOOL_OUTPUT）；每条最多保留一段，由页面上限折叠。 */
+  output?: string
+  /** 045：两路各自是否已达发布上限（后端只发一次提示，之后不再推送）。 */
+  outputTruncated?: boolean
 }
 
 /**
@@ -134,6 +138,16 @@ const showText = computed(() => props.textVisible !== false)
         <span v-if="tool.durationMs !== null">{{ tool.durationMs }} ms</span>
         <span v-if="tool.summary">{{ tool.summary }}</span>
         <span v-if="tool.truncated" class="run-progress__truncated">{{ t('预览已截断') }}</span>
+        <!-- 045：实时输出折叠块；只有 shell 这类长命令工具会填充，其它工具保持原样 -->
+        <details v-if="tool.output" class="run-progress__output" :open="tool.state === 'running'">
+          <summary>
+            {{ t('实时输出') }}
+            <span v-if="tool.outputTruncated" class="run-progress__truncated">
+              {{ t('实时输出已达上限') }}
+            </span>
+          </summary>
+          <pre class="mono">{{ tool.output }}</pre>
+        </details>
       </li>
     </ul>
     <dl v-if="summary" class="run-progress__summary">
@@ -234,6 +248,30 @@ const showText = computed(() => props.textVisible !== false)
   background: var(--surface-sunken, rgba(0, 0, 0, 0.03));
   border-radius: 4px;
   word-break: break-word;
+}
+
+.run-progress__output {
+  width: 100%;
+  margin: 4px 0 0;
+}
+
+.run-progress__output summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted, #6b655c);
+}
+
+.run-progress__output pre {
+  margin: 4px 0 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--surface-sunken, rgba(0, 0, 0, 0.03));
+  border-radius: 4px;
 }
 
 .run-progress__summary dt {
