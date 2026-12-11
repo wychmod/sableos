@@ -4,7 +4,8 @@
 
 **Date**: 2026-12-11
 
-**Branch**: `fix/review-050-followups`
+**Branch**: `wychmod/spec-049`（提交 `5396d78`；**任务书写的是 `fix/review-050-followups`**，但该分支已被
+协调者的工作区 `.../workspaces/sableos/gar` 检出，本 worker 按「不要切分支」的约束不得改它——见 §6 第 9 条）
 
 **Input**: `review-050` 独立审核报告；基线 `origin/main@62b74c7`。
 
@@ -165,6 +166,12 @@ cd sableos-web/src/main/frontend && npm ci && npm run build
    N-1 是**加强既有用例的断言**，不新增用例计数。
 8. **`ToolAuditArgumentMinimizer.buildRules` 被拆成两个方法**：加 `replaceAllFlags` 后方法超过阿里 P3C 的
    80 行上限（`MethodTooLongRule`），拆的是**纯登记逻辑**，规则内容与顺序零变化。
+9. **提交落在 `wychmod/spec-049`，不是任务书写的 `fix/review-050-followups`**。原因：`fix/review-050-followups`
+   已被协调者自己的工作区 `.../workspaces/sableos/gar` 检出（`git worktree list` 可见），同一分支不能被两个
+   worktree 同时检出；而任务书同时要求「不要切分支」「所有改动都在 `fix/review-050-followups` 上」——
+   两条约束在本次派发下互斥。取舍：**遵守「不要切分支」与「只写自己的 workspace」**，改动提交在本 worktree
+   的 `wychmod/spec-049` 上（提交 `5396d78`，**内容与目标分支基线完全相同**，可直接 `cherry-pick` 到
+   `fix/review-050-followups`）。协调者处理合并时请以此为准。
 
 ---
 
