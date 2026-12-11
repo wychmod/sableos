@@ -33,6 +33,16 @@ import org.springframework.context.annotation.Configuration;
 @EnableConfigurationProperties(ContextBudgetProperties.class)
 public class ContextBudgetConfiguration {
 
+  /** 047：上下文取舍诊断的进程内暂存。即使 {@code enabled=false} 也注册——读端点用它区分「没有诊断」与「运行不存在」， 只是关闭时不会有任何记录写入。 */
+  @Bean
+  public com.sableos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore(
+      ContextBudgetProperties properties) {
+    return new com.sableos.core.prompt.ContextDiagnosticsStore(
+        properties.diagnosticsMaxRuns(),
+        properties.diagnosticsMaxTurnsPerRun(),
+        properties.diagnosticsEnabled());
+  }
+
   @Bean
   public ContextBudgetPolicy contextBudgetPolicy(ContextBudgetProperties properties) {
     return properties.toPolicy();
@@ -72,12 +82,16 @@ public class ContextBudgetConfiguration {
    */
   @Bean
   public SessionSummarizer sessionSummarizer(
-      ObjectProvider<ProviderService> providerService, ContextBudgetProperties properties) {
+      ObjectProvider<ProviderService> providerService,
+      ContextBudgetProperties properties,
+      ContextBudgetPolicy policy,
+      TokenEstimator estimator) {
     ProviderService service = providerService.getIfAvailable();
     if (service == null) {
       return null;
     }
+    // 047：摘要器按「摘要所用 provider / model」的窗口计算输入预算，因此必须拿到策略与估算器。
     return new ProviderBackedSessionSummarizer(
-        service, properties.summaryProvider(), properties.summaryModel());
+        service, properties.summaryProvider(), properties.summaryModel(), policy, estimator);
   }
 }

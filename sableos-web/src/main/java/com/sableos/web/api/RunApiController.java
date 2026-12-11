@@ -36,6 +36,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -71,6 +72,9 @@ public class RunApiController {
   private final boolean enforced;
   private final InteractionPolicy interactionPolicy;
 
+  /** 047：上下文取舍诊断的暂存（可空：轻量装配没有它时端点恒 404）。 */
+  private final com.sableos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore;
+
   public RunApiController(
       SessionManager sessionManager,
       ProfileRegistry profileRegistry,
@@ -85,6 +89,53 @@ public class RunApiController {
       ObjectMapper objectMapper,
       SecurityProperties securityProperties,
       InteractionPolicy interactionPolicy) {
+    this(
+        sessionManager,
+        profileRegistry,
+        agentService,
+        coordinator,
+        bus,
+        auditReader,
+        summaryReader,
+        authorizer,
+        interactionService,
+        executor,
+        objectMapper,
+        securityProperties,
+        interactionPolicy,
+        null);
+  }
+
+  /**
+   * 047 完整装配：额外注入上下文取舍诊断的暂存（可空）。
+   *
+   * <p>轻量装配（单测 standalone）走 14 参兼容构造器即可；此时诊断端点对任何运行都返回 404。开关状态由 {@link
+   * com.sableos.core.prompt.ContextDiagnosticsStore#enabled()} 提供，避免 Spring 为原始 {@code boolean}
+   * 构造参数找 bean。
+   *
+   * @param contextDiagnosticsStore 诊断暂存（可空）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：contextDiagnosticsStore 是注入的只读服务（内部列表由 ReentrantLock 保护），"
+              + "本类不返回它，只在端点里读快照。撤销条件：新增暴露该字段的 getter 或 public 字段。")
+  @org.springframework.beans.factory.annotation.Autowired
+  public RunApiController(
+      SessionManager sessionManager,
+      ProfileRegistry profileRegistry,
+      AgentService agentService,
+      RunCoordinator coordinator,
+      RunEventBus bus,
+      RunAuditReader auditReader,
+      com.sableos.core.run.RunSummaryReader summaryReader,
+      AccessAuthorizer authorizer,
+      InteractionService interactionService,
+      @Qualifier("agentCallTaskExecutor") AsyncTaskExecutor executor,
+      ObjectMapper objectMapper,
+      SecurityProperties securityProperties,
+      InteractionPolicy interactionPolicy,
+      com.sableos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentService = agentService;
@@ -102,6 +153,7 @@ public class RunApiController {
     this.enforced = securityProperties.enforced();
     this.interactionPolicy =
         interactionPolicy == null ? InteractionPolicy.defaults() : interactionPolicy;
+    this.contextDiagnosticsStore = contextDiagnosticsStore;
   }
 
   @PostMapping(
@@ -196,6 +248,37 @@ public class RunApiController {
             record.traceId(),
             snapshot.llmCalls().stream().map(RunApiController::toLlm).toList(),
             snapshot.toolInvocations().stream().map(RunApiController::toTool).toList()));
+  }
+
+  /**
+   * 047：按需读取某次运行的上下文取舍诊断。
+   *
+   * <p>鉴权与 {@code /api/v1/runs/{runId}} 同口径（未认证 401、无权 403、运行不存在 404）。诊断在进程内暂存、默认关闭：
+   * 开关关闭或该运行没有留下诊断时返回 200 + 空 {@code turns}，不伪造数据。
+   */
+  @GetMapping("/api/v1/runs/{runId}/context-diagnostics")
+  public ApiResponse<com.sableos.web.api.dto.ContextDiagnosticsView> contextDiagnostics(
+      @PathVariable String runId) {
+    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    RunRecord record = requireRun(runId);
+    authorizer.requireRunAccess(principal, record, RunAction.READ);
+    if (contextDiagnosticsStore == null) {
+      throw new ResourceNotFoundException("本次部署未启用上下文诊断: " + runId);
+    }
+    return ApiResponse.ok(
+        contextDiagnosticsStore
+            .find(runId)
+            .map(
+                snapshot ->
+                    com.sableos.web.api.dto.ContextDiagnosticsView.from(
+                        snapshot, contextDiagnosticsStore.enabled()))
+            .orElseGet(
+                () ->
+                    new com.sableos.web.api.dto.ContextDiagnosticsView(
+                        record.runId(),
+                        record.sessionId(),
+                        contextDiagnosticsStore.enabled(),
+                        List.of())));
   }
 
   @PostMapping("/api/v1/runs/{runId}/cancel")

@@ -666,7 +666,7 @@ class ProviderFailureRecoveryAcceptanceIT {
         int targetCoveredUntilIndex,
         int maxSummaryTokens) {
       SUMMARY_COUNT.incrementAndGet();
-      return new SummaryGenerationResult(true, "受控历史摘要", 8, null, null);
+      return new SummaryGenerationResult(true, "受控历史摘要", 8, null, null, messagesToCover.size());
     }
   }
 

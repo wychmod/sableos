@@ -393,6 +393,17 @@ sableos:
       provider: ""
       model: ""
 
+    # --- 047：上下文取舍诊断（按 runId + 请求序号查） ---
+    # 默认关闭：关闭时正常路径不记录任何逐条原因，读端点返回 200 + 空 turns（不伪造）。
+    # 开启后按 runId 在**进程内**暂存最近若干次运行/请求的诊断；不落库，因此没有新迁移。
+    # 诊断只存编号、估算与原因，绝不复制工具原文或提示词正文。
+    # 读入口：GET /api/v1/runs/{runId}/context-diagnostics（复用 018 AccessAuthorizer，401/403/404 同口径）。
+    diagnostics:
+      enabled: false
+      # 进程内最多保留的运行数与每个运行的请求诊断数（有界，防长跑进程无界增长）
+      max-runs: 64
+      max-turns-per-run: 32
+
     # 可选：按模型名显式覆盖上下文窗口（优先级高于默认）
     models: {}
     # 示例：

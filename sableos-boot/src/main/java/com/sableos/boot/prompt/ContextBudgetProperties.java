@@ -34,7 +34,8 @@ public record ContextBudgetProperties(
     @DefaultValue Summary summary,
     @DefaultValue Map<String, ModelWindow> models,
     @DefaultValue RuleFiles rules,
-    @DefaultValue BootstrapFiles bootstrap) {
+    @DefaultValue BootstrapFiles bootstrap,
+    @DefaultValue Diagnostics diagnostics) {
 
   public ContextBudgetProperties {
     toolResult = toolResult == null ? new ToolResult(null, null, null, null, null) : toolResult;
@@ -45,6 +46,29 @@ public record ContextBudgetProperties(
             : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(models));
     rules = rules == null ? new RuleFiles(null) : rules;
     bootstrap = bootstrap == null ? new BootstrapFiles(List.of()) : bootstrap;
+    diagnostics = diagnostics == null ? Diagnostics.defaults() : diagnostics;
+  }
+
+  /**
+   * 047：上下文取舍诊断（{@code sableos.context.diagnostics.*}）。
+   *
+   * <p><b>默认关闭</b>：关闭时正常路径不记录任何逐条原因，读端点返回 404（视为「本次运行没有诊断」）。开启后按 {@code runId} 在进程内 暂存最近 {@code
+   * max-runs} 次运行、每次最多 {@code max-turns-per-run} 条请求的诊断；<b>不落库</b>，因此没有新的 Flyway 迁移。
+   *
+   * <p>诊断只存编号、估算与原因，绝不复制工具原文或提示词正文。
+   *
+   * @param enabled 是否收集（默认 false）
+   * @param maxRuns 进程内最多保留的运行数（默认 64，{@code >= 1}）
+   * @param maxTurnsPerRun 每个运行最多保留的请求诊断数（默认 32，{@code >= 1}）
+   */
+  public record Diagnostics(
+      @DefaultValue("false") boolean enabled,
+      @DefaultValue("64") @Min(1) int maxRuns,
+      @DefaultValue("32") @Min(1) int maxTurnsPerRun) {
+
+    static Diagnostics defaults() {
+      return new Diagnostics(false, 64, 32);
+    }
   }
 
   /**
@@ -208,5 +232,20 @@ public record ContextBudgetProperties(
   /** 046：工作区级 bootstrap 默认清单（不可变、按配置顺序）。 */
   public List<String> bootstrapDefaults() {
     return bootstrap.defaults();
+  }
+
+  /** 047：是否收集上下文取舍诊断。 */
+  public boolean diagnosticsEnabled() {
+    return diagnostics.enabled();
+  }
+
+  /** 047：诊断最多保留的运行数。 */
+  public int diagnosticsMaxRuns() {
+    return diagnostics.maxRuns();
+  }
+
+  /** 047：诊断每个运行最多保留的请求数。 */
+  public int diagnosticsMaxTurnsPerRun() {
+    return diagnostics.maxTurnsPerRun();
   }
 }

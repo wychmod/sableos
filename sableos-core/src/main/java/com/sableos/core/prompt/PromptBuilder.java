@@ -103,6 +103,12 @@ public final class PromptBuilder {
   /** 044：旧 {@code read_file} 结果与当前文件内容的核验器；null 时全部标「无法确认版本」。 */
   private final ReadStalenessChecker readStalenessChecker;
 
+  /** 047：取舍诊断的去处（可空）；与 {@link #diagnosticsEnabled} 同时具备时才收集。 */
+  private final ContextDiagnosticsStore diagnosticsStore;
+
+  /** 047：是否默认收集取舍诊断（{@code sableos.context.diagnostics.enabled}，默认关闭）。 */
+  private final boolean diagnosticsEnabled;
+
   /**
    * 向后兼容构造器：固定条数截断路径，不做预算与摘要。
    *
@@ -258,6 +264,52 @@ public final class PromptBuilder {
       com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
       com.sableos.core.tool.SessionToolDiscoveryState toolDiscoveryState,
       ReadStalenessChecker readStalenessChecker) {
+    this(
+        contextLoader,
+        toolCatalog,
+        memoryProvider,
+        zone,
+        policy,
+        tokenEstimator,
+        refStore,
+        summaryStore,
+        summarizer,
+        toolAuthorizationService,
+        toolDiscoveryState,
+        readStalenessChecker,
+        null,
+        false);
+  }
+
+  /**
+   * 047 完整装配：额外注入取舍诊断的去处与默认开关。
+   *
+   * <p>默认关闭（{@code enabled=false}）时与 047 之前逐字节等价：不收集任何逐条原因，正常路径零额外开销。 {@link
+   * ContextDiagnosticsContext} 作用域仍可在单次调用上临时打开（验收 / 诊断端点用）。
+   *
+   * @param diagnosticsStore 诊断暂存（可空：不落任何地方，结果只随 {@link PromptBuildResult#diagnostics()} 返回）
+   * @param diagnosticsEnabled 是否默认收集（配置 {@code sableos.context.diagnostics.enabled}）
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：diagnosticsStore 与既有协作者同性质（注入的只读服务，本类不返回它），"
+              + "其内部集合只经 record / find 访问。撤销条件：新增暴露该字段的 getter 或 public 字段。")
+  public PromptBuilder(
+      ContextLoader contextLoader,
+      ToolCatalog toolCatalog,
+      MemoryProvider memoryProvider,
+      ZoneId zone,
+      ContextBudgetPolicy policy,
+      TokenEstimator tokenEstimator,
+      ToolResultRefStore refStore,
+      SessionSummaryStore summaryStore,
+      SessionSummarizer summarizer,
+      com.sableos.core.tool.ToolAuthorizationService toolAuthorizationService,
+      com.sableos.core.tool.SessionToolDiscoveryState toolDiscoveryState,
+      ReadStalenessChecker readStalenessChecker,
+      ContextDiagnosticsStore diagnosticsStore,
+      boolean diagnosticsEnabled) {
     this.contextLoader = contextLoader;
     this.toolCatalog = toolCatalog;
     this.memoryProvider = memoryProvider;
@@ -273,6 +325,8 @@ public final class PromptBuilder {
     this.toolAuthorizationService = toolAuthorizationService;
     this.toolDiscoveryState = toolDiscoveryState;
     this.readStalenessChecker = readStalenessChecker;
+    this.diagnosticsStore = diagnosticsStore;
+    this.diagnosticsEnabled = diagnosticsEnabled;
   }
 
   /** 本实例的 token 估算器；未装配时为 null（调用方据此跳过用量回传）。 */
@@ -356,7 +410,13 @@ public final class PromptBuilder {
     TokenEstimator estimator =
         tokenEstimator != null ? tokenEstimator : new CalibratingTokenEstimator(effectivePolicy);
     BudgetContext context =
-        new BudgetContext(session, profile, effectivePolicy, estimator, readStalenessChecker);
+        new BudgetContext(
+            session,
+            profile,
+            effectivePolicy,
+            estimator,
+            readStalenessChecker,
+            diagnosticsEnabled || ContextDiagnosticsContext.enabled());
     if (context.window().availableInputTokens() <= 0) {
       throw budgetExceeded(emptyBreakdown(context));
     }
@@ -402,7 +462,53 @@ public final class PromptBuilder {
     List<ChatMessage> structured =
         assembleMessages(mandatory, summary, history.units(), currentTurn.units());
     ProviderRequest request = new ProviderRequest(finalContent, structured, availableTools);
-    return new PromptBuildResult(request, breakdown, raw, refs, summary.applied());
+    ContextDiagnostics diagnostics =
+        context.collectDiagnostics()
+            ? buildDiagnostics(context, summary, history, currentTurn, totalInput)
+            : null;
+    if (diagnostics != null && diagnosticsStore != null && diagnostics.runId() != null) {
+      // 047：按 runId 暂存（进程内、有界）；无运行上下文或未注入存储时只随结果返回。
+      diagnostics = diagnosticsStore.record(diagnostics);
+    }
+    return new PromptBuildResult(request, breakdown, raw, refs, summary.applied(), diagnostics);
+  }
+
+  /**
+   * 047：汇总本次组装的取舍诊断。只放编号、估算与原因；<b>不</b>复制工具原文或提示词正文。
+   *
+   * <p>逐条来源：被引用替换的工具结果（{@code renderUnit} 记录，{@code commitUnit} 回填最终 refId）、被预算跳过 / 已被摘要覆盖的
+   * 历史单元（{@code selectRecentHistory} 记录）。请求定位用 {@code requestSeq}（由 {@link ContextDiagnosticsStore}
+   * 在记录时分配），{@code turn} 仅作旁证。
+   */
+  private static ContextDiagnostics buildDiagnostics(
+      BudgetContext context,
+      AppliedSummary summary,
+      HistorySelection history,
+      TurnRender currentTurn,
+      int totalInput) {
+    List<ContextDiagnostics.ContextDecision> decisions = new ArrayList<>();
+    for (RenderedUnit unit : currentTurn.units()) {
+      decisions.addAll(unit.decisions());
+    }
+    decisions.addAll(history.decisions());
+    decisions.sort(
+        Comparator.comparingInt(ContextDiagnostics.ContextDecision::startIndex)
+            .thenComparingInt(ContextDiagnostics.ContextDecision::endIndex));
+    String runId = RunContext.currentRunId();
+    int turn = RunContext.current() == null ? 0 : RunContext.current().turn();
+    return new ContextDiagnostics(
+        runId,
+        context.session().id(),
+        0,
+        turn,
+        context.providerName(),
+        context.modelName(),
+        context.window().windowTokens(),
+        context.window().reservedOutputTokens(),
+        context.window().availableInputTokens(),
+        totalInput,
+        summary.applied() == null ? 0 : summary.applied().coveredUntilIndex(),
+        decisions);
   }
 
   /** 一次预算组装的只读上下文：绑定会话、profile、策略、估算器与已切好的历史单元。 */
@@ -425,12 +531,16 @@ public final class PromptBuilder {
     /** 044：本次组装的核验器；null 表示不核验（旧消息原样进入上下文）。 */
     private final ReadStalenessChecker stalenessChecker;
 
+    /** 047：本次组装是否收集取舍诊断（构造时快照，默认关闭）。 */
+    private final boolean collectDiagnostics;
+
     BudgetContext(
         Session session,
         Profile profile,
         ContextBudgetPolicy policy,
         TokenEstimator estimator,
-        ReadStalenessChecker stalenessChecker) {
+        ReadStalenessChecker stalenessChecker,
+        boolean collectDiagnostics) {
       this.session = session;
       this.profile = profile;
       this.policy = policy;
@@ -445,6 +555,12 @@ public final class PromptBuilder {
       this.stalenessChecker = stalenessChecker;
       this.stalenessCache =
           stalenessChecker == null ? null : new HashMap<>(STALENESS_PROBE_INITIAL_CAPACITY);
+      this.collectDiagnostics = collectDiagnostics;
+    }
+
+    /** 047：本次组装是否收集取舍诊断（默认关闭，零开销）。 */
+    boolean collectDiagnostics() {
+      return collectDiagnostics;
     }
 
     /**
@@ -689,20 +805,38 @@ public final class PromptBuilder {
     return new TurnRender(rendered, tokens);
   }
 
-  /** 近期历史选择结果：选中的单元与实际裁剪掉的单元数。 */
-  private record HistorySelection(List<RenderedUnit> units, int trimmedCount) {}
+  /** 近期历史选择结果：选中的单元、实际裁剪掉的单元数与逐单元取舍诊断（047）。 */
+  private record HistorySelection(
+      List<RenderedUnit> units,
+      int trimmedCount,
+      List<ContextDiagnostics.ContextDecision> decisions) {}
 
   /**
    * 近期历史：摘要覆盖区之后、当前任务单元之前，从新到旧整组装入。
    *
    * <p>装不下的单元<b>整组跳过</b>并继续尝试更早的单元（允许中间留空），以尽量多装；只有真正被选中的单元才登记引用 并计入统计，被裁掉的单元不产生孤儿引用（TC-019-03）。
+   *
+   * <p>047：诊断收集开启时，为每个<b>没有</b>进入本次上下文的历史单元记一条原因——被摘要覆盖（摘要覆盖区内的单元）或 预算不足（装不下的单元）。只记单元范围与估算，不含正文。
    */
   private HistorySelection selectRecentHistory(
       BudgetContext context, int historyStart, int historyBudget, List<ToolResultRef> refs) {
     List<RenderedUnit> chosen = new ArrayList<>();
+    List<ContextDiagnostics.ContextDecision> decisions = new ArrayList<>();
     int currentUnitIndex = context.currentUnitIndex();
     if (currentUnitIndex <= historyStart) {
-      return new HistorySelection(chosen, 0);
+      return new HistorySelection(chosen, 0, decisions);
+    }
+    boolean diagnose = context.collectDiagnostics();
+    if (diagnose) {
+      // 摘要覆盖区：这些单元的内容已进入摘要段，不重复注入。
+      for (int index = 0; index < Math.min(historyStart, context.units().size()); index++) {
+        HistoryUnit covered = context.units().get(index);
+        decisions.add(
+            ContextDiagnostics.ContextDecision.skipped(
+                covered,
+                estimate(context, renderAll(covered.messages())),
+                ContextDiagnostics.Reason.SUMMARY_COVERED));
+      }
     }
     List<HistoryUnit> earlier = context.units().subList(historyStart, currentUnitIndex);
     int budget = Math.max(0, historyBudget);
@@ -711,13 +845,23 @@ public final class PromptBuilder {
       RenderedUnit candidate = renderUnit(context, earlier.get(index), budget - used);
       if (candidate.tokens() > budget - used) {
         // 整组跳过，继续尝试更早的单元；未选中的单元不落库、不计数。
+        if (diagnose) {
+          decisions.add(
+              ContextDiagnostics.ContextDecision.skipped(
+                  earlier.get(index),
+                  candidate.tokens(),
+                  ContextDiagnostics.Reason.BUDGET_INSUFFICIENT));
+        }
         continue;
       }
       RenderedUnit committed = commitUnit(context, candidate, refs);
       chosen.add(0, committed);
       used += committed.tokens();
+      if (diagnose) {
+        decisions.addAll(committed.decisions());
+      }
     }
-    return new HistorySelection(chosen, earlier.size() - chosen.size());
+    return new HistorySelection(chosen, earlier.size() - chosen.size(), decisions);
   }
 
   /** 提交一个已确定进入上下文的单元的引用：落库并按最终 refId 对齐行内片段。 */
@@ -740,7 +884,40 @@ public final class PromptBuilder {
     }
     refs.addAll(savedRefs);
     List<ChatMessage> messages = replaceRefIds(unit.messages(), refIdMapping);
-    return new RenderedUnit(text, messages, unit.tokens(), List.of());
+    // 047：诊断里的 refId 也要对齐最终落库的引用（复用已有行时草案 ID 会被替换）。
+    return new RenderedUnit(
+        text,
+        messages,
+        unit.tokens(),
+        List.of(),
+        remapDecisionRefIds(unit.decisions(), refIdMapping));
+  }
+
+  /** 把诊断里的草案 refId 换成最终落库的 refId（无映射时原样返回）。 */
+  private static List<ContextDiagnostics.ContextDecision> remapDecisionRefIds(
+      List<ContextDiagnostics.ContextDecision> decisions, Map<String, String> refIdMapping) {
+    if (decisions.isEmpty() || refIdMapping.isEmpty()) {
+      return decisions;
+    }
+    List<ContextDiagnostics.ContextDecision> remapped = new ArrayList<>(decisions.size());
+    for (ContextDiagnostics.ContextDecision decision : decisions) {
+      String refId = decision.refId();
+      if (refId != null && refIdMapping.containsKey(refId)) {
+        remapped.add(
+            new ContextDiagnostics.ContextDecision(
+                decision.kind(),
+                decision.reason(),
+                decision.startIndex(),
+                decision.endIndex(),
+                decision.estimatedTokens(),
+                decision.toolName(),
+                decision.toolCallId(),
+                refIdMapping.get(refId)));
+      } else {
+        remapped.add(decision);
+      }
+    }
+    return remapped;
   }
 
   /** 结构化消息里的引用也要换成最终 refId：只替换助手与工具结果正文，其余字段原样保留。 */
@@ -827,6 +1004,7 @@ public final class PromptBuilder {
     StringBuilder out = new StringBuilder();
     int tokens = 0;
     List<PendingRef> pendingRefs = new ArrayList<>();
+    List<ContextDiagnostics.ContextDecision> decisions = new ArrayList<>();
     List<String> renderedParts = new ArrayList<>();
     List<String> contentParts = new ArrayList<>();
     for (SessionMessage message : unit.messages()) {
@@ -838,11 +1016,22 @@ public final class PromptBuilder {
         String toolContent = annotatedToolContent(context, message);
         String original = "Tool[" + text(message.toolName()) + "]: " + toolContent;
         structuredContent = toolContent;
-        if (estimate(context, original) > perResultLimit) {
+        int originalTokens = estimate(context, original);
+        if (originalTokens > perResultLimit) {
           PendingRef pending = draftRef(context, message);
           String snippet = snippetWithin(context, pending.draft(), toolContent, availableTokens);
-          if (estimate(context, snippet) < estimate(context, original)) {
+          if (estimate(context, snippet) < originalTokens) {
             pendingRefs.add(pending);
+            // 047：只有真的被引用替换才产生一条诊断（编号 / 估算 / 触发原因，不含原文）。
+            if (context.collectDiagnostics()) {
+              decisions.add(
+                  ContextDiagnostics.ContextDecision.referenced(
+                      indexOf(context.messages(), message),
+                      originalTokens,
+                      pending.draft().toolName(),
+                      message.toolCallId(),
+                      pending.draft().refId()));
+            }
             structuredContent = snippet;
             rendered = "Tool[" + text(message.toolName()) + "]: " + snippet;
           } else {
@@ -866,7 +1055,7 @@ public final class PromptBuilder {
       tokens += renderedTokens;
     }
     List<ChatMessage> messages = toChatMessages(unit, renderedParts, contentParts);
-    return new RenderedUnit(out.toString(), messages, tokens, pendingRefs);
+    return new RenderedUnit(out.toString(), messages, tokens, pendingRefs, decisions);
   }
 
   /**
@@ -1175,7 +1364,7 @@ public final class PromptBuilder {
     }
     SummaryRegeneration regeneration =
         regenerateSummary(
-            context, valid, toCover, targetIndex, availableForHistory, current.text());
+            context, valid, toCover, coverStart, targetIndex, availableForHistory, current.text());
     if (regeneration.applied() == null) {
       // 生成/落库失败：沿用旧摘要与旧覆盖边界，未覆盖消息继续按历史处理，不丢消息。
       return current;
@@ -1242,6 +1431,10 @@ public final class PromptBuilder {
   /**
    * 触发一次摘要生成并落库；返回本轮可用的摘要段落、已生效的摘要记录与本次覆盖到的历史单元数。
    *
+   * <p><b>047：覆盖边界只按「实际送入摘要请求的历史」推进</b>。摘要器按摘要模型窗口挑选了一个前缀，{@code result.coveredMessageCount()}
+   * 就是该前缀的消息条数；落库的 {@code covered_until_index} 与 {@code covered_digest} 由它推出，<b>不再</b>假定覆盖到 {@code
+   * targetIndex}。一个完整单元都装不下时摘要器直接失败，这里只记 {@code FAILED} 审计、原边界不动。
+   *
    * <p>{@code injected=false} 表示摘要已落库成为 {@code ACTIVE}，但本轮预算装不下：调用方必须保持旧覆盖边界渲染本轮， 后续轮次重新读取新 {@code
    * ACTIVE}（Major 1）。生成、落库、失败审计的任何异常都不得改变原始会话历史或中断本轮对话。
    */
@@ -1249,11 +1442,12 @@ public final class PromptBuilder {
       BudgetContext context,
       SessionSummary previousActive,
       List<SessionMessage> toCover,
+      int coverStart,
       int targetIndex,
       int availableForHistory,
       String previousSection) {
     Session session = context.session();
-    String digest = HistoryUnit.digest(context.messages(), targetIndex);
+    String attemptedDigest = HistoryUnit.digest(context.messages(), targetIndex);
     String runId = RunContext.currentRunId();
     SessionSummarizer.SummaryGenerationResult result;
     try {
@@ -1268,31 +1462,30 @@ public final class PromptBuilder {
     } catch (RuntimeException generationFailure) {
       result =
           new SessionSummarizer.SummaryGenerationResult(
-              false, null, 0, null, safeMessage(generationFailure.getMessage()));
+              false, null, 0, null, safeMessage(generationFailure.getMessage()), 0);
     }
-    if (!result.success()) {
-      try {
-        summaryStore.recordFailure(
-            new SessionSummaryStore.RecordSummaryFailureCommand(
-                session.id(),
-                session.historyVersion(),
-                targetIndex,
-                digest,
-                runId,
-                result.llmCallId(),
-                result.errorMessage()));
-      } catch (RuntimeException recordFailure) {
-        // 失败审计写不进去不能影响用户对话。
-      }
+    if (result == null || !result.success() || result.coveredMessageCount() <= 0) {
+      recordSummaryFailure(session, targetIndex, attemptedDigest, runId, result);
       return new SummaryRegeneration(previousSection, null, 0, false);
     }
+    // 047：实际覆盖上界 = 本次待覆盖区起点 + 实际送入的消息条数；夹在 (coverStart, targetIndex] 内，
+    // 防止实现返回越界值把覆盖边界推过允许范围。随后按完整历史单元向下取整——摘要器只按单元累加，
+    // 但实现若返回非边界值，落库的 covered_until_index 会在下次读取时被 isValid 判「不是完整单元边界」而失效。
+    int requestedUntil =
+        Math.min(targetIndex, Math.max(coverStart, coverStart + result.coveredMessageCount()));
+    int actualCoveredUntil = unitBoundaryAtOrBefore(context.units(), requestedUntil);
+    if (actualCoveredUntil <= coverStart) {
+      recordSummaryFailure(session, targetIndex, attemptedDigest, runId, result);
+      return new SummaryRegeneration(previousSection, null, 0, false);
+    }
+    String digest = HistoryUnit.digest(context.messages(), actualCoveredUntil);
     try {
       SessionSummary saved =
           summaryStore.saveActive(
               new SessionSummaryStore.SaveActiveSummaryCommand(
                   session.id(),
                   session.historyVersion(),
-                  targetIndex,
+                  actualCoveredUntil,
                   digest,
                   result.summaryText(),
                   result.summaryTokens(),
@@ -1312,6 +1505,30 @@ public final class PromptBuilder {
     } catch (RuntimeException saveFailure) {
       // 摘要落库失败等同摘要失败：沿用旧摘要或有界裁剪，不改写原文。
       return new SummaryRegeneration(previousSection, null, 0, false);
+    }
+  }
+
+  /** 记录一次失败 / 空覆盖的摘要尝试；失败审计写不进去不能影响用户对话。 */
+  private void recordSummaryFailure(
+      Session session,
+      int attemptedUntilIndex,
+      String attemptedDigest,
+      String runId,
+      SessionSummarizer.SummaryGenerationResult result) {
+    String reason =
+        result == null || result.errorMessage() == null ? "摘要未覆盖任何完整历史单元" : result.errorMessage();
+    try {
+      summaryStore.recordFailure(
+          new SessionSummaryStore.RecordSummaryFailureCommand(
+              session.id(),
+              session.historyVersion(),
+              attemptedUntilIndex,
+              attemptedDigest,
+              runId,
+              result == null ? null : result.llmCallId(),
+              reason));
+    } catch (RuntimeException recordFailure) {
+      // 失败审计写不进去不能影响用户对话。
     }
   }
 
@@ -1475,6 +1692,30 @@ public final class PromptBuilder {
     return count;
   }
 
+  /**
+   * 047：把给定的消息下标向下吸附到最近的完整历史单元边界。
+   *
+   * <p>索引 ≤ 0 返回 0（空覆盖）；落在某个单元中间时返回该单元的起点；恰好落在边界时原样返回。 摘要器只按单元累加，这里再兜一次实现返回非边界值的情形——否则落库的 {@code
+   * covered_until_index} 会在下次读取时被 {@link #isValid} 判「不是完整单元边界」而失效。
+   */
+  private static int unitBoundaryAtOrBefore(List<HistoryUnit> units, int messageIndex) {
+    if (messageIndex <= 0) {
+      return 0;
+    }
+    for (HistoryUnit unit : units) {
+      if (unit.startIndex() > messageIndex) {
+        break;
+      }
+      if (unit.endIndex() == messageIndex) {
+        return messageIndex;
+      }
+      if (messageIndex > unit.startIndex() && messageIndex < unit.endIndex()) {
+        return unit.startIndex();
+      }
+    }
+    return messageIndex;
+  }
+
   private static int lastUserIndex(List<SessionMessage> messages) {
     for (int index = messages.size() - 1; index >= 0; index--) {
       if (messages.get(index).role() == MessageRole.USER) {
@@ -1576,9 +1817,13 @@ public final class PromptBuilder {
     }
   }
 
-  /** 已渲染单元：拍平文本、结构化消息、估算 token 与待提交引用。 */
+  /** 已渲染单元：拍平文本、结构化消息、估算 token、待提交引用与本次取舍诊断。 */
   private record RenderedUnit(
-      String text, List<ChatMessage> messages, int tokens, List<PendingRef> pendingRefs) {}
+      String text,
+      List<ChatMessage> messages,
+      int tokens,
+      List<PendingRef> pendingRefs,
+      List<ContextDiagnostics.ContextDecision> decisions) {}
 
   /** 采用的摘要段落、占用 token、已覆盖单元数与实际摘要记录。 */
   private record AppliedSummary(

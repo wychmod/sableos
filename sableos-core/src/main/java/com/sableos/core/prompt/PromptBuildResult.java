@@ -12,15 +12,27 @@ import java.util.List;
  *     {@code Usage} 后回传 {@link TokenEstimator#recordActualUsage}
  * @param toolResultRefs 本轮涉及的引用
  * @param appliedSummary 采用的 ACTIVE 摘要（未采用时为 null）
+ * @param diagnostics 本次组装的取舍诊断（047）；仅在 {@link ContextDiagnosticsContext} 作用域内收集，其余情况为 null
  */
 public record PromptBuildResult(
     ProviderRequest request,
     BudgetBreakdown breakdown,
     int rawHeuristicPromptTokens,
     List<ToolResultRef> toolResultRefs,
-    SessionSummary appliedSummary) {
+    SessionSummary appliedSummary,
+    ContextDiagnostics diagnostics) {
 
   public PromptBuildResult {
     toolResultRefs = toolResultRefs == null ? List.of() : List.copyOf(toolResultRefs);
+  }
+
+  /** 兼容 047 之前的 5 参调用：不携带取舍诊断。 */
+  public PromptBuildResult(
+      ProviderRequest request,
+      BudgetBreakdown breakdown,
+      int rawHeuristicPromptTokens,
+      List<ToolResultRef> toolResultRefs,
+      SessionSummary appliedSummary) {
+    this(request, breakdown, rawHeuristicPromptTokens, toolResultRefs, appliedSummary, null);
   }
 }

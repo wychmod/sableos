@@ -362,7 +362,7 @@ class ContextBudgetIntegrationTest {
         sessionSummaryStore,
         (session, profile, previous, cover, target, max) ->
             new com.sableos.core.prompt.SessionSummarizer.SummaryGenerationResult(
-                true, "摘要 " + DECISION, 8, null, null));
+                true, "摘要 " + DECISION, 8, null, null, cover.size()));
   }
 
   private PromptBuilder withProviderAndSummary(ScriptedSummaryProvider summary) {
@@ -424,7 +424,7 @@ class ContextBudgetIntegrationTest {
         throw new ProviderFailureException("mock 摘要失败", new IllegalStateException("boom"));
       }
       String text = "较早对话摘要：" + DECISION;
-      return new SummaryGenerationResult(true, text, 8, null, null);
+      return new SummaryGenerationResult(true, text, 8, null, null, messagesToCover.size());
     }
   }
 
