@@ -324,6 +324,24 @@ sableos:
     # 未知模型额外保守倍率（>= 1.0）
     unknown-model-safety-multiplier: 1.20
 
+    # --- 046：系统消息规则文件的单文件字节上限 ---
+    # 作用于 ContextLoader 读入的 AGENT.md 正文来源文件与每个 bootstrap 启动文件。
+    # 超限即停止本次规则组装（不向模型发送截断后的半份规则），并报告相对路径与上限：
+    #   Web 同步入口 → HTTP 400；018 运行 → FAILED + terminalReason=CONTEXT_RULE_FILE_TOO_LARGE。
+    # 按字节计（中文等多字节字符按其 UTF-8 字节数）。非正值启动期快速失败。
+    rules:
+      # 默认 1 MiB，远高于正常规则文件，不会破坏既有工作区
+      max-file-bytes: 1048576
+
+    # --- 046：工作区级 bootstrap 默认清单 ---
+    # 定位根与 AGENT.md frontmatter 的 bootstrap 相同（sableos.root，即工作区根），可写工作区内子目录相对路径。
+    # 加载顺序：本清单 → 各 Agent 自己的 bootstrap；按规范化相对路径去重，同一文件只加载一次。
+    # 默认空列表 = 与 046 之前完全一致；由工作区显式启用，例如：
+    #   defaults:
+    #     - AGENTS.md
+    bootstrap:
+      defaults: []
+
     tool-result:
       # 单条工具结果直接内联的估算 token 上限
       max-inline-tokens: 1024

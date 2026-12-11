@@ -1,5 +1,6 @@
 package com.sableos.boot.react;
 
+import com.sableos.boot.prompt.ContextBudgetProperties;
 import com.sableos.boot.provider.ProviderRecoveryProperties;
 import com.sableos.core.agent.AgentService;
 import com.sableos.core.context.ContextLoader;
@@ -56,11 +57,25 @@ public class ReactConfiguration {
     return new JpaSessionManager(sessionRepository);
   }
 
+  /**
+   * 上下文来源加载（046 起带单文件上限与工作区级 bootstrap 默认清单）。
+   *
+   * <p>27 节：工作区根可被 {@code sableos.root} 系统属性整体改写（默认 {@code .sableos}），agents / bootstrap / skills
+   * 一起跟随；046 的默认清单定位根与 {@code Profile.bootstrap()} 相同（都是该工作区根），不另起根目录语义。
+   *
+   * <p>默认清单为空时装配出的加载器与 046 之前逐字节一致（单文件上限除外，其默认值远高于正常规则文件）。
+   */
   @Bean
-  public ContextLoader contextLoader(@Value("${workspace.root:.sableos}") String workspaceRoot) {
-    // 27 节：工作区根可被 sableos.root 系统属性整体改写（默认 .sableos），agents / bootstrap / skills 一起跟随。
+  public ContextLoader contextLoader(
+      @Value("${workspace.root:.sableos}") String workspaceRoot,
+      ContextBudgetProperties properties) {
     Path root = Path.of(workspaceRoot);
-    return new ContextLoader(root.resolve("agents"), root, root.resolve("skills"));
+    return new ContextLoader(
+        root.resolve("agents"),
+        root,
+        root.resolve("skills"),
+        properties.bootstrapDefaults(),
+        properties.maxRuleFileBytes());
   }
 
   /**

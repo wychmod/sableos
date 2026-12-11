@@ -210,6 +210,16 @@ class GlobalExceptionHandlerTest {
         .andExpect(jsonPath("$.message", org.hamcrest.Matchers.notNullValue()));
   }
 
+  @Test
+  @DisplayName("规则文件超限_映射400且点名相对路径与上限（046）")
+  void ruleFileTooLargeMaps400() throws Exception {
+    mvc.perform(get("/throw/rule-file-too-large"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value(400))
+        .andExpect(jsonPath("$.message", containsString("AGENTS.md")))
+        .andExpect(jsonPath("$.message", containsString("1048576 bytes")));
+  }
+
   @RestController
   static class ThrowingController {
 
@@ -241,6 +251,11 @@ class GlobalExceptionHandlerTest {
     @GetMapping("/throw/whitelist-duplicate")
     void whitelistDuplicate() {
       throw new WhitelistDuplicateException(WhitelistType.HTTP_DOMAIN, "api.example.com");
+    }
+
+    @GetMapping("/throw/rule-file-too-large")
+    void ruleFileTooLarge() {
+      throw new com.sableos.core.context.ContextRuleFileTooLargeException("AGENTS.md", 1024 * 1024);
     }
 
     @GetMapping("/throw/budget")

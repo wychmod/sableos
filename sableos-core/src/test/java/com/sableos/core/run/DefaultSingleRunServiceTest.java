@@ -278,6 +278,27 @@ class DefaultSingleRunServiceTest {
   }
 
   @Test
+  void ruleFileTooLargeUsesStableErrorCode() {
+    when(agentService.process(session, "hello"))
+        .thenThrow(
+            new com.sableos.core.context.ContextRuleFileTooLargeException("AGENTS.md", 1024));
+    when(coordinator.find(RUN_ID))
+        .thenReturn(
+            java.util.Optional.of(
+                record(
+                    RunStatus.FAILED,
+                    com.sableos.core.context.ContextRuleFileTooLargeException.ERROR_CODE,
+                    "系统消息规则文件超过单文件字节上限：file=AGENTS.md limit=1024 bytes")));
+
+    SingleRunOutput output = service.execute(request("hello", null), new CancellationToken(), null);
+
+    assertThat(output.status()).isEqualTo("FAILED");
+    assertThat(output.error().code())
+        .isEqualTo(com.sableos.core.context.ContextRuleFileTooLargeException.ERROR_CODE);
+    assertThat(output.error().message()).contains("AGENTS.md");
+  }
+
+  @Test
   // 035：运行行完全不可见时没有可归属的审计，摘要保持 null——不伪造零值，也不在终态负载里塞空摘要。
   void failAfterAcceptWithoutVisibleRunOmitsSummary() {
     when(agentService.process(session, "hello")).thenReturn("");

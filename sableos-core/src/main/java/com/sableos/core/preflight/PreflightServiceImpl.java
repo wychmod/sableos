@@ -285,6 +285,9 @@ public final class PreflightServiceImpl implements PreflightService {
     String staticContext;
     try {
       staticContext = contextLoader.systemPrompt(profile);
+    } catch (com.sableos.core.context.ContextRuleFileTooLargeException tooLarge) {
+      // 046：规则文件超限要原样上抛，保留「相对路径 + 上限」与稳定错误码，不被折成「配置无法读取」。
+      throw tooLarge;
     } catch (RuntimeException unavailable) {
       throw new IllegalStateException("Agent 配置无法读取，试跑无法开始", unavailable);
     }

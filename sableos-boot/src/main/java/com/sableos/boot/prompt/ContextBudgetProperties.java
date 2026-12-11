@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
@@ -31,7 +32,9 @@ public record ContextBudgetProperties(
     @DefaultValue("1.20") @DecimalMin("1.0") double unknownModelSafetyMultiplier,
     @DefaultValue ToolResult toolResult,
     @DefaultValue Summary summary,
-    @DefaultValue Map<String, ModelWindow> models) {
+    @DefaultValue Map<String, ModelWindow> models,
+    @DefaultValue RuleFiles rules,
+    @DefaultValue BootstrapFiles bootstrap) {
 
   public ContextBudgetProperties {
     toolResult = toolResult == null ? new ToolResult(null, null, null, null, null) : toolResult;
@@ -40,6 +43,58 @@ public record ContextBudgetProperties(
         models == null
             ? Map.of()
             : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(models));
+    rules = rules == null ? new RuleFiles(null) : rules;
+    bootstrap = bootstrap == null ? new BootstrapFiles(List.of()) : bootstrap;
+  }
+
+  /**
+   * 046：系统消息规则文件的单文件字节上限（{@code sableos.context.rules.max-file-bytes}）。
+   *
+   * <p>作用于 {@code ContextLoader} 读入的 {@code AGENT.md} 正文来源文件与每个 bootstrap 文件；超限即停止本次规则组装，
+   * 不向模型发送截断后的半份规则。按<b>字节</b>计（中文等多字节字符按其 UTF-8 字节数）。
+   *
+   * <p>默认 1 MiB：远高于正常规则文件（通常几 KiB 到几十 KiB），不会破坏既有工作区；同时挡住误把整本手册塞进 {@code AGENT.md}
+   * 的情形。非正值在启动期快速失败，不静默回落。
+   *
+   * @param maxFileBytes 单文件字节上限
+   */
+  public record RuleFiles(@DefaultValue("1048576") Integer maxFileBytes) {
+
+    /** 单文件字节上限的默认值（1 MiB）。 */
+    public static final int DEFAULT_MAX_FILE_BYTES = 1024 * 1024;
+
+    public RuleFiles {
+      if (maxFileBytes == null) {
+        maxFileBytes = DEFAULT_MAX_FILE_BYTES;
+      }
+      // 解包装成原始 int 再判定：Integer 用 == 比较会被 PMD WrapperTypeEqualityRule 判违规，
+      // 而这里本就只关心数值大小，用原始类型最直白。
+      int limit = maxFileBytes;
+      if (limit <= 0) {
+        throw new IllegalArgumentException(
+            "sableos.context.rules.max-file-bytes 必须为正数，实际为 " + limit);
+      }
+      if (limit >= Integer.MAX_VALUE) {
+        // 读取侧按「上限 + 1」探测越界，上限取 Integer.MAX_VALUE 会让探测溢出。
+        throw new IllegalArgumentException(
+            "sableos.context.rules.max-file-bytes 必须小于 " + Integer.MAX_VALUE);
+      }
+    }
+  }
+
+  /**
+   * 046：工作区级 bootstrap 默认清单（{@code sableos.context.bootstrap.defaults}）。
+   *
+   * <p>定位根与 {@code Profile.bootstrap()} 相同（{@code sableos.root}，即工作区根），可写工作区内子目录相对路径。 加载顺序为「默认清单 →
+   * Agent 自己的 bootstrap」，按规范化相对路径去重，同一文件只加载一次。默认空列表 = 与 046 之前逐字节一致；由工作区显式启用。
+   *
+   * @param defaults 默认启动文件相对路径列表（按配置顺序）
+   */
+  public record BootstrapFiles(@DefaultValue List<String> defaults) {
+
+    public BootstrapFiles {
+      defaults = defaults == null ? List.of() : List.copyOf(defaults);
+    }
   }
 
   /** 单条工具结果额度与片段形状。 */
@@ -143,5 +198,15 @@ public record ContextBudgetProperties(
   /** 摘要专用的显式 model（空白 = 复用当前 Agent）。 */
   public String summaryModel() {
     return summary.model() == null ? "" : summary.model().trim();
+  }
+
+  /** 046：单文件字节上限（恒为正）。 */
+  public int maxRuleFileBytes() {
+    return rules.maxFileBytes();
+  }
+
+  /** 046：工作区级 bootstrap 默认清单（不可变、按配置顺序）。 */
+  public List<String> bootstrapDefaults() {
+    return bootstrap.defaults();
   }
 }

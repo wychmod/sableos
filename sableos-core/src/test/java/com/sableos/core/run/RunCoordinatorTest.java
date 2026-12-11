@@ -172,6 +172,35 @@ class RunCoordinatorTest {
   }
 
   @Test
+  void ruleFileTooLargeMapsToStableTerminalReason() {
+    MemoryStore store = new MemoryStore();
+    RunCoordinator coordinator =
+        new RunCoordinator(
+            store,
+            new RunEventBus(8),
+            new MutableClock(Instant.parse("2026-12-03T00:00:00Z")),
+            Duration.ofSeconds(60),
+            new SensitiveDataSanitizer(List.of()),
+            false);
+    String runId =
+        coordinator.accept(
+            new RunCoordinator.Request(
+                "s", "agent", "web_stream", RunMode.NORMAL, "user-a", "trace", null, null));
+    coordinator.publishAccepted(runId);
+
+    RunRecord record =
+        coordinator.fail(
+            runId,
+            new com.sableos.core.context.ContextRuleFileTooLargeException("AGENTS.md", 1024));
+
+    assertThat(record.status()).isEqualTo(RunStatus.FAILED);
+    assertThat(record.terminalReason())
+        .isEqualTo(com.sableos.core.context.ContextRuleFileTooLargeException.ERROR_CODE);
+    assertThat(record.errorMessage()).contains("AGENTS.md").contains("1024 bytes");
+    coordinator.close();
+  }
+
+  @Test
   void missingRunRowDoesNotBreakLaterDeadlineSweeps() {
     MemoryStore store = new MemoryStore();
     MutableClock clock = new MutableClock(Instant.parse("2026-12-03T00:00:00Z"));
@@ -245,6 +274,7 @@ class RunCoordinatorTest {
               record,
               RunStatus.RUNNING,
               null,
+              record.errorMessage(),
               startedAt,
               record.finishedAt(),
               record.lastSeq(),
@@ -277,6 +307,7 @@ class RunCoordinatorTest {
               record,
               terminalStatus,
               terminalReason,
+              errorMessage,
               record.startedAt(),
               finishedAt,
               lastSeq,
@@ -293,6 +324,7 @@ class RunCoordinatorTest {
                 record,
                 record.status(),
                 record.terminalReason(),
+                record.errorMessage(),
                 record.startedAt(),
                 null,
                 lastSeq,
@@ -309,6 +341,7 @@ class RunCoordinatorTest {
         RunRecord current,
         RunStatus status,
         String reason,
+        String errorMessage,
         Instant startedAt,
         Instant finishedAt,
         long lastSeq,
@@ -324,7 +357,7 @@ class RunCoordinatorTest {
           current.traceId(),
           status,
           reason,
-          current.errorMessage(),
+          errorMessage,
           partial,
           lastSeq,
           current.acceptedAt(),
