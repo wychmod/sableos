@@ -1,5 +1,6 @@
 package com.sableos.core.run;
 
+import com.sableos.core.cost.RunCostReport;
 import java.time.Instant;
 
 /**
@@ -7,6 +8,9 @@ import java.time.Instant;
  *
  * <p>035 起在既有 12 字段之外追加第 13 个字段 {@code summary}（{@link RunSummary}）：已受理运行的五项计数，拒绝类结果为 {@code
  * null}。字段总数固定，缺失值显式输出 {@code null}。
+ *
+ * <p>055：追加 {@link RunCostReport cost} 组件，但**不进 {@code --output json} 的字段集合**——费用只由 CLI 在 {@code
+ * --cost} 时写到 stderr，stdout 的 13 字段契约保持不变（{@code SingleRunOutputWriter} 不读该分量）。
  *
  * @param status COMPLETED / FAILED / TIMED_OUT / CANCELLED / REJECTED
  * @param exitCode 进程退出码
@@ -22,6 +26,7 @@ import java.time.Instant;
  * @param finishedAt 终态时间
  * @param terminalReason 035：运行终态原因。只用于 CLI 诊断与展示
  * @param summary 035：已受理运行的五项计数；前置拒绝或审计不可用时为 null
+ * @param cost 055：费用估算报告；未开启开关、前置拒绝或审计不可用时为 null
  */
 public record SingleRunOutput(
     String status,
@@ -37,7 +42,8 @@ public record SingleRunOutput(
     boolean partialOutputIncomplete,
     Instant finishedAt,
     String terminalReason,
-    RunSummary summary) {
+    RunSummary summary,
+    RunCostReport cost) {
 
   /** 033 既有构造兼容（无终态原因、无运行摘要）。 */
   public SingleRunOutput(
@@ -67,6 +73,7 @@ public record SingleRunOutput(
         partialOutputIncomplete,
         finishedAt,
         status,
+        null,
         null);
   }
 
@@ -103,6 +110,41 @@ public record SingleRunOutput(
         partialOutputIncomplete,
         finishedAt,
         terminalReason,
+        null,
+        null);
+  }
+
+  /** 035 完整 14 参兼容构造：有终态原因与运行摘要、无费用报告。 */
+  public SingleRunOutput(
+      String status,
+      int exitCode,
+      String agent,
+      String runId,
+      String sessionId,
+      String traceId,
+      String reply,
+      SingleRunError error,
+      SingleRunUsage usage,
+      long durationMs,
+      boolean partialOutputIncomplete,
+      Instant finishedAt,
+      String terminalReason,
+      RunSummary summary) {
+    this(
+        status,
+        exitCode,
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        reply,
+        error,
+        usage,
+        durationMs,
+        partialOutputIncomplete,
+        finishedAt,
+        terminalReason,
+        summary,
         null);
   }
 

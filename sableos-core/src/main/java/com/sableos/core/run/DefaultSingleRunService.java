@@ -1,6 +1,8 @@
 package com.sableos.core.run;
 
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.cost.RunCostEstimator;
+import com.sableos.core.cost.RunCostReport;
 import com.sableos.core.interaction.SessionBusyException;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
@@ -58,6 +60,12 @@ public final class DefaultSingleRunService implements SingleRunService {
   /** 035：终态摘要与 {@code usage} 同源读取，避免两次审计快照不一致。 */
   private final RunSummaryReader runSummaryReader;
 
+  /** 055：费用估算（可空 = 未装配费用能力）；与 usage / summary 共用同一次审计快照。 */
+  private final RunCostEstimator costEstimator;
+
+  /** 055：部署级默认开关（{@code sableos.run.cost.enabled}），CLI 未显式指定时使用。 */
+  private final boolean costEnabledByDefault;
+
   public DefaultSingleRunService(
       ProfileRegistry profileRegistry,
       SessionManager sessionManager,
@@ -76,7 +84,9 @@ public final class DefaultSingleRunService implements SingleRunService {
         runAuditReader,
         new AuditRunSummaryReader(runAuditReader),
         sanitizer,
-        clock);
+        clock,
+        null,
+        false);
   }
 
   /**
@@ -94,6 +104,41 @@ public final class DefaultSingleRunService implements SingleRunService {
       RunSummaryReader runSummaryReader,
       SensitiveDataSanitizer sanitizer,
       Clock clock) {
+    this(
+        profileRegistry,
+        sessionManager,
+        agentService,
+        runCoordinator,
+        runEventBus,
+        runAuditReader,
+        runSummaryReader,
+        sanitizer,
+        clock,
+        null,
+        false);
+  }
+
+  /**
+   * 055 装配：在 035 结果之上追加费用估算。
+   *
+   * <p>费用与 {@code usage} / {@code summary} 共用 {@link #outputOf} 里的同一次审计快照，避免并发写入让两个视图 互相矛盾；{@code
+   * costEstimator} 为 null 时即使请求开了开关也不产生费用（退化为 055 之前的行为）。
+   *
+   * @param costEstimator 费用估算器；null = 本部署未装配费用能力
+   * @param costEnabledByDefault 请求未显式指定开关时是否估算
+   */
+  public DefaultSingleRunService(
+      ProfileRegistry profileRegistry,
+      SessionManager sessionManager,
+      AgentService agentService,
+      RunCoordinator runCoordinator,
+      RunEventBus runEventBus,
+      RunAuditReader runAuditReader,
+      RunSummaryReader runSummaryReader,
+      SensitiveDataSanitizer sanitizer,
+      Clock clock,
+      RunCostEstimator costEstimator,
+      boolean costEnabledByDefault) {
     this.profileRegistry = Objects.requireNonNull(profileRegistry, "profileRegistry 不能为空");
     this.sessionManager = Objects.requireNonNull(sessionManager, "sessionManager 不能为空");
     this.agentService = Objects.requireNonNull(agentService, "agentService 不能为空");
@@ -104,6 +149,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         runSummaryReader == null ? new AuditRunSummaryReader(runAuditReader) : runSummaryReader;
     this.sanitizer = sanitizer == null ? new SensitiveDataSanitizer(List.of()) : sanitizer;
     this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.costEstimator = costEstimator;
+    this.costEnabledByDefault = costEnabledByDefault;
   }
 
   @Override
@@ -222,13 +269,13 @@ public final class DefaultSingleRunService implements SingleRunService {
             capture, output, eventListener, terminalForwarded, runId, session.id(), traceId);
         return output;
       }
-      SingleRunOutput output = outputOf(record, reply);
+      SingleRunOutput output = outputOf(record, reply, costRequested(request));
       forwardTerminal(capture, record, output, eventListener, terminalForwarded);
       return output;
     } catch (RuntimeException failure) {
       RunRecord record = findQuietly(runId);
       if (record != null && record.status().isTerminal()) {
-        SingleRunOutput output = outputOf(record, "");
+        SingleRunOutput output = outputOf(record, "", costRequested(request));
         forwardTerminal(capture, record, output, eventListener, terminalForwarded);
         return output;
       }
@@ -264,7 +311,7 @@ public final class DefaultSingleRunService implements SingleRunService {
       // 终态不可见时退回 FAILED 视图并保留已知标识。
     }
     if (settled != null && settled.status().isTerminal()) {
-      SingleRunOutput output = outputOf(settled, "");
+      SingleRunOutput output = outputOf(settled, "", costRequested(request));
       forwardTerminal(capture, settled, output, eventListener, terminalForwarded);
       return output;
     }
@@ -324,19 +371,36 @@ public final class DefaultSingleRunService implements SingleRunService {
     }
   }
 
-  /** 汇总终态视图；审计读取失败不改变已确定的运行终态，仅让 usage 与 summary 保持 null。 */
-  private SingleRunOutput outputOf(RunRecord record, String reply) {
+  /**
+   * 汇总终态视图（055：可选带上费用报告）。
+   *
+   * <p>费用与 {@code usage} / {@code summary} 共用同一次审计快照：三者若各自查库，并发写入的新行会让「用量为
+   * null」与「费用不可计价」对同一次运行给出互相矛盾的结论。
+   */
+  private SingleRunOutput outputOf(RunRecord record, String reply, boolean costRequested) {
     SingleRunUsage usage = null;
     RunSummary summary = null;
+    RunCostReport cost = null;
     try {
-      // 一次读快照同时喂给用量与摘要，保证两者看的是同一批审计行。
+      // 一次读快照同时喂给用量、摘要与费用，保证三者看的是同一批审计行。
       RunAuditReader.RunAuditSnapshot snapshot = runAuditReader.readByRunId(record.runId());
       usage = aggregateUsage(snapshot.llmCalls());
       summary = RunSummary.aggregate(snapshot);
+      if (costRequested && costEstimator != null) {
+        cost = costEstimator.estimate(record.runId(), snapshot.llmCalls());
+      }
     } catch (RuntimeException ignored) {
-      // 终态与退出码优先；审计不可用时由 usage=null / summary=null 明示，不伪造零值。
+      // 终态与退出码优先；审计不可用时由 usage / summary / cost 保持 null 明示，不伪造零值。
     }
-    return toOutput(record, reply, usage, summary);
+    return toOutput(record, reply, usage, summary, cost);
+  }
+
+  /** 本次请求是否要估算费用：显式开关优先，未指定时取部署默认。 */
+  private boolean costRequested(SingleRunRequest request) {
+    if (request == null || request.cost() == null) {
+      return costEnabledByDefault;
+    }
+    return request.cost().booleanValue();
   }
 
   /** JSONL 的唯一终态出口：正常与异常收尾共用，保证 enrich 后的 RUN_TERMINAL 恰好一次。 */
@@ -400,7 +464,11 @@ public final class DefaultSingleRunService implements SingleRunService {
   }
 
   private SingleRunOutput toOutput(
-      RunRecord record, String reply, SingleRunUsage usage, RunSummary summary) {
+      RunRecord record,
+      String reply,
+      SingleRunUsage usage,
+      RunSummary summary,
+      RunCostReport cost) {
     RunStatus status = record.status();
     SingleRunExitCode exitCode = SingleRunExitCode.fromStatus(status);
     SingleRunError error = errorOf(record);
@@ -423,7 +491,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         record.partialOutputIncomplete(),
         finished,
         record.terminalReason(),
-        summary);
+        summary,
+        cost);
   }
 
   private SingleRunError errorOf(RunRecord record) {

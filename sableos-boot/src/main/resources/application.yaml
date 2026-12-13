@@ -297,6 +297,30 @@ sableos:
   run:
     default-timeout: 60s
     subscriber-queue-capacity: 256
+    # 055：部署级费用估算默认开关。false 时不计算、不输出；CLI 的 --cost / --no-cost 显式覆盖。
+    cost:
+      enabled: false
+
+  # --- 运行费用估算（055）---
+  # 按服务商、模型与计价版本配置币种和每百万 Token 单价；按调用计价、按运行汇总。
+  # 缓存读取 / 写入是 prompt 的分解列（020），普通输入按 prompt - cacheRead 计，不会重复计价。
+  # 单价省略 = 未定价（该分项有非零用量时整条调用不可计价并给出原因，明确零不需要价格）。
+  # provider 省略 = 任意服务商的通配兜底，精确条目优先。
+  # 同一 (provider, model, version) 重复、负价、非法币种、同模型多版本又没配 active-version 一律启动失败。
+  pricing:
+    # 同 (provider, model) 有多个版本时用它消歧；单版本时可省略。
+    active-version: ""
+    entries: []
+    # 示例（虚拟价，仅用于演示；真实单价按服务商议价填写）：
+    # entries:
+    #   - provider: openai
+    #     model: gpt-x
+    #     currency: CNY
+    #     version: v1
+    #     input-per-million: 2
+    #     cache-read-per-million: 0.5
+    #     cache-write-per-million: "0"
+    #     output-per-million: 4
 
   # --- 非交互单次执行（033）---
   cli:
