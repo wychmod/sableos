@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sableos.core.run.RunEvent;
 import com.sableos.core.run.RunSummary;
 import com.sableos.core.run.SingleRunError;
+import com.sableos.core.run.SingleRunIncompleteReason;
+import com.sableos.core.run.SingleRunOutcomeDetail;
 import com.sableos.core.run.SingleRunOutput;
 import com.sableos.core.run.SingleRunOutputFormat;
 import com.sableos.core.run.SingleRunUsage;
@@ -23,6 +25,9 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>035：JSON 增加第 13 个字段 {@code summary}（运行摘要）；JSONL 的唯一 {@code RUN_TERMINAL} 负载里由 {@code
  * DefaultSingleRunService} 注入同一个摘要；TEXT 模式把摘要写成 stderr 的一行，stdout 仍只有正文。
+ *
+ * <p>056：只有显式选择的 {@code json2} 在旧 13 字段之后追加第 14 个字段 {@code outcome}；旧 {@code json} 的字段
+ * 集合与顺序逐字节不变。通用辅助方法按固定顺序写字段，{@link #writeJsonV2} 复用同一 {@link #outputNode}，避免两套序列化。
  */
 public final class SingleRunOutputWriter {
 
@@ -55,6 +60,8 @@ public final class SingleRunOutputWriter {
       writeText(output);
     } else if (format == SingleRunOutputFormat.JSON) {
       writeJson(output);
+    } else if (format == SingleRunOutputFormat.JSON_V2) {
+      writeJsonV2(output);
     }
   }
 
@@ -142,6 +149,53 @@ public final class SingleRunOutputWriter {
     } finally {
       writeLock.unlock();
     }
+  }
+
+  private void writeJsonV2(SingleRunOutput output) {
+    writeLock.lock();
+    try {
+      ObjectNode node = outputNode(output);
+      node.set("outcome", outcomeNode(output.outcome()));
+      out.print(mapper.writeValueAsString(node));
+      out.print('\n');
+      out.flush();
+    } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+      throw new IllegalStateException("单次运行结果序列化失败", failure);
+    } finally {
+      writeLock.unlock();
+    }
+  }
+
+  /** 056：v2 结果详情；字段恒在，未知值显式写 null。 */
+  private ObjectNode outcomeNode(SingleRunOutcomeDetail outcome) {
+    ObjectNode node = mapper.createObjectNode();
+    if (outcome == null) {
+      // 理论上不会走到：产物构造器已保证非空；仍显式输出 null 字段，不让消费方看到缺键。
+      node.putNull("outcome");
+      node.putNull("stopReason");
+      node.put("completed", false);
+      node.putNull("taskSource");
+      node.putNull("subtasks");
+      node.putArray("incompleteReasons");
+      node.put("partialOutputIncomplete", false);
+      return node;
+    }
+    putNullable(node, "outcome", outcome.outcome() == null ? null : outcome.outcome().name());
+    putNullable(node, "stopReason", outcome.stopReason());
+    node.put("completed", outcome.completed());
+    putNullable(
+        node, "taskSource", outcome.taskSource() == null ? null : outcome.taskSource().name());
+    putNullable(node, "subtasks", outcome.subtasks() == null ? null : outcome.subtasks().name());
+    ArrayNode reasons = node.putArray("incompleteReasons");
+    for (SingleRunIncompleteReason reason : outcome.incompleteReasons()) {
+      ObjectNode item = reasons.addObject();
+      item.put("code", reason.code() == null ? null : reason.code().name());
+      putNullable(item, "message", reason.message());
+      ArrayNode ids = item.putArray("relatedTaskIds");
+      reason.relatedTaskIds().forEach(ids::add);
+    }
+    node.put("partialOutputIncomplete", outcome.partialOutputIncomplete());
+    return node;
   }
 
   private ObjectNode outputNode(SingleRunOutput output) {

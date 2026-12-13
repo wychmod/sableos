@@ -95,6 +95,7 @@ public class AgentConfiguration {
       ObjectProvider<com.sableos.core.cost.RunCostEstimator> costEstimator,
       @Value("${sableos.run.cost.enabled:false}") boolean costEnabled,
       ContextLoader contextLoader,
+      ObjectProvider<com.sableos.core.task.SessionTodoStore> sessionTodoStore,
       ObjectProvider<com.sableos.core.checkpoint.RunResumePlanner> resumePlanner,
       ObjectProvider<com.sableos.core.checkpoint.RunCheckpointService> checkpointService) {
     DefaultSingleRunService service =
@@ -110,7 +111,8 @@ public class AgentConfiguration {
             clock,
             costEstimator.getIfAvailable(),
             costEnabled,
-            contextLoader);
+            contextLoader,
+            sessionTodoStore.getIfAvailable());
     service.installResumePlanner(resumePlanner.getIfAvailable());
     service.installCheckpointService(checkpointService.getIfAvailable());
     return service;

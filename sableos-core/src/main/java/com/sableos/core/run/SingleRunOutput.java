@@ -27,6 +27,7 @@ import java.time.Instant;
  * @param terminalReason 035：运行终态原因。只用于 CLI 诊断与展示
  * @param summary 035：已受理运行的五项计数；前置拒绝或审计不可用时为 null
  * @param cost 055：费用估算报告；未开启开关、前置拒绝或审计不可用时为 null
+ * @param outcome 056：v2 结果的停止原因与任务完成情况；旧格式由 writer 忽略，缺省构造为 null
  */
 public record SingleRunOutput(
     String status,
@@ -43,7 +44,8 @@ public record SingleRunOutput(
     Instant finishedAt,
     String terminalReason,
     RunSummary summary,
-    RunCostReport cost) {
+    RunCostReport cost,
+    SingleRunOutcomeDetail outcome) {
 
   /** 033 既有构造兼容（无终态原因、无运行摘要）。 */
   public SingleRunOutput(
@@ -74,7 +76,8 @@ public record SingleRunOutput(
         finishedAt,
         status,
         null,
-        null);
+        null,
+        SingleRunOutcomeResolver.fromStatusName(status, status, partialOutputIncomplete));
   }
 
   /**
@@ -111,7 +114,8 @@ public record SingleRunOutput(
         finishedAt,
         terminalReason,
         null,
-        null);
+        null,
+        SingleRunOutcomeResolver.fromStatusName(status, terminalReason, partialOutputIncomplete));
   }
 
   /** 035 完整 14 参兼容构造：有终态原因与运行摘要、无费用报告。 */
@@ -145,10 +149,47 @@ public record SingleRunOutput(
         finishedAt,
         terminalReason,
         summary,
-        null);
+        null,
+        SingleRunOutcomeResolver.fromStatusName(status, terminalReason, partialOutputIncomplete));
   }
 
-  /** 前置校验拒绝视图。 */
+  /** 055 的完整 15 参兼容构造：有终态原因、运行摘要与费用报告，无 056 结果详情。 */
+  public SingleRunOutput(
+      String status,
+      int exitCode,
+      String agent,
+      String runId,
+      String sessionId,
+      String traceId,
+      String reply,
+      SingleRunError error,
+      SingleRunUsage usage,
+      long durationMs,
+      boolean partialOutputIncomplete,
+      Instant finishedAt,
+      String terminalReason,
+      RunSummary summary,
+      RunCostReport cost) {
+    this(
+        status,
+        exitCode,
+        agent,
+        runId,
+        sessionId,
+        traceId,
+        reply,
+        error,
+        usage,
+        durationMs,
+        partialOutputIncomplete,
+        finishedAt,
+        terminalReason,
+        summary,
+        cost,
+        SingleRunOutcomeResolver.fromStatusName(status, terminalReason, partialOutputIncomplete));
+  }
+
+  /** 前置校验拒绝视图（含 056 的 v2 结果详情：{@code REJECTED}、任务未检查）。 */
   public static SingleRunOutput rejected(String agent, SingleRunError error, Instant finishedAt) {
     return new SingleRunOutput(
         "REJECTED",
@@ -163,7 +204,10 @@ public record SingleRunOutput(
         0L,
         false,
         finishedAt,
-        "REJECTED");
+        "REJECTED",
+        null,
+        null,
+        SingleRunOutcomeResolver.rejected());
   }
 
   /**
@@ -194,6 +238,9 @@ public record SingleRunOutput(
         Math.max(0L, durationMs),
         partialOutputIncomplete,
         finishedAt,
-        "FAILED");
+        "FAILED",
+        null,
+        null,
+        SingleRunOutcomeResolver.failed("FAILED", partialOutputIncomplete));
   }
 }

@@ -68,8 +68,16 @@ public class RunCommand implements Callable<Integer> {
   @Option(
       names = {"-o", "--output"},
       defaultValue = "text",
-      description = "输出模式：text | json | jsonl")
+      description = "输出模式：text | json | jsonl | json2 | jsonl2")
   String output;
+
+  /**
+   * 056：v2 格式下把「部分完成」映射为退出码 3。
+   *
+   * <p>只与 {@code json2} / {@code jsonl2} 同用；与旧格式同用时阶段 A 拒绝（退出码 2），避免旧退出码契约被隐性改变。
+   */
+  @Option(names = "--exit-on-partial", description = "json2 / jsonl2 下部分完成（轮数上限、连续失败）返回退出码 3")
+  boolean exitOnPartial;
 
   @Option(
       names = {"-t", "--timeout"},
@@ -134,6 +142,7 @@ public class RunCommand implements Callable<Integer> {
             stdin,
             resumeRunId,
             sessionId,
+            exitOnPartial,
             timeoutSeconds,
             output,
             System.in,
@@ -148,8 +157,7 @@ public class RunCommand implements Callable<Integer> {
     SingleRunRequest request = toRequest(stage);
     CancellationToken cancellationToken = new CancellationToken();
     SingleRunOutputWriter writer = new SingleRunOutputWriter(machineOut);
-    Consumer<RunEvent> events =
-        stage.format() == SingleRunOutputFormat.JSONL ? writer::writeEvent : null;
+    Consumer<RunEvent> events = stage.format().isJsonLines() ? writer::writeEvent : null;
 
     String previousLogTarget = System.getProperty(LOG_TARGET_PROPERTY);
     String previousUnattended = System.getProperty(UNATTENDED_PROPERTY);
@@ -224,7 +232,10 @@ public class RunCommand implements Callable<Integer> {
         sessionId,
         operatorId,
         cost,
-        stage.skills());
+        stage.skills(),
+        false,
+        null,
+        exitOnPartial ? Boolean.TRUE : null);
   }
 
   /**
@@ -303,6 +314,7 @@ public class RunCommand implements Callable<Integer> {
         stdin,
         null,
         null,
+        false,
         timeoutSeconds,
         output,
         input,
@@ -318,8 +330,11 @@ public class RunCommand implements Callable<Integer> {
    * 互斥：恢复接着原会话和原有历史跑，再塞一条新消息会 让「原任务」变成这条新消息，模型看到的任务就错了。指定 {@code --resume} 时 {@code --agent}
    * 可省略——Agent 名只能从原运行记录里取，而阶段 A 没有存储访问，硬猜一个 Agent 会连到错误的 Profile 上。
    *
+   * <p>056 的 {@code --exit-on-partial} 只与 v2 格式同用，与旧格式组合在这里拒绝。
+   *
    * @param resumeRunId 恢复目标（null 表示普通新任务）
    * @param sessionId 复用会话（与恢复互斥）
+   * @param exitOnPartial 056：v2 下部分完成是否返回退出码 3
    * @return 阶段 A 结果
    */
   static StageA validateStageA(
@@ -328,6 +343,7 @@ public class RunCommand implements Callable<Integer> {
       boolean stdin,
       String resumeRunId,
       String sessionId,
+      boolean exitOnPartial,
       Integer timeoutSeconds,
       String output,
       InputStream input,
@@ -339,7 +355,15 @@ public class RunCommand implements Callable<Integer> {
       return StageA.error(
           SingleRunOutputFormat.TEXT,
           agent,
-          new SingleRunError(SingleRunError.INVALID_ARGUMENT, "输出模式仅支持 text、json、jsonl"));
+          new SingleRunError(
+              SingleRunError.INVALID_ARGUMENT, "输出模式仅支持 text、json、jsonl、json2、jsonl2"));
+    }
+    if (exitOnPartial && !format.isVersion2()) {
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(
+              SingleRunError.INVALID_ARGUMENT, "--exit-on-partial 只支持 json2 / jsonl2 输出"));
     }
     Duration defaultBudget =
         defaultTimeout == null ? SingleRunRequest.DEFAULT_TIMEOUT : defaultTimeout;
@@ -384,7 +408,18 @@ public class RunCommand implements Callable<Integer> {
     }
     // 051：阶段 A 只做 Skill 名的语法校验（安全名 / 空白 / 上限 / 去重），不读盘。
     SingleRunRequest request =
-        new SingleRunRequest(agent, text, format, timeout, null, null, skills);
+        new SingleRunRequest(
+            agent,
+            text,
+            format,
+            timeout,
+            null,
+            null,
+            null,
+            skills,
+            false,
+            null,
+            exitOnPartial ? Boolean.TRUE : null);
     SingleRunError inputError = request.stageOneInputError();
     if (inputError != null) {
       return StageA.error(format, agent, inputError);

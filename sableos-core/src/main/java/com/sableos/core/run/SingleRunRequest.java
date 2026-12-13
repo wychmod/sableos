@@ -18,6 +18,8 @@ import java.util.List;
  * @param skills 051：本轮点名的已绑定 Skill 名（绑定目录名，去重保序）；空表 = 模型自主选择
  * @param resume 057：为真表示这不是一次新任务，而是「恢复被中断的运行」——此时 {@code message} 不参与
  * @param resumeRunId 057：恢复目标（被中断的原运行标识）；{@code resume} 为假时忽略
+ * @param exitOnPartial 056：v2 格式下是否把 {@code PARTIAL} 映射为退出码 3；{@code null} / {@code false} 保持 0。
+ *     与旧格式同用属非法组合，由 CLI 阶段 A 拒绝
  */
 public record SingleRunRequest(
     String agentName,
@@ -29,7 +31,8 @@ public record SingleRunRequest(
     Boolean cost,
     List<String> skills,
     boolean resume,
-    String resumeRunId) {
+    String resumeRunId,
+    Boolean exitOnPartial) {
 
   /** 消息长度上限，与 API 约束一致。 */
   public static final int MAX_MESSAGE_CHARS = 32768;
@@ -49,7 +52,7 @@ public record SingleRunRequest(
     skills = (skills == null) ? List.of() : List.copyOf(skills);
   }
 
-  /** 033 / 051 / 055 / 057 合并前的 6 参兼容构造：费用跟随部署默认、不点名 Skill、不是恢复。 */
+  /** 033 既有 6 参兼容构造：费用跟随部署默认、不点名 Skill、不是恢复、不要求部分完成退出码。 */
   public SingleRunRequest(
       String agentName,
       String message,
@@ -67,6 +70,7 @@ public record SingleRunRequest(
         null,
         List.of(),
         false,
+        null,
         null);
   }
 
@@ -89,6 +93,7 @@ public record SingleRunRequest(
         cost,
         List.of(),
         false,
+        null,
         null);
   }
 
@@ -112,7 +117,32 @@ public record SingleRunRequest(
         cost,
         skills,
         false,
+        null,
         null);
+  }
+
+  /** 056 的 8 参构造：费用开关与部分完成退出码同时给出，不点名 Skill、不是恢复。 */
+  public SingleRunRequest(
+      String agentName,
+      String message,
+      SingleRunOutputFormat outputFormat,
+      Duration timeout,
+      String sessionId,
+      String operatorId,
+      Boolean cost,
+      Boolean exitOnPartial) {
+    this(
+        agentName,
+        message,
+        outputFormat,
+        timeout,
+        sessionId,
+        operatorId,
+        cost,
+        List.of(),
+        false,
+        null,
+        exitOnPartial);
   }
 
   /** 051 的 7 参兼容构造：只点名 Skill，费用跟随部署默认、不是恢复。 */
@@ -134,6 +164,7 @@ public record SingleRunRequest(
         null,
         skills,
         false,
+        null,
         null);
   }
 
@@ -158,12 +189,18 @@ public record SingleRunRequest(
         null,
         List.of(),
         true,
-        resumeRunId);
+        resumeRunId,
+        null);
   }
 
   /** 本次请求是否要估算费用：显式值优先，未指定时为 {@code false}（由装配层用部署默认补齐）。 */
   public boolean costRequested() {
     return Boolean.TRUE.equals(cost);
+  }
+
+  /** 056：是否把 {@code PARTIAL} 映射为退出码 3。 */
+  public boolean exitOnPartialRequested() {
+    return Boolean.TRUE.equals(exitOnPartial);
   }
 
   /**
@@ -194,6 +231,10 @@ public record SingleRunRequest(
     SkillSelection.Result selection = SkillSelection.normalize(skills);
     if (selection.failed()) {
       return new SingleRunError(SingleRunError.INVALID_ARGUMENT, selection.error());
+    }
+    if (exitOnPartialRequested() && !outputFormat.isVersion2()) {
+      return new SingleRunError(
+          SingleRunError.INVALID_ARGUMENT, "--exit-on-partial 只支持 json2 / jsonl2 输出");
     }
     return null;
   }
