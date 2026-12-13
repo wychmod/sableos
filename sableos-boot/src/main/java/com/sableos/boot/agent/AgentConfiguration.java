@@ -69,7 +69,11 @@ public class AgentConfiguration {
     return agentLoader.loadAll();
   }
 
-  /** 033：非交互单次执行编排；复用既有 018 协调器、017 会话与 020/032 审计。 */
+  /**
+   * 033：非交互单次执行编排；复用既有 018 协调器、017 会话与 020/032 审计。
+   *
+   * <p>051：注入 {@code ContextLoader} 做 {@code --skill} 的绑定校验（与 028/031 同一套绑定解析）。
+   */
   @Bean
   public SingleRunService singleRunService(
       ProfileRegistry profileRegistry,
@@ -79,7 +83,8 @@ public class AgentConfiguration {
       RunEventBus runEventBus,
       RunAuditReader runAuditReader,
       SensitiveDataSanitizer sensitiveDataSanitizer,
-      Clock clock) {
+      Clock clock,
+      ContextLoader contextLoader) {
     return new DefaultSingleRunService(
         profileRegistry,
         sessionManager,
@@ -87,8 +92,11 @@ public class AgentConfiguration {
         runCoordinator,
         runEventBus,
         runAuditReader,
+        // 未显式提供摘要读取器：与 035 的默认装配一致，由审计读取器派生。
+        new com.sableos.core.run.AuditRunSummaryReader(runAuditReader),
         sensitiveDataSanitizer,
-        clock);
+        clock,
+        contextLoader);
   }
 
   /** Agent 目录的文件读写（第 30 节）：工作区根跟随 {@code workspace.root}，与 agents / skills / SQLite 同一解析结果。 */

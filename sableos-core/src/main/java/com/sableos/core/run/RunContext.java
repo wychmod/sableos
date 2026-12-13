@@ -38,6 +38,14 @@ public final class RunContext {
   /** 022：本次运行的活跃预算（毫秒）。0 表示尚未写入，调用方回落 60 秒。 */
   private volatile long activeBudgetMs;
 
+  /**
+   * 051：本轮用户点名的已绑定 Skill（绑定目录名，去重保序）。
+   *
+   * <p>挂在运行上下文而不是会话上，是因为它天生就是「单轮」语义：一个运行生命周期结束即失效，不会被写进 {@code
+   * sessions.messages_json}，也不需要任何清空动作。默认空表 = 模型按绑定清单自主选择（改动前行为）。
+   */
+  private volatile java.util.List<String> selectedSkills = java.util.List.of();
+
   /** 022：当前活动段起点（epoch 毫秒）。0 表示不在活动段（等待或尚未开始）。 */
   private volatile long segmentStartedAtEpochMs;
 
@@ -179,6 +187,28 @@ public final class RunContext {
       elapsed += nowEpochMs - segmentStartedAtEpochMs;
     }
     return elapsed;
+  }
+
+  /**
+   * 051：本轮点名的 Skill 名（不可变，默认空表）。
+   *
+   * <p>返回只读副本而不是字段本身：字段虽然只存 {@link java.util.List#copyOf} 的结果，但对外暴露字段引用
+   * 会让「只读」变成调用方需要相信的约定，而不是类型层面的保证。
+   */
+  public java.util.List<String> selectedSkills() {
+    return java.util.List.copyOf(selectedSkills);
+  }
+
+  /**
+   * 051：设置本轮点名的 Skill。
+   *
+   * <p>传 {@code null} 或空表等价于「未点名」。调用方须在受理之后、组装提示之前设置一次；运行上下文销毁即失效， 因此下一轮普通提问自然回到自动选择。
+   *
+   * @param skills 已通过绑定校验的目录名（去重保序）
+   */
+  public void selectedSkills(java.util.List<String> skills) {
+    this.selectedSkills =
+        (skills == null || skills.isEmpty()) ? java.util.List.of() : java.util.List.copyOf(skills);
   }
 
   /** 021：当前运行的工具授权；未显式设置时返回 null（调用方按 Profile 派生）。 */
