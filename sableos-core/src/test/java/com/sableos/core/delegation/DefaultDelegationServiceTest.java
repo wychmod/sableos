@@ -638,6 +638,16 @@ class DefaultDelegationServiceTest {
     }
 
     @Override
+    public List<WorkOrder> findByParentSessionId(String parentSessionId) {
+      return delegate.findByParentSessionId(parentSessionId);
+    }
+
+    @Override
+    public List<WorkOrder> findByChildSessionId(String childSessionId) {
+      return delegate.findByChildSessionId(childSessionId);
+    }
+
+    @Override
     public boolean markRunning(String workOrderId, Instant startedAt, Instant updatedAt) {
       return delegate.markRunning(workOrderId, startedAt, updatedAt);
     }

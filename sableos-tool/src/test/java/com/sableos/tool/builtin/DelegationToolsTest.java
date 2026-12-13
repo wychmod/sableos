@@ -38,7 +38,7 @@ class DelegationToolsTest {
   @Test
   @DisplayName("无运行上下文：拒绝执行，不触碰委派服务")
   void requiresRunContext() {
-    assertThatThrownBy(() -> tools.delegateTask("t", "p", null, null, null))
+    assertThatThrownBy(() -> tools.delegateTask("t", "p", null, null, null, null))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("运行上下文");
     verify(service, never()).dispatch(any());
@@ -48,7 +48,7 @@ class DelegationToolsTest {
   @DisplayName("子运行内再委派：首版深度 1，直接拒绝")
   void childRunCannotDelegate() {
     try (RunContext.Scope ignored = RunContext.open(runContext("run-child", "run-parent"))) {
-      assertThatThrownBy(() -> tools.delegateTask("t", "p", null, null, null))
+      assertThatThrownBy(() -> tools.delegateTask("t", "p", null, null, null, null))
           .isInstanceOf(IllegalStateException.class)
           .hasMessageContaining("1 层子工单");
       verify(service, never()).dispatch(any());
@@ -59,7 +59,7 @@ class DelegationToolsTest {
   @DisplayName("taskPrompt 为空：拒绝，不派发")
   void blankPromptRejected() {
     try (RunContext.Scope ignored = RunContext.open(runContext("run-parent", null))) {
-      assertThatThrownBy(() -> tools.delegateTask("t", "  ", null, null, null))
+      assertThatThrownBy(() -> tools.delegateTask("t", "  ", null, null, null, null))
           .isInstanceOf(IllegalArgumentException.class);
       verify(service, never()).dispatch(any());
     }
@@ -71,7 +71,7 @@ class DelegationToolsTest {
     when(service.dispatch(any()))
         .thenReturn(new WorkOrderOutcome(order(WorkOrderStatus.COMPLETED), false, "子任务完成"));
     try (RunContext.Scope ignored = RunContext.open(runContext("run-parent", null))) {
-      String json = tools.delegateTask("检索甲", "检索资料", "key-1", null, List.of("read_file"));
+      String json = tools.delegateTask("检索甲", "检索资料", "key-1", null, List.of("read_file"), null);
       JsonNode view = MAPPER.readTree(json);
       assertThat(view.path("workOrderId").asText()).isEqualTo("wo-1");
       assertThat(view.path("status").asText()).isEqualTo("COMPLETED");
@@ -90,7 +90,7 @@ class DelegationToolsTest {
             new DelegationConflictException(
                 DelegationRejectionReason.QUOTA_EXCEEDED, "单父运行工单数量已达上限：1"));
     try (RunContext.Scope ignored = RunContext.open(runContext("run-parent", null))) {
-      assertThatThrownBy(() -> tools.delegateTask("t", "p", "k", null, null))
+      assertThatThrownBy(() -> tools.delegateTask("t", "p", "k", null, null, null))
           .isInstanceOf(DelegationConflictException.class);
     }
   }
@@ -101,7 +101,13 @@ class DelegationToolsTest {
     org.springframework.ai.tool.annotation.Tool annotation =
         DelegationTools.class
             .getMethod(
-                "delegateTask", String.class, String.class, String.class, String.class, List.class)
+                "delegateTask",
+                String.class,
+                String.class,
+                String.class,
+                String.class,
+                List.class,
+                String.class)
             .getAnnotation(org.springframework.ai.tool.annotation.Tool.class);
     assertThat(annotation).isNotNull();
     assertThat(annotation.description())
@@ -109,6 +115,43 @@ class DelegationToolsTest {
         .contains("依据")
         .contains("未验证项")
         .contains("路径:行号");
+  }
+
+  @Test
+  @DisplayName("054 delegate_task 续派参数：sourceWorkOrderId 原样进入派工请求")
+  void delegateTaskPassesSourceWorkOrderId() {
+    when(service.dispatch(any()))
+        .thenReturn(new WorkOrderOutcome(order(WorkOrderStatus.COMPLETED), false, "续派完成"));
+    try (RunContext.Scope ignored = RunContext.open(runContext("run-parent", null))) {
+      tools.delegateTask("追问", "再查", "k-2", null, null, "wo-prev");
+
+      org.mockito.ArgumentCaptor<com.sableos.core.delegation.WorkOrderRequest> captor =
+          org.mockito.ArgumentCaptor.forClass(com.sableos.core.delegation.WorkOrderRequest.class);
+      verify(service).dispatch(captor.capture());
+      assertThat(captor.getValue().sourceWorkOrderId()).isEqualTo("wo-prev");
+      assertThat(captor.getValue().isContinuation()).isTrue();
+    }
+  }
+
+  @Test
+  @DisplayName("054 delegate_task 模型可见描述：写清续派用法与「仅同一主会话的已完成只读工单」")
+  void delegateTaskDescriptionDocumentsContinuation() throws Exception {
+    org.springframework.ai.tool.annotation.Tool annotation =
+        DelegationTools.class
+            .getMethod(
+                "delegateTask",
+                String.class,
+                String.class,
+                String.class,
+                String.class,
+                List.class,
+                String.class)
+            .getAnnotation(org.springframework.ai.tool.annotation.Tool.class);
+    assertThat(annotation).isNotNull();
+    assertThat(annotation.description())
+        .contains("sourceWorkOrderId")
+        .contains("同一子会话上追加")
+        .contains("已完成");
   }
 
   @Test

@@ -14,6 +14,8 @@ public enum DelegationRejectionReason {
   NO_EFFECTIVE_TOOLS,
   UNAUTHORIZED_DATA_FIELDS,
   IDEMPOTENCY_KEY_CONFLICT,
+  /** 054：续派来源工单不合规（细分原因见 {@link ContinuationRejectionReason}）。 */
+  CONTINUATION_NOT_ELIGIBLE,
   QUOTA_EXCEEDED,
   CONCURRENCY_LIMIT_EXCEEDED,
   PARENT_RUN_CANCELLED,

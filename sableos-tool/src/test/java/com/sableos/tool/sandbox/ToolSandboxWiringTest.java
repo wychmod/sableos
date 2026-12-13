@@ -87,9 +87,10 @@ class ToolSandboxWiringTest {
               "com.sableos.tool.builtin.DiscoveryTools.discoverTools(java.lang.String, java.lang.Integer)",
               "只检索内存中的已授权工具目录并更新当前会话的发现状态，不产生文件、进程或网络动作，没有涉外目标可供校验"),
           Map.entry(
-              "com.sableos.tool.builtin.DelegationTools.delegateTask(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List)",
+              "com.sableos.tool.builtin.DelegationTools.delegateTask(java.lang.String, java.lang.String, java.lang.String, java.lang.String, java.util.List, java.lang.String)",
               "只把派工请求交给 DelegationService 编排（建子会话 / 子运行并驱动 ReAct），工具自身不产生文件、进程或网络动作，"
-                  + "没有涉外目标可供校验；子运行内调用的任何涉外工具仍强制经过 021 授权与 Sandbox.enforce"),
+                  + "没有涉外目标可供校验；子运行内调用的任何涉外工具仍强制经过 021 授权与 Sandbox.enforce。"
+                  + "054 新增可选 sourceWorkOrderId：只是续派来源工单编号，不是涉外目标"),
           Map.entry(
               "com.sableos.tool.builtin.DelegationTools.queryWorkOrder(java.lang.String)",
               "只按工单标识读取本进程 / 本库中的工单状态，不产生文件、进程或网络动作，没有涉外目标可供校验"),
