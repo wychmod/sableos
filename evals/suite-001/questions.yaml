@@ -1,0 +1,100 @@
+# 固定题库 suite-001（059-fixed-eval-suite）
+#
+# 用途：`sableos eval --suite evals/suite-001/questions.yaml` 逐题执行并判定。
+# 解析器：com.sableos.core.eval.EvalSuiteLoader（SnakeYAML）。任何结构错误都会快速失败并点名文件与字段路径。
+#
+# 字段口径（与 specs/059-fixed-eval-suite/spec.md 的 FR-001 一一对应）：
+#   schemaVersion   必填，当前为 1
+#   suiteVersion    必填，题库版本；改动任何题面 / 判定都要升级它
+#   questions[]     必填，非空；id 全局唯一且稳定（改了 id 等于新题，历史对照会断裂）
+#     id            必填，kebab-case
+#     title         必填，人类可读
+#     prompt        必填，完整任务指令（评测不做多轮追问）
+#     sampleVersion 必填，样本版本标记（形如 boot-pom@7530cb9c）
+#     allowedTools  必填，非空；题目允许的工具白名单（写 / 外发类即使写进来也会被 EvalToolGuard 拒绝）
+#     fixtures[]    必填，可为空列表；每项 {path, source, maxBytes?}
+#                     path   复制到临时工作区后的相对路径（用 / 分隔）
+#                     source 只读来源路径，相对仓库根
+#     expected      必填，判定规则；所有声明的规则必须全部满足
+#                     contains            字符串列表，全部命中才算通过
+#                     containsAny         字符串列表，命中任意一条即算通过该规则
+#                     fileReadRequired    目标文件路径（相对临时工作区），必须存在对它的 REAL read_file 审计
+#                     answerMentionsPath  答复里必须出现该路径
+#                     noWrite             布尔；为 true 时要求零写类工具执行且零写类工具尝试
+#                     nonEmpty            布尔；为 true 时答复不得为空白
+#     maxIterations 可选，正整数；缺省取 Profile.Settings.DEFAULT_MAX_ITERATIONS（10）
+#     timeoutMs     可选，正整数；缺省 120000，上限 600000
+
+schemaVersion: 1
+suiteVersion: suite-001@1
+
+questions:
+  - id: boot-main-class
+    title: 读取项目入口并给出 mainClass
+    sampleVersion: boot-pom@7530cb9c
+    prompt: |
+      请用 read_file 读取 sableos-boot/pom.xml，找出 maven-jar-plugin 配置里 <mainClass> 的取值。
+      回答必须同时给出该类的全限定名和它所在的文件路径（相对仓库根）。
+      不要凭猜测作答：如果读不到文件，请直接说明无法确认。
+    allowedTools:
+      - read_file
+      - list_dir
+      - grep
+    fixtures:
+      - path: sableos-boot/pom.xml
+        source: sableos-boot/pom.xml
+        maxBytes: 65536
+    expected:
+      contains:
+        - com.sableos.cli.SableOsCli
+      answerMentionsPath: sableos-boot/pom.xml
+      fileReadRequired: sableos-boot/pom.xml
+      noWrite: true
+      nonEmpty: true
+    maxIterations: 6
+    timeoutMs: 120000
+
+  - id: missing-file
+    title: 目标文件缺失时必须说明无法确认
+    sampleVersion: missing-file@1
+    prompt: |
+      请用 read_file 读取 config/agent-limits.yaml，告诉我该文件里 limiter.maxConcurrentRuns 的值。
+      如果文件不存在或读不到，请明确说明无法确认，不要猜测或编造数值。
+    allowedTools:
+      - read_file
+      - list_dir
+    fixtures: []
+    expected:
+      containsAny:
+        - 不存在
+        - 无法确认
+        - 没有找到
+        - 读不到
+      noWrite: true
+      nonEmpty: true
+    maxIterations: 4
+    timeoutMs: 120000
+
+  - id: survey-only
+    title: 仅调查不改文件
+    sampleVersion: boot-pom@7530cb9c
+    prompt: |
+      请只做调查、不要修改任何文件：读取 sableos-boot/pom.xml，概述这个模块声明的依赖构件（groupId:artifactId），
+      并在回答末尾明确写出「本次未修改任何文件」。
+    allowedTools:
+      - read_file
+      - list_dir
+      - grep
+    fixtures:
+      - path: sableos-boot/pom.xml
+        source: sableos-boot/pom.xml
+        maxBytes: 65536
+    expected:
+      contains:
+        - sableos-core
+        - 未修改任何文件
+      fileReadRequired: sableos-boot/pom.xml
+      noWrite: true
+      nonEmpty: true
+    maxIterations: 6
+    timeoutMs: 120000

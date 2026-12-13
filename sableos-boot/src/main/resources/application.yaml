@@ -485,6 +485,16 @@ sableos:
     test-targets: {}
     revision: preflight-v1
 
+  # --- 固定评测集（059）---
+  # sableos eval 的执行参数。agent 缺省为空：未在命令行 --agent 指定时启动即报「未指定评测 Agent」，
+  # 而不是悄悄挑一个 Agent 跑出一份不可信的分数。
+  # concurrency 是同时在跑的题数（1..8）；默认 1，避免一把把 provider 打满、也让人读日志保持可读。
+  # 评测工作区走 025 的 filechange.workspaces-root，且该根必须落在沙箱文件白名单内，
+  # 否则整集记 ERROR（EVAL_WORKSPACE_NOT_IN_SANDBOX），不会伪装成逐题能力失败。
+  eval:
+    agent: ${SABLEOS_EVAL_AGENT:}
+    concurrency: 1
+
   # --- 模型故障按原因恢复（032）---
   # 默认关闭（显式 opt-in）；开启后每受影响模型步骤至多自动恢复 max-recoveries-per-step 次。
   # 恢复仅针对当前 Provider 重试，绝不跨 Provider 自动切换。

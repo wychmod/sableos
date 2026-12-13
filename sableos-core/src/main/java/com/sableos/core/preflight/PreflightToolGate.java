@@ -74,6 +74,11 @@ public final class PreflightToolGate {
     if (context == null || context.mode() != com.sableos.core.run.RunMode.PREFLIGHT) {
       return Optional.empty();
     }
+    // 059：评测运行复用 PREFLIGHT 的运行语义，但工具有题目自己的白名单；试跑策略不参与，
+    // 否则 read_file 会被 read-allowlist 判成 SKIPPED，评测永远拿不到读取证据。
+    if (com.sableos.core.eval.EvalRuns.isEval(context)) {
+      return Optional.empty();
+    }
     if (halted(context)) {
       return Optional.of(skipped(haltedReason(context)));
     }
