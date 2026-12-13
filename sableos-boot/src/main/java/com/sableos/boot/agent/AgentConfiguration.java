@@ -74,6 +74,8 @@ public class AgentConfiguration {
    *
    * <p>055：额外接线费用估算器与部署默认开关。费用估算器按需注入——轻量上下文（无计价配置）里它仍由 {@code CostConfiguration}
    * 提供，只是空目录下所有调用都会判「未定价」并给出原因。
+   *
+   * <p>051：注入 {@code ContextLoader} 做 {@code --skill} 的绑定校验（与 028/031 同一套绑定解析）。
    */
   @Bean
   public SingleRunService singleRunService(
@@ -86,7 +88,8 @@ public class AgentConfiguration {
       SensitiveDataSanitizer sensitiveDataSanitizer,
       Clock clock,
       ObjectProvider<com.sableos.core.cost.RunCostEstimator> costEstimator,
-      @Value("${sableos.run.cost.enabled:false}") boolean costEnabled) {
+      @Value("${sableos.run.cost.enabled:false}") boolean costEnabled,
+      ContextLoader contextLoader) {
     return new DefaultSingleRunService(
         profileRegistry,
         sessionManager,
@@ -98,7 +101,8 @@ public class AgentConfiguration {
         sensitiveDataSanitizer,
         clock,
         costEstimator.getIfAvailable(),
-        costEnabled);
+        costEnabled,
+        contextLoader);
   }
 
   /** Agent 目录的文件读写（第 30 节）：工作区根跟随 {@code workspace.root}，与 agents / skills / SQLite 同一解析结果。 */

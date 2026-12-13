@@ -1,5 +1,6 @@
 package com.sableos.channel.cli;
 
+import com.sableos.core.context.ContextLoader;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.run.RunCoordinator;
 import com.sableos.core.run.RunEventBus;
@@ -8,7 +9,7 @@ import com.sableos.core.terminal.ShortcutCommandRegistry;
 import com.sableos.core.terminal.WorkspacePathCompleter;
 import com.sableos.core.tool.ToolInvocationAuditor;
 
-/** CLI 增强交互的可选协作者（026）。所有字段都可为空，空实现退化为 017 的逐行转交行为。 */
+/** CLI 增强交互的可选协作者（026 / 051）。所有字段都可为空，空实现退化为 017 的逐行转交行为。 */
 @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
     value = {"EI_EXPOSE_REP", "EI_EXPOSE_REP2"},
     justification =
@@ -20,14 +21,36 @@ public record CliChannelDependencies(
     ShortcutCommandRegistry shortcutCommandRegistry,
     ProfileRegistry profileRegistry,
     ToolInvocationAuditor toolInvocationAuditor,
-    Principal principal) {
+    Principal principal,
+    ContextLoader contextLoader) {
 
   public CliChannelDependencies {
     principal = principal == null ? Principal.ANONYMOUS : principal;
   }
 
+  /** 026 的 7 参兼容构造：无 Skill 绑定解析（051 前行为，`--skill` 会 fail-closed 拒绝）。 */
+  public CliChannelDependencies(
+      RunCoordinator runCoordinator,
+      RunEventBus runEventBus,
+      WorkspacePathCompleter workspacePathCompleter,
+      ShortcutCommandRegistry shortcutCommandRegistry,
+      ProfileRegistry profileRegistry,
+      ToolInvocationAuditor toolInvocationAuditor,
+      Principal principal) {
+    this(
+        runCoordinator,
+        runEventBus,
+        workspacePathCompleter,
+        shortcutCommandRegistry,
+        profileRegistry,
+        toolInvocationAuditor,
+        principal,
+        null);
+  }
+
   /** 仅保留 017 行为的最小依赖集。 */
   public static CliChannelDependencies minimal() {
-    return new CliChannelDependencies(null, null, null, null, null, null, Principal.ANONYMOUS);
+    return new CliChannelDependencies(
+        null, null, null, null, null, null, Principal.ANONYMOUS, null);
   }
 }

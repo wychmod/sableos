@@ -12,6 +12,7 @@ import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.skill.SkillSelection;
 import com.sableos.core.trace.TraceContext;
 import java.time.Clock;
 import java.time.Duration;
@@ -66,6 +67,9 @@ public final class DefaultSingleRunService implements SingleRunService {
   /** 055：部署级默认开关（{@code sableos.run.cost.enabled}），CLI 未显式指定时使用。 */
   private final boolean costEnabledByDefault;
 
+  /** 051：Skill 绑定解析；null 时点名的 Skill 一律 fail-closed 拒绝（轻量上下文不静默放行）。 */
+  private final com.sableos.core.context.ContextLoader contextLoader;
+
   public DefaultSingleRunService(
       ProfileRegistry profileRegistry,
       SessionManager sessionManager,
@@ -86,7 +90,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         sanitizer,
         clock,
         null,
-        false);
+        false,
+        null);
   }
 
   /**
@@ -115,7 +120,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         sanitizer,
         clock,
         null,
-        false);
+        false,
+        null);
   }
 
   /**
@@ -139,6 +145,77 @@ public final class DefaultSingleRunService implements SingleRunService {
       Clock clock,
       RunCostEstimator costEstimator,
       boolean costEnabledByDefault) {
+    this(
+        profileRegistry,
+        sessionManager,
+        agentService,
+        runCoordinator,
+        runEventBus,
+        runAuditReader,
+        runSummaryReader,
+        sanitizer,
+        clock,
+        costEstimator,
+        costEnabledByDefault,
+        null);
+  }
+
+  /**
+   * 051 装配：在 035 结果之上追加 Skill 绑定解析。
+   *
+   * @param contextLoader 绑定解析器；null 时点名的 Skill 一律按 {@code INVALID_ARGUMENT} 拒绝（fail-closed，
+   *     绝不跳过校验直接放行）
+   */
+  public DefaultSingleRunService(
+      ProfileRegistry profileRegistry,
+      SessionManager sessionManager,
+      AgentService agentService,
+      RunCoordinator runCoordinator,
+      RunEventBus runEventBus,
+      RunAuditReader runAuditReader,
+      RunSummaryReader runSummaryReader,
+      SensitiveDataSanitizer sanitizer,
+      Clock clock,
+      com.sableos.core.context.ContextLoader contextLoader) {
+    this(
+        profileRegistry,
+        sessionManager,
+        agentService,
+        runCoordinator,
+        runEventBus,
+        runAuditReader,
+        runSummaryReader,
+        sanitizer,
+        clock,
+        null,
+        false,
+        contextLoader);
+  }
+
+  /**
+   * 051 + 055 完整装配：费用估算与 Skill 绑定解析同时在场。
+   *
+   * <p>两个字段各自可空、互不依赖：费用缺失只影响 {@code cost}，绑定解析缺失只让点名的 Skill 被拒，其余行为不变。
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：ContextLoader 是无状态的只读协作者（final 类，仅持三个 final Path、一个不可变 List 与一个 int，"
+              + "无任何 mutator），构造注入共享同一引用正是依赖注入的意图；本类不返回该字段，也不暴露其内部状态。"
+              + "撤销条件：一旦 ContextLoader 变为可变（新增 setter / 非 final 可变字段），须重新评估并移除本抑制。")
+  public DefaultSingleRunService(
+      ProfileRegistry profileRegistry,
+      SessionManager sessionManager,
+      AgentService agentService,
+      RunCoordinator runCoordinator,
+      RunEventBus runEventBus,
+      RunAuditReader runAuditReader,
+      RunSummaryReader runSummaryReader,
+      SensitiveDataSanitizer sanitizer,
+      Clock clock,
+      RunCostEstimator costEstimator,
+      boolean costEnabledByDefault,
+      com.sableos.core.context.ContextLoader contextLoader) {
     this.profileRegistry = Objects.requireNonNull(profileRegistry, "profileRegistry 不能为空");
     this.sessionManager = Objects.requireNonNull(sessionManager, "sessionManager 不能为空");
     this.agentService = Objects.requireNonNull(agentService, "agentService 不能为空");
@@ -151,6 +228,7 @@ public final class DefaultSingleRunService implements SingleRunService {
     this.clock = clock == null ? Clock.systemUTC() : clock;
     this.costEstimator = costEstimator;
     this.costEnabledByDefault = costEnabledByDefault;
+    this.contextLoader = contextLoader;
   }
 
   @Override
@@ -189,6 +267,16 @@ public final class DefaultSingleRunService implements SingleRunService {
       }
     }
 
+    // 051：点名 Skill 的绑定校验必须早于会话创建与运行受理——失败时零会话、零运行、零审计、零模型调用。
+    // 放在会话校验之后：会话不存在 / Agent 不匹配是更前置的事实，先报它们才不会把两件事混成「Skill 未绑定」。
+    // 语法校验已在 stageOneInputError 完成，这里只做需要读盘的绑定判定。
+    SkillSelection.Result skillSelection =
+        SkillSelection.checkBindings(contextLoader, request.agentName(), request.skills());
+    if (skillSelection.failed()) {
+      return rejected(request.agentName(), skillSelection.errorCode(), skillSelection.error());
+    }
+    List<String> selectedSkills = skillSelection.skills();
+
     Session session =
         existing != null
             ? existing
@@ -220,7 +308,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         // 受理前被 WAITING_INPUT 运行占用：属于阶段 B 拒绝（exit 2），不能折叠为执行失败。
         return rejected(request.agentName(), SingleRunError.SESSION_BUSY, busy.getMessage());
       }
-      return drive(runId, session, request, cancellation, eventListener, trace.traceId());
+      return drive(
+          runId, session, request, selectedSkills, cancellation, eventListener, trace.traceId());
     }
   }
 
@@ -228,6 +317,7 @@ public final class DefaultSingleRunService implements SingleRunService {
       String runId,
       Session session,
       SingleRunRequest request,
+      List<String> selectedSkills,
       CancellationToken cancellation,
       Consumer<RunEvent> eventListener,
       String traceId) {
@@ -244,6 +334,9 @@ public final class DefaultSingleRunService implements SingleRunService {
           runCoordinator.cancel(runId);
         }
         try (RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId))) {
+          // 051：点名只在「本轮」生效——挂到本次运行的 RunContext 上，运行结束随作用域一起失效。
+          // 必须在 agentService.process 之前设置（提示在 process 内部组装）。
+          markSelectedSkills(selectedSkills);
           reply = agentService.process(session, request.message());
         }
       } catch (RuntimeException failure) {
@@ -616,6 +709,21 @@ public final class DefaultSingleRunService implements SingleRunService {
       case 4 -> usage.cacheWriteTokens();
       default -> null;
     };
+  }
+
+  /**
+   * 051：把点名集合写入本轮运行上下文；运行上下文缺失（无协调器上下文）时静默跳过——此时也不会有人读它。
+   *
+   * <p>写的是<b>副本</b>（{@code RunContext} 内部再 {@code List.copyOf}），调用方之后修改原列表不会影响本轮提示。
+   */
+  private static void markSelectedSkills(List<String> selectedSkills) {
+    if (selectedSkills == null || selectedSkills.isEmpty()) {
+      return;
+    }
+    RunContext context = RunContext.current();
+    if (context != null) {
+      context.selectedSkills(selectedSkills);
+    }
   }
 
   private SingleRunOutput rejected(String agent, String code, String message) {

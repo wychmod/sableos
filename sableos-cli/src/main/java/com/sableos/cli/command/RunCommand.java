@@ -14,6 +14,7 @@ import com.sableos.core.run.SingleRunOutputFormat;
 import com.sableos.core.run.SingleRunRequest;
 import com.sableos.core.run.SingleRunService;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.skill.SkillSelection;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -86,6 +87,10 @@ public class RunCommand implements Callable<Integer> {
       description = "按 llm_calls 用量与配置单价估算本次运行费用（只写 stderr）")
   Boolean cost;
 
+  /** 051：本轮点名的已绑定 Skill（可重复或用逗号分隔）。 */
+  @Option(names = "--skill", split = ",", description = "本轮点名的已绑定 Skill（可重复或用逗号分隔）")
+  List<String> skills = List.of();
+
   private final Duration defaultTimeout;
   private final Duration maxTimeout;
   private final Duration shutdownGrace;
@@ -118,7 +123,15 @@ public class RunCommand implements Callable<Integer> {
   public Integer call() {
     StageA stage =
         validateStageA(
-            agent, message, stdin, timeoutSeconds, output, System.in, defaultTimeout, maxTimeout);
+            agent,
+            message,
+            stdin,
+            timeoutSeconds,
+            output,
+            System.in,
+            defaultTimeout,
+            maxTimeout,
+            skills);
     PrintStream machineOut = new PrintStream(System.out, true, StandardCharsets.UTF_8);
     if (stage.error() != null) {
       return reject(machineOut, stage, stage.error());
@@ -132,7 +145,8 @@ public class RunCommand implements Callable<Integer> {
             stage.timeout(),
             sessionId,
             System.getProperty("user.name", "unknown"),
-            cost);
+            cost,
+            stage.skills());
     CancellationToken cancellationToken = new CancellationToken();
     SingleRunOutputWriter writer = new SingleRunOutputWriter(machineOut);
     Consumer<RunEvent> events =
@@ -250,11 +264,7 @@ public class RunCommand implements Callable<Integer> {
         Instant.now());
   }
 
-  /**
-   * 阶段 A（零 Spring）校验。
-   *
-   * <p>未指定 {@code --stdin} 时绝不读取输入流；指定时最多读 {@link SingleRunRequest#STDIN_READ_LIMIT} 个字符。
-   */
+  /** 033 既有入口：不点名任何 Skill。 */
   static StageA validateStageA(
       String agent,
       String message,
@@ -264,6 +274,28 @@ public class RunCommand implements Callable<Integer> {
       InputStream input,
       Duration defaultTimeout,
       Duration maxTimeout) {
+    return validateStageA(
+        agent, message, stdin, timeoutSeconds, output, input, defaultTimeout, maxTimeout, null);
+  }
+
+  /**
+   * 阶段 A（零 Spring）校验。
+   *
+   * <p>未指定 {@code --stdin} 时绝不读取输入流；指定时最多读 {@link SingleRunRequest#STDIN_READ_LIMIT} 个字符。
+   *
+   * <p>051：点名的 Skill 名在这里只做<b>语法</b>校验（安全名 / 空白 / 上限 / 去重），不读任何文件——阶段 A 是零 Spring
+   * 的入口，读软链会把它变成「拉起容器才能报错」。绑定校验在运行期、受理之前完成。
+   */
+  static StageA validateStageA(
+      String agent,
+      String message,
+      boolean stdin,
+      Integer timeoutSeconds,
+      String output,
+      InputStream input,
+      Duration defaultTimeout,
+      Duration maxTimeout,
+      List<String> skills) {
     SingleRunOutputFormat format = SingleRunOutputFormat.fromCli(output);
     if (format == null) {
       return StageA.error(
@@ -302,12 +334,15 @@ public class RunCommand implements Callable<Integer> {
             format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "读取标准输入失败"));
       }
     }
-    SingleRunRequest request = new SingleRunRequest(agent, text, format, timeout, null, null);
+    SingleRunRequest request =
+        new SingleRunRequest(agent, text, format, timeout, null, null, skills);
     SingleRunError inputError = request.stageOneInputError();
     if (inputError != null) {
       return StageA.error(format, agent, inputError);
     }
-    return new StageA(format, agent, text, timeout, null);
+    // 051：阶段 A 返回的是归一后的名单（去重保序），下游不必再关心逗号拆分与重复。
+    return new StageA(
+        format, agent, text, timeout, null, SkillSelection.normalize(skills).skills());
   }
 
   private static boolean invalidTimeout(
@@ -351,16 +386,21 @@ public class RunCommand implements Callable<Integer> {
     return value == null ? null : SANITIZER.sanitizeForLog(value);
   }
 
-  /** 阶段 A 结果。 */
+  /** 阶段 A 结果（051：带上归一后的点名名单）。 */
   record StageA(
       SingleRunOutputFormat format,
       String agent,
       String message,
       Duration timeout,
-      SingleRunError error) {
+      SingleRunError error,
+      List<String> skills) {
+
+    StageA {
+      skills = (skills == null) ? List.of() : List.copyOf(skills);
+    }
 
     private static StageA error(SingleRunOutputFormat format, String agent, SingleRunError error) {
-      return new StageA(format, agent, null, null, error);
+      return new StageA(format, agent, null, null, error, List.of());
     }
   }
 

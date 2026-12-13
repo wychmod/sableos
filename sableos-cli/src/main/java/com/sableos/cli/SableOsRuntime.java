@@ -85,6 +85,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 @EntityScan(basePackages = "com.sableos.storage")
 public class SableOsRuntime {
 
+  /**
+   * CLI 交互通道。
+   *
+   * <p>051：注入 {@code ContextLoader}，让 {@code --skill} 能在进入对话循环前按当前 Agent 的绑定集合校验。
+   */
   @Bean
   public CliChannel cliChannel(
       AgentService agentService,
@@ -94,7 +99,8 @@ public class SableOsRuntime {
       WorkspacePathCompleter workspacePathCompleter,
       ShortcutCommandRegistry shortcutCommandRegistry,
       ProfileRegistry profileRegistry,
-      ToolInvocationAuditor toolInvocationAuditor) {
+      ToolInvocationAuditor toolInvocationAuditor,
+      com.sableos.core.context.ContextLoader contextLoader) {
     return new CliChannel(
         agentService,
         sessionManager,
@@ -105,7 +111,8 @@ public class SableOsRuntime {
             shortcutCommandRegistry,
             profileRegistry,
             toolInvocationAuditor,
-            Principal.ANONYMOUS));
+            Principal.ANONYMOUS,
+            contextLoader));
   }
 
   /** 026：CLI 对话循环与 ask_user 共享的唯一终端读端。 */

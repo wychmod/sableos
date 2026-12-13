@@ -1,6 +1,8 @@
 package com.sableos.core.run;
 
+import com.sableos.core.skill.SkillSelection;
 import java.time.Duration;
+import java.util.List;
 
 /**
  * 单次运行请求。
@@ -13,6 +15,7 @@ import java.time.Duration;
  * @param operatorId 本地操作者标识
  * @param cost 055：是否估算费用；{@code null} 表示跟随部署默认（{@code sableos.run.cost.enabled}）， {@code
  *     Boolean.TRUE} / {@code FALSE} 来自 CLI 的 {@code --cost} / {@code --no-cost}
+ * @param skills 051：本轮点名的已绑定 Skill 名（绑定目录名，去重保序）；空表 = 模型自主选择
  */
 public record SingleRunRequest(
     String agentName,
@@ -21,7 +24,8 @@ public record SingleRunRequest(
     Duration timeout,
     String sessionId,
     String operatorId,
-    Boolean cost) {
+    Boolean cost,
+    List<String> skills) {
 
   /** 消息长度上限，与 API 约束一致。 */
   public static final int MAX_MESSAGE_CHARS = 32768;
@@ -38,9 +42,10 @@ public record SingleRunRequest(
   public SingleRunRequest {
     outputFormat = outputFormat == null ? SingleRunOutputFormat.TEXT : outputFormat;
     timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
+    skills = (skills == null) ? List.of() : List.copyOf(skills);
   }
 
-  /** 033 既有 6 参兼容构造：费用开关跟随部署默认。 */
+  /** 033 / 051 合并前的 6 参兼容构造：费用跟随部署默认、不点名任何 Skill（既有调用方零改动）。 */
   public SingleRunRequest(
       String agentName,
       String message,
@@ -48,7 +53,31 @@ public record SingleRunRequest(
       Duration timeout,
       String sessionId,
       String operatorId) {
-    this(agentName, message, outputFormat, timeout, sessionId, operatorId, null);
+    this(agentName, message, outputFormat, timeout, sessionId, operatorId, null, List.of());
+  }
+
+  /** 055 的 7 参兼容构造：只给费用开关，不点名 Skill。 */
+  public SingleRunRequest(
+      String agentName,
+      String message,
+      SingleRunOutputFormat outputFormat,
+      Duration timeout,
+      String sessionId,
+      String operatorId,
+      Boolean cost) {
+    this(agentName, message, outputFormat, timeout, sessionId, operatorId, cost, List.of());
+  }
+
+  /** 051 的 7 参兼容构造：只点名 Skill，费用跟随部署默认。 */
+  public SingleRunRequest(
+      String agentName,
+      String message,
+      SingleRunOutputFormat outputFormat,
+      Duration timeout,
+      String sessionId,
+      String operatorId,
+      List<String> skills) {
+    this(agentName, message, outputFormat, timeout, sessionId, operatorId, null, skills);
   }
 
   /** 本次请求是否要估算费用：显式值优先，未指定时为 {@code false}（由装配层用部署默认补齐）。 */
@@ -58,6 +87,8 @@ public record SingleRunRequest(
 
   /**
    * stage A 输入校验结果。
+   *
+   * <p>051：点名的 Skill 名在这里只做<b>语法</b>校验（安全名、空白、数量上限、去重），不读盘——阶段 A 是零 Spring 的入口，读软链会把它变成「拉容器才能报错」。
    *
    * @return 校验通过返回 null，否则返回公开错误
    */
@@ -71,6 +102,10 @@ public record SingleRunRequest(
     }
     if (timeout.isNegative() || timeout.isZero()) {
       return new SingleRunError(SingleRunError.INVALID_ARGUMENT, "timeout 必须大于 0 秒");
+    }
+    SkillSelection.Result selection = SkillSelection.normalize(skills);
+    if (selection.failed()) {
+      return new SingleRunError(SingleRunError.INVALID_ARGUMENT, selection.error());
     }
     return null;
   }

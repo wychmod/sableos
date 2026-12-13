@@ -348,6 +348,7 @@ public final class PromptBuilder {
         .append(LINE_BREAK)
         .append(TIME_PREFIX)
         .append(LocalDateTime.now(zone).format(TIME_FORMAT));
+    appendSkillFocus(content, contextLoader, profile.name());
 
     List<SessionMessage> history =
         historyFor(session.messages(), profile.settings().maxHistoryTurns());
@@ -761,13 +762,44 @@ public final class PromptBuilder {
       int currentTaskTokens,
       int tokens) {}
 
+  /**
+   * 051：把「本轮点名的 Skill」追加到系统指令段末尾。
+   *
+   * <p>位置刻意放在「当前时间」之后、记忆与摘要之前：它属于「本轮怎么干」的系统指令，不是历史，也不是任务边界—— 任务边界（{@link
+   * #CURRENT_TASK_MARKER}）与用户原文的配对关系必须保持原样。未点名时逐字节不变（{@code null} 直接返回）。
+   *
+   * <p>它随后计入 019 的系统指令必需段：窗口过小时按既有 {@link BudgetExceededException} 快速失败，不静默截断。
+   *
+   * <p>刻意写成静态方法并显式传 {@code loader}：实例方法里「读字段再交给另一个类」会被 SpotBugs 判为 EI_EXPOSE_REP2（把可变协作者
+   * 往下传），静态形态既消除该误报，也把「本段只依赖这两个入参」写清楚。
+   */
+  private static void appendSkillFocus(
+      StringBuilder content, ContextLoader loader, String agentName) {
+    String focus = SkillFocusPrompt.render(loader, agentName, selectedSkills());
+    if (focus != null && !focus.isBlank()) {
+      content.append(SECTION_SEPARATOR).append(focus.strip());
+    }
+  }
+
+  /** 051：本轮点名的 Skill（来自运行上下文；无运行上下文时为空，即既有行为）。 */
+  private static List<String> selectedSkills() {
+    RunContext context = RunContext.current();
+    return context == null ? List.of() : context.selectedSkills();
+  }
+
   private MandatorySections mandatorySections(
       BudgetContext context, List<SableTool> availableTools) {
-    String systemPrompt =
-        contextLoader.systemPrompt(context.profile())
-            + LINE_BREAK
-            + TIME_PREFIX
-            + LocalDateTime.now(zone).format(TIME_FORMAT);
+    StringBuilder system = new StringBuilder(contextLoader.systemPrompt(context.profile()));
+    system
+        .append(LINE_BREAK)
+        .append(TIME_PREFIX)
+        .append(LocalDateTime.now(zone).format(TIME_FORMAT));
+    String skillFocus =
+        SkillFocusPrompt.render(contextLoader, context.profile().name(), selectedSkills());
+    if (skillFocus != null && !skillFocus.isBlank()) {
+      system.append(SECTION_SEPARATOR).append(skillFocus.strip());
+    }
+    String systemPrompt = system.toString();
     String memory =
         (memoryProvider == null) ? null : memorySection(context.profile(), context.messages());
     if (memory != null && memory.isBlank()) {

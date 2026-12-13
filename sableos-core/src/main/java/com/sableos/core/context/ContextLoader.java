@@ -427,6 +427,29 @@ public final class ContextLoader {
   }
 
   /**
+   * 051：按当前 Agent 的有效绑定，返回绑定目录名（字典序）。
+   *
+   * <p>解析规则与 {@link #inspectSkillBindings(String)} 完全同源（软链 + 真实根边界 + {@code SKILL.md}），只是
+   * 只保留有效绑定、丢弃问题码与声明名。它服务两件事：{@code --skill} 的绑定校验（未绑定即拒绝）与错误消息里的 「已绑定的 Skill 有：…」清单——两处必须与运行期
+   * {@link #readBoundSkillBody} 看到同一批名字，否则会出现 「校验通过但读不到」或「明明绑定了却报未绑定」。
+   *
+   * <p>只读、不抛：目录读不出来时按 {@link #inspectSkillBindings(String)} 的既有语义返回可读到的部分（目录级 问题不产生名字）。调用方据此
+   * fail-closed（拒绝点名），绝不把「读不到」当「没绑定」再放行。
+   *
+   * @param agentName 当前 Agent 名
+   * @return 有效绑定的目录名（字典序）；无绑定或目录不可读时为空
+   */
+  public List<String> boundSkillNames(String agentName) {
+    List<String> names = new ArrayList<>();
+    for (SkillBindingInspection inspection : inspectSkillBindings(agentName)) {
+      if (inspection.issueCode() == null && inspection.bindingName() != null) {
+        names.add(inspection.bindingName());
+      }
+    }
+    return List.copyOf(names);
+  }
+
+  /**
    * 解析单个绑定：真实路径、根边界与 {@code SKILL.md} 元信息。
    *
    * <p>运行提示词与诊断共用本方法；运行路径在失败时抛回原异常，保持既有报错行为不变。
