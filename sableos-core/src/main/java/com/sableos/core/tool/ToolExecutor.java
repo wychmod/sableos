@@ -69,6 +69,8 @@ public final class ToolExecutor {
   private static final String UNKNOWN_TOOL_PREFIX = "未注册的工具：";
   private static final String PARSE_FAILURE_PREFIX = "工具入参解析失败：";
   private static final String EXECUTION_FAILURE_PREFIX = "工具执行异常：";
+  private static final String ALREADY_CONFIRMED_PREFIX =
+      "[SKIPPED:ALREADY_CONFIRMED] 已有确定结果，恢复时不重放：";
   private static final String ASK_USER_TOOL = "ask_user";
   private static final String FIELD_SELECTED_OPTION = "selectedOption";
   private static final String FIELD_ANSWER_TEXT = "answerText";
@@ -100,6 +102,9 @@ public final class ToolExecutor {
 
   /** 043：参数级前置守卫；null 时保持既有语义（不做参数收窄）。 */
   private final ToolPreExecutionGuard preExecutionGuard;
+
+  /** 057：运行快照写入口；null 时断点续执行不生效（既有单测与轻量上下文零改动）。 */
+  private final com.sableos.core.checkpoint.RunCheckpointService checkpointService;
 
   public ToolExecutor(ToolCatalog toolCatalog, ToolInvocationAuditor auditor) {
     this(toolCatalog, auditor, new SensitiveDataSanitizer(java.util.List.of()));
@@ -310,6 +315,50 @@ public final class ToolExecutor {
       LifecycleHookEngine lifecycleHookEngine,
       com.sableos.core.preflight.PreflightToolGate preflightGate,
       ToolPreExecutionGuard preExecutionGuard) {
+    this(
+        toolCatalog,
+        auditor,
+        sanitizer,
+        authorizationService,
+        interactionPolicy,
+        targetVersionResolver,
+        sandboxChecker,
+        interactionStore,
+        clock,
+        invocationIdLookup,
+        taskWorkspaceStore,
+        lifecycleHookEngine,
+        preflightGate,
+        preExecutionGuard,
+        null);
+  }
+
+  /**
+   * 057 生产装配：在 043 的闸口之上接入运行快照（PRE_TOOL / POST_TOOL_RESULT）。
+   *
+   * @param checkpointService 快照写入口；null 时保持 043 及以前的执行语义完全不变
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：RunCheckpointService 是注入的共享协作者，本类不返回它，也不暴露其内部集合。"
+              + "撤销条件：新增暴露该字段的 getter 或 public 字段。")
+  public ToolExecutor(
+      ToolCatalog toolCatalog,
+      ToolInvocationAuditor auditor,
+      SensitiveDataSanitizer sanitizer,
+      ToolAuthorizationService authorizationService,
+      InteractionPolicy interactionPolicy,
+      TargetVersionResolver targetVersionResolver,
+      InteractionSandboxChecker sandboxChecker,
+      InteractionStore interactionStore,
+      Clock clock,
+      ToolInvocationIdLookup invocationIdLookup,
+      com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
+      LifecycleHookEngine lifecycleHookEngine,
+      com.sableos.core.preflight.PreflightToolGate preflightGate,
+      ToolPreExecutionGuard preExecutionGuard,
+      com.sableos.core.checkpoint.RunCheckpointService checkpointService) {
     this.toolCatalog = toolCatalog;
     this.auditor = auditor;
     this.sanitizer =
@@ -326,6 +375,7 @@ public final class ToolExecutor {
     this.lifecycleHookEngine = lifecycleHookEngine;
     this.preflightGate = preflightGate;
     this.preExecutionGuard = preExecutionGuard;
+    this.checkpointService = checkpointService;
   }
 
   /**
@@ -387,18 +437,9 @@ public final class ToolExecutor {
     emitStarted(toolCallId, call.name(), arguments);
 
     SableTool tool = toolCatalog.find(call.name());
-    ToolAuthorizationDecision decision = authorize(call.name(), grantOverride);
-    if (!decision.allowed()) {
-      // 授权拒绝：工具 execute() 零调用，审计 execution_mode=DENIED（FR-001 / FR-002）。
-      ToolResult result = ToolResult.failure(decision.message(), false);
-      return finishWithoutExecution(
-          sessionId, call, toolCallId, result, start, ToolExecutionMode.DENIED);
-    }
-    if (tool == null) {
-      // 035：「工具不存在」没有进入 execute()，必须落 NOT_EXECUTED，否则按 REAL 统计实际执行次数会多算。
-      ToolResult result = ToolResult.failure(UNKNOWN_TOOL_PREFIX + call.name(), false);
-      return finishWithoutExecution(
-          sessionId, call, toolCallId, result, start, ToolExecutionMode.NOT_EXECUTED);
+    ToolResult refused = authorizeOrReject(sessionId, call, toolCallId, tool, grantOverride, start);
+    if (refused != null) {
+      return refused;
     }
 
     // 对外动作白名单校验在工具入口完成（20 节接线、24 节 WhitelistSandbox 实现）：
@@ -459,6 +500,11 @@ public final class ToolExecutor {
           ToolExecutionMode.DENIED);
     }
 
+    // 057：恢复重放拦截 + PRE_TOOL 快照（两者同属「异步入账」，见 #prepareCheckpointDispatch）。
+    ToolResult replayed = replayGuardResult(sessionId, call, toolCallId, start);
+    if (replayed != null) {
+      return replayed;
+    }
     try {
       // 044 + 045：toolCallId 供「读取版本按调用绑定」与「TOOL_OUTPUT 关联」共用，toolName 供 045 发布口标识来源。
       ToolResult result = withAgentContext(toolCallId, call.name(), () -> tool.execute(input));
@@ -467,6 +513,45 @@ public final class ToolExecutor {
       ToolResult result = ToolResult.failure(EXECUTION_FAILURE_PREFIX + e.getMessage(), true);
       return finishExecuted(sessionId, call, toolCallId, tool, result, start);
     }
+  }
+
+  /**
+   * 入管道前的两道拒绝：工具授权与「工具不存在」。
+   *
+   * <p>两者的共同点是「{@code execute()} 一次都没进」，因此审计必须落 DENIED / NOT_EXECUTED 而不是 REAL——否则按 REAL 统计的
+   * 「实际执行次数」会多算，恢复时的「可能已生效」判断也会被带偏。
+   *
+   * @return 被拒绝时的结果；放行返回 {@code null}
+   */
+  private ToolResult authorizeOrReject(
+      String sessionId,
+      ToolCallRequest call,
+      String toolCallId,
+      SableTool tool,
+      ToolGrant grantOverride,
+      long start) {
+    ToolAuthorizationDecision decision = authorize(call.name(), grantOverride);
+    if (!decision.allowed()) {
+      // 授权拒绝：工具 execute() 零调用，审计 execution_mode=DENIED（FR-001 / FR-002）。
+      return finishWithoutExecution(
+          sessionId,
+          call,
+          toolCallId,
+          ToolResult.failure(decision.message(), false),
+          start,
+          ToolExecutionMode.DENIED);
+    }
+    if (tool == null) {
+      // 035：「工具不存在」没有进入 execute()，必须落 NOT_EXECUTED，否则按 REAL 统计实际执行次数会多算。
+      return finishWithoutExecution(
+          sessionId,
+          call,
+          toolCallId,
+          ToolResult.failure(UNKNOWN_TOOL_PREFIX + call.name(), false),
+          start,
+          ToolExecutionMode.NOT_EXECUTED);
+    }
+    return null;
   }
 
   /**
@@ -545,11 +630,100 @@ public final class ToolExecutor {
       ToolResult result,
       long start) {
     audit(sessionId, call, toolCallId, result, call.argumentsJson(), start, ToolExecutionMode.REAL);
+    // 057 FR-001：工具结果落地后写 POST_TOOL_RESULT（此后该调用在恢复时不再重放）。
+    recordPostToolResult(call, toolCallId, tool, result);
     long durationMs = System.currentTimeMillis() - start;
     RunEvent finished = emitFinished(toolCallId, call.name(), result, start);
     dispatchPostTool(sessionId, call, toolCallId, tool, result, durationMs, finished);
     logOutcome(call.name(), result, start);
     return result;
+  }
+
+  /**
+   * 057 FR-008：恢复后若模型再次请求「已有确定结果」的同一调用，绝不重跑。
+   *
+   * <p>顺带完成 PRE_TOOL 快照（FR-001）：只有真正要进入 {@code execute()} 的调用才登记，被拦下 / 被拒绝的调用一次都不写，否则恢复时会把
+   * 「从未派发」误读成「可能已经生效」。
+   *
+   * @return 被拦下时返回拦截结果；放行时返回 {@code null}
+   */
+  private ToolResult replayGuardResult(
+      String sessionId, ToolCallRequest call, String toolCallId, long start) {
+    if (isAlreadyConfirmed(call, toolCallId)) {
+      return finishWithoutExecution(
+          sessionId,
+          call,
+          toolCallId,
+          ToolResult.failure(ALREADY_CONFIRMED_PREFIX + call.name(), false),
+          start,
+          ToolExecutionMode.NOT_EXECUTED);
+    }
+    recordPreTool(call, toolCallId, toolCatalog.find(call.name()));
+    return null;
+  }
+
+  /**
+   * 057：该调用是否已有确定结果（恢复后的重放拦截）。
+   *
+   * <p>只对**有当前运行上下文**的调用判定：没有 {@code RunContext} 的轻量调用（单测 / 直接执行）永远返回 false，既有语义不变。
+   */
+  private boolean isAlreadyConfirmed(ToolCallRequest call, String toolCallId) {
+    if (checkpointService == null) {
+      return false;
+    }
+    RunContext context = RunContext.current();
+    if (context == null || context.runId() == null) {
+      return false;
+    }
+    try {
+      return checkpointService.isConfirmed(context.runId(), toolCallId);
+    } catch (RuntimeException failure) {
+      // 判定失败按「未确认」放行：宁可多执行一次也不能因为快照读失败把正常调用全部拦死。
+      return false;
+    }
+  }
+
+  /** 057：写 PRE_TOOL 快照；异常只记日志，绝不改变执行路径。 */
+  private void recordPreTool(ToolCallRequest call, String toolCallId, SableTool tool) {
+    if (checkpointService == null) {
+      return;
+    }
+    RunContext context = RunContext.current();
+    if (context == null || context.runId() == null) {
+      return;
+    }
+    try {
+      checkpointService.preTool(
+          context.runId(),
+          toolCallId,
+          call.name(),
+          call.argumentsJson(),
+          tool == null ? null : tool.executionAttributes());
+    } catch (RuntimeException failure) {
+      LOG.warn("PRE_TOOL 快照写入失败（不改变执行结果）：tool={}", safe(call.name()));
+    }
+  }
+
+  /** 057：写 POST_TOOL_RESULT 快照；异常只记日志，绝不改变执行路径。 */
+  private void recordPostToolResult(
+      ToolCallRequest call, String toolCallId, SableTool tool, ToolResult result) {
+    if (checkpointService == null) {
+      return;
+    }
+    RunContext context = RunContext.current();
+    if (context == null || context.runId() == null) {
+      return;
+    }
+    try {
+      checkpointService.postToolResult(
+          context.runId(),
+          toolCallId,
+          call.name(),
+          result,
+          tool == null ? null : tool.executionAttributes());
+    } catch (RuntimeException failure) {
+      LOG.warn("POST_TOOL_RESULT 快照写入失败（不改变执行结果）：tool={}", safe(call.name()));
+    }
   }
 
   private PreToolHookOutcome evaluatePreTool(

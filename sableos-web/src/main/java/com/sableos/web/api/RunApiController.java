@@ -75,6 +75,9 @@ public class RunApiController {
   /** 047：上下文取舍诊断的暂存（可空：轻量装配没有它时端点恒 404）。 */
   private final com.sableos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore;
 
+  /** 057：快照读取口（可空：轻量装配没有它时两个只读端点恒 404）。 */
+  private final com.sableos.core.checkpoint.RunCheckpointService checkpointService;
+
   public RunApiController(
       SessionManager sessionManager,
       ProfileRegistry profileRegistry,
@@ -103,23 +106,23 @@ public class RunApiController {
         objectMapper,
         securityProperties,
         interactionPolicy,
+        null,
         null);
   }
 
   /**
-   * 047 完整装配：额外注入上下文取舍诊断的暂存（可空）。
+   * 047 / 057 完整装配：额外注入上下文诊断暂存与快照读取口（均可空）。
    *
-   * <p>轻量装配（单测 standalone）走 14 参兼容构造器即可；此时诊断端点对任何运行都返回 404。开关状态由 {@link
-   * com.sableos.core.prompt.ContextDiagnosticsStore#enabled()} 提供，避免 Spring 为原始 {@code boolean}
-   * 构造参数找 bean。
+   * <p>两者都可空是刻意的：轻量装配（单测 standalone、未开快照部署）不需要它们，端点据 null 返回 404，而不是让整个控制器装配失败。
    *
-   * @param contextDiagnosticsStore 诊断暂存（可空）
+   * @param contextDiagnosticsStore 上下文诊断暂存（可空）
+   * @param checkpointService 运行快照读取口（可空）
    */
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
-          "确认误报：contextDiagnosticsStore 是注入的只读服务（内部列表由 ReentrantLock 保护），"
-              + "本类不返回它，只在端点里读快照。撤销条件：新增暴露该字段的 getter 或 public 字段。")
+          "确认误报：两个参数都是注入的只读服务（内部集合由锁或不可变快照保护），"
+              + "本类不返回它们，只在端点里读。撤销条件：新增暴露相应字段的 getter 或 public 字段。")
   @org.springframework.beans.factory.annotation.Autowired
   public RunApiController(
       SessionManager sessionManager,
@@ -135,7 +138,8 @@ public class RunApiController {
       ObjectMapper objectMapper,
       SecurityProperties securityProperties,
       InteractionPolicy interactionPolicy,
-      com.sableos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore) {
+      com.sableos.core.prompt.ContextDiagnosticsStore contextDiagnosticsStore,
+      com.sableos.core.checkpoint.RunCheckpointService checkpointService) {
     this.sessionManager = sessionManager;
     this.profileRegistry = profileRegistry;
     this.agentService = agentService;
@@ -154,6 +158,147 @@ public class RunApiController {
     this.interactionPolicy =
         interactionPolicy == null ? InteractionPolicy.defaults() : interactionPolicy;
     this.contextDiagnosticsStore = contextDiagnosticsStore;
+    this.checkpointService = checkpointService;
+  }
+
+  /**
+   * 057：读取某次运行的最新快照（只读）。
+   *
+   * <p>鉴权与 {@code /api/v1/runs/{runId}} 完全同口径：未认证 401、无对象访问权 403、运行不存在 404。运行存在但从未写过快照同样是 404——
+   * 「没有快照」就是没有可恢复现场，不编造一条空记录。
+   *
+   * <p>返回的是脱敏后的投影，不是 {@code payload_json} 原文：待核对项、进度、剩余预算都以只读视图暴露。
+   */
+  @GetMapping("/api/v1/runs/{runId}/checkpoints/latest")
+  public ApiResponse<com.sableos.web.api.dto.RunCheckpointView> latestCheckpoint(
+      @PathVariable String runId) {
+    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    RunRecord record = requireRun(runId);
+    authorizer.requireRunAccess(principal, record, RunAction.READ);
+    if (checkpointService == null) {
+      throw new ResourceNotFoundException("本次部署未启用运行快照");
+    }
+    com.sableos.core.checkpoint.RunCheckpoint checkpoint =
+        checkpointService
+            .latest(record.runId())
+            .orElseThrow(() -> new ResourceNotFoundException("运行没有快照: " + runId));
+    return ApiResponse.ok(toCheckpointView(record, checkpoint));
+  }
+
+  /**
+   * 057：列出某会话下可恢复的运行（只读），按最新快照时间倒序。
+   *
+   * <p>包含已收尾的运行（{@code resumable} 为 {@code NOT_RESUMABLE}），由前端决定是否置灰：列表如实反映「这个会话有哪些运行留下了快照」，
+   * 而不是替调用方过滤掉「不能恢复」这层信息。
+   */
+  @GetMapping("/api/v1/sessions/{sessionId}/resumable-runs")
+  public ApiResponse<List<com.sableos.web.api.dto.ResumableRunView>> resumableRuns(
+      @PathVariable String sessionId) {
+    Principal principal = authorizer.requireAuthenticated(PrincipalContext.current());
+    Session session =
+        sessionManager
+            .get(sessionId)
+            .orElseThrow(() -> new ResourceNotFoundException("会话不存在: " + sessionId));
+    authorizer.requireSessionAccess(principal, session, SessionAction.READ);
+    if (checkpointService == null) {
+      return ApiResponse.ok(List.of());
+    }
+    return ApiResponse.ok(
+        checkpointService.listResumable(sessionId).stream()
+            .map(RunApiController::toResumableView)
+            .toList());
+  }
+
+  private com.sableos.web.api.dto.RunCheckpointView toCheckpointView(
+      RunRecord record, com.sableos.core.checkpoint.RunCheckpoint checkpoint) {
+    com.sableos.core.checkpoint.CheckpointPayload payload =
+        com.sableos.core.checkpoint.CheckpointPayloadCodec.decode(checkpoint.payloadJson());
+    List<com.sableos.web.api.dto.RunCheckpointView.TodoView> todos =
+        payload == null
+            ? List.of()
+            : payload.todos().stream()
+                .map(
+                    todo ->
+                        new com.sableos.web.api.dto.RunCheckpointView.TodoView(
+                            todo.content(), todo.status(), todo.activeForm()))
+                .toList();
+    List<com.sableos.web.api.dto.RunCheckpointView.PendingCallView> pending =
+        payload == null
+            ? List.of()
+            : payload.pendingToolCalls().stream()
+                .map(
+                    call ->
+                        new com.sableos.web.api.dto.RunCheckpointView.PendingCallView(
+                            call.toolCallId(), call.toolName(), call.argumentsSummary()))
+                .toList();
+    List<com.sableos.web.api.dto.RunCheckpointView.ConfirmedResultView> confirmed =
+        payload == null
+            ? List.of()
+            : payload.confirmedResults().stream()
+                .map(
+                    result ->
+                        new com.sableos.web.api.dto.RunCheckpointView.ConfirmedResultView(
+                            result.toolCallId(),
+                            result.toolName(),
+                            result.success(),
+                            result.resultSummary()))
+                .toList();
+    List<com.sableos.web.api.dto.RunCheckpointView.ToolActionView> actions =
+        payload == null
+            ? List.of()
+            : payload.toolActions().stream()
+                .map(
+                    action ->
+                        new com.sableos.web.api.dto.RunCheckpointView.ToolActionView(
+                            action.toolCallId(),
+                            action.toolName(),
+                            action.sideEffect().name(),
+                            action.outcome().name()))
+                .toList();
+    com.sableos.core.checkpoint.CheckpointPayload.ApprovalBindingSummary approval =
+        payload == null ? null : payload.approvalBinding();
+    return new com.sableos.web.api.dto.RunCheckpointView(
+        checkpoint.runId(),
+        checkpoint.sessionId(),
+        checkpoint.checkpointId(),
+        checkpoint.version(),
+        checkpoint.kind().name(),
+        checkpoint.status().name(),
+        checkpoint.terminalPhase() == null ? null : checkpoint.terminalPhase().name(),
+        com.sableos.core.checkpoint.ResumeState.of(checkpoint).name(),
+        text(checkpoint.createdAt()),
+        payload == null || payload.originalTask() == null ? null : payload.originalTask().preview(),
+        payload == null ? 0 : payload.messageCount(),
+        payload != null && payload.messagesTruncated(),
+        todos,
+        pending,
+        confirmed,
+        actions,
+        payload == null ? 0L : payload.remainingActiveBudgetMs(),
+        com.sableos.core.checkpoint.CheckpointPayloadCodec.pendingVerificationItems(payload),
+        payload == null ? null : payload.workspaceId(),
+        approval == null
+            ? null
+            : new com.sableos.web.api.dto.RunCheckpointView.ApprovalBindingView(
+                approval.interactionId(),
+                approval.logicalTarget(),
+                approval.targetVersion(),
+                approval.paramsSummary()));
+  }
+
+  private static com.sableos.web.api.dto.ResumableRunView toResumableView(
+      com.sableos.core.checkpoint.ResumableRun run) {
+    return new com.sableos.web.api.dto.ResumableRunView(
+        run.runId(),
+        run.sessionId(),
+        run.profileName(),
+        run.latestVersion(),
+        run.latestKind().name(),
+        run.state().name(),
+        run.lastTaskSummary(),
+        run.pendingVerificationCount(),
+        text(run.createdAt()),
+        run.runStatus());
   }
 
   @PostMapping(

@@ -60,6 +60,18 @@ public final class RunCoordinator implements AutoCloseable {
   /** 035：唯一 RUN_TERMINAL 负载里附带的运行摘要；null 表示未装配（如轻量单测），此时负载不带 summary。 */
   private volatile RunSummaryReader summaryReader;
 
+  /**
+   * 057：运行快照写入口；null 表示未装配（轻量单测 / 只跑循环的切片），此时断点续执行整体不生效。
+   *
+   * <p>用 {@code Object} 而非 {@code RunCheckpointService} 字段类型会丢方法；这里直接依赖 core 内的同包外类（同在 {@code
+   * com.sableos.core}），不引入模块环。
+   */
+  private volatile com.sableos.core.checkpoint.RunCheckpointService checkpointService;
+
+  /** 057：快照采集所需的会话快照；按 runId 记住受理时的那一份，终态 / 取消时复用。 */
+  private final ConcurrentMap<String, com.sableos.core.session.Session> checkpointSessions =
+      new ConcurrentHashMap<>();
+
   public RunCoordinator(
       RunStore store,
       RunEventBus bus,
@@ -136,6 +148,93 @@ public final class RunCoordinator implements AutoCloseable {
    */
   public void installRunSummaryReader(RunSummaryReader reader) {
     this.summaryReader = reader;
+  }
+
+  /**
+   * 057：安装运行快照写入口。
+   *
+   * <p>未安装时断点续执行整体不生效（受理、终态、取消都不写快照），018 / 022 的既有语义逐项不变——轻量单测与只跑循环的切片因此零改动。
+   *
+   * @param service 快照服务；null 时清除
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：service 是装配根注入的共享协作者，安装共享同一引用正是意图；本类不返回它，也不暴露其内部集合。" + "撤销条件：新增暴露该字段的 getter。")
+  public void installCheckpointService(com.sableos.core.checkpoint.RunCheckpointService service) {
+    this.checkpointService = service;
+    this.checkpointSessions.clear();
+  }
+
+  /**
+   * 057：登记本次运行应写快照的会话快照。
+   *
+   * <p>必须由入口层在受理后调用：{@code RunCoordinator} 只持有 {@code RunRecord}，拿不到 {@code Session} 的历史；而快照需要「消息数
+   * / 原任务 / 待办」这些只有会话才有的东西。未登记时快照照写，只是会话相关字段为空。
+   *
+   * @param runId 运行标识
+   * @param session 会话快照（可为 null，等价于不登记）
+   */
+  public void bindCheckpointSession(String runId, com.sableos.core.session.Session session) {
+    if (runId == null || session == null) {
+      return;
+    }
+    checkpointSessions.put(runId, session);
+    if (checkpointService != null) {
+      checkpointService.register(session, runId);
+    }
+  }
+
+  /** 057：当前运行的剩余活跃预算；未装配时返回 0（快照按 0 记录，恢复侧不会把它当满额）。 */
+  private long checkpointBudget(String runId) {
+    return remainingActiveBudgetMs(runId);
+  }
+
+  /** 057：写过程快照；任何异常都不得改变运行结果。 */
+  private void checkpointTaskStarted(String runId) {
+    com.sableos.core.checkpoint.RunCheckpointService service = checkpointService;
+    if (service == null) {
+      return;
+    }
+    try {
+      ActiveRun run = active.get(runId);
+      service.taskStarted(
+          runId,
+          run == null ? null : run.sessionId,
+          checkpointSessions.get(runId),
+          checkpointBudget(runId));
+    } catch (RuntimeException failure) {
+      LOG.warn("任务开始快照写入失败（不改变运行结果）：runId={}", safe(runId));
+    }
+  }
+
+  /**
+   * 057：终态 / 取消快照。
+   *
+   * <p>返回 {@code Boolean} 而不是 {@code boolean} 是刻意的：{@code null} 表示「本次部署根本没装配快照服务」，与 {@code
+   * false}（装配了但没写成功）语义不同——取消路径要据此区分「不适用」与「进度未保存」，把它们混成一个 false 会让 用户看到一句不存在的失败提示。
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "NP_BOOLEAN_RETURN_NULL",
+      justification =
+          "三态语义（未装配 / 已保存 / 未保存）是调用方区分「不适用」与「失败」的唯一依据；"
+              + "改成 boolean 会把「没装快照」误报成「进度没存下来」。撤销条件：调用方改用一个显式的三值枚举。")
+  private Boolean checkpointTerminal(
+      String runId, com.sableos.core.checkpoint.CheckpointKind kind, RunStatus status) {
+    com.sableos.core.checkpoint.RunCheckpointService service = checkpointService;
+    if (service == null) {
+      return null;
+    }
+    try {
+      return service.finish(
+          checkpointSessions.get(runId),
+          runId,
+          kind,
+          com.sableos.core.checkpoint.CheckpointTerminalPhase.fromRunStatus(status));
+    } catch (RuntimeException failure) {
+      LOG.warn("收尾快照写入失败（按未保存回报）：runId={}", safe(runId));
+      return Boolean.FALSE;
+    }
   }
 
   /**
@@ -234,6 +333,8 @@ public final class RunCoordinator implements AutoCloseable {
     if (existing != null && existing != prepared.run) {
       throw new IllegalStateException("运行已经激活：" + prepared.record.runId());
     }
+    // 057：受理成功后立即写 TASK_START（fire-and-forget，主路径不等磁盘）。
+    checkpointTaskStarted(prepared.record.runId());
   }
 
   /**
@@ -636,13 +737,18 @@ public final class RunCoordinator implements AutoCloseable {
     }
     ActiveRun run = active.get(runId);
     if (run != null) {
+      // 057：先发取消信号——ReActLoop 的下一次 checkpoint 会抛 RunCancelledException 停止派发新工具（FR-011）。
       run.token.cancel(CancellationToken.Cause.USER_CANCELLED);
     }
     TerminalResult result = finish(runId, RunStatus.CANCELLED, "USER_CANCELLED", null);
     if (!result.transitioned() || result.record().status() != RunStatus.CANCELLED) {
       return CancelOutcome.already(result.record());
     }
-    return new CancelOutcome(result.record(), true, false);
+    // 057 FR-014：进度是否保存成功必须如实回报，不能因为「任务已取消」就假装快照也写好了。
+    Boolean saved =
+        checkpointTerminal(
+            runId, com.sableos.core.checkpoint.CheckpointKind.CANCEL, RunStatus.CANCELLED);
+    return new CancelOutcome(result.record(), true, false, saved);
   }
 
   /** 令牌已经触发时补一次终态迁移。已经终态则原样返回。 */
@@ -714,28 +820,42 @@ public final class RunCoordinator implements AutoCloseable {
     }
   }
 
+  /**
+   * 没有活跃句柄时的终态迁移（重启后的对账 / 外部取消）。
+   *
+   * <p>与活跃路径共用同一套条件更新语义，只是没有内存句柄可计数与广播。057 在这里补一份收尾快照——否则重启后被外部收尾的运行会 「有过程快照、没有结论」，下次恢复判定会误以为它仍可尝试。
+   */
+  private TerminalResult finishDetached(
+      String runId, RunStatus status, String reason, String error) {
+    RunRecord existing = store.findById(runId).orElse(null);
+    if (existing == null) {
+      // 没有任何持久化行可迁移：只记安全日志并返回「未迁移」，绝不把异常抛给 watchdog。
+      LOG.warn("运行行缺失，终态未迁移：runId={} status={}", safe(runId), safe(status.name()));
+      return new TerminalResult(null, false);
+    }
+    if (existing.status().isTerminal()) {
+      return new TerminalResult(existing, false);
+    }
+    boolean won =
+        store.transitionToTerminal(
+            runId,
+            status,
+            reason,
+            sanitize(error),
+            false,
+            Math.max(existing.lastSeq(), 1),
+            clock.instant());
+    if (won && status != RunStatus.CANCELLED) {
+      // 057：重启后由对账 / 外部取消触发的终态同样留一份收尾快照（已有 COMPLETE 时存储层会拒绝第二条）。
+      checkpointTerminal(runId, com.sableos.core.checkpoint.CheckpointKind.TERMINAL, status);
+    }
+    return new TerminalResult(store.findById(runId).orElse(existing), won);
+  }
+
   private TerminalResult finish(String runId, RunStatus status, String reason, String error) {
     ActiveRun run = active.get(runId);
     if (run == null) {
-      RunRecord existing = store.findById(runId).orElse(null);
-      if (existing == null) {
-        // 没有任何持久化行可迁移：只记安全日志并返回「未迁移」，绝不把异常抛给 watchdog。
-        LOG.warn("运行行缺失，终态未迁移：runId={} status={}", safe(runId), safe(status.name()));
-        return new TerminalResult(null, false);
-      }
-      if (existing.status().isTerminal()) {
-        return new TerminalResult(existing, false);
-      }
-      boolean won =
-          store.transitionToTerminal(
-              runId,
-              status,
-              reason,
-              sanitize(error),
-              false,
-              Math.max(existing.lastSeq(), 1),
-              clock.instant());
-      return new TerminalResult(store.findById(runId).orElse(existing), won);
+      return finishDetached(runId, status, reason, error);
     }
     boolean owner;
     long seq;
@@ -786,12 +906,17 @@ public final class RunCoordinator implements AutoCloseable {
         // 029：仅在赢得唯一终态 CAS 并发布唯一 RUN_TERMINAL 后触发一次；Hook 失败不改变终态。
         runEndRecord = record;
         runEndEvent = terminal;
+        // 057：取消除外——取消路径在 cancel() 里单独写 CANCEL 快照，避免同一次取消写两份收尾。
+        if (status != RunStatus.CANCELLED) {
+          checkpointTerminal(runId, com.sableos.core.checkpoint.CheckpointKind.TERMINAL, status);
+        }
       }
       result = new TerminalResult(record, won);
       run.outcome = result;
     } finally {
       run.done.countDown();
       active.remove(runId, run);
+      checkpointSessions.remove(runId);
     }
     // RUN_END 分发放在释放终态等待者之后：后置 Hook 有自身超时窗口，绝不能让 watchdog 或并发终态竞争方被拖住。
     if (runEndRecord != null) {
@@ -1094,10 +1219,16 @@ public final class RunCoordinator implements AutoCloseable {
   }
 
   /** 取消结果。重复取消和已经终态都不再发第二条终态事件。 */
-  public record CancelOutcome(RunRecord record, boolean cancelAccepted, boolean alreadyTerminal) {
+  public record CancelOutcome(
+      RunRecord record, boolean cancelAccepted, boolean alreadyTerminal, Boolean progressSaved) {
+
+    /** 018 既有构造兼容（未装配快照服务时进度状态为未知）。 */
+    public CancelOutcome(RunRecord record, boolean cancelAccepted, boolean alreadyTerminal) {
+      this(record, cancelAccepted, alreadyTerminal, null);
+    }
 
     public static CancelOutcome already(RunRecord record) {
-      return new CancelOutcome(record, false, true);
+      return new CancelOutcome(record, false, true, null);
     }
   }
 

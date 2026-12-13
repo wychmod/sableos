@@ -309,6 +309,30 @@ public final class ReActLoop {
   }
 
   /**
+   * 057：从已经在历史里的对话续跑（断点恢复）。
+   *
+   * <p><b>不 append 用户消息</b>：恢复面对的历史已经包含原任务 USER、全部 ASSISTANT 工具请求与其 TOOL 结果（存储侧 + 快照尾部副本 合并而来）。再
+   * append 一次会让模型看到两条相同的任务，可能把已经完成的步骤重做一遍。
+   *
+   * <p>进入点与 {@link #runInterruptible} 相同（第 1 轮、无待执行调用），因此后续行为与一次正常运行逐项一致：同样受轮数上限、取消令牌、 预算与 021
+   * 并行调度约束。
+   *
+   * @param session 已合并历史尾部的会话
+   * @param profile 运行配置
+   * @return 正常收尾（恢复路径不产生挂起：没有待应用的人工决定）
+   */
+  public ReActOutcome.Finished resumeFromHistory(Session session, Profile profile) {
+    ReActOutcome outcome =
+        runIterations(session, profile, 1, List.of(), 0, List.of(), false, newState(profile));
+    if (outcome instanceof ReActOutcome.Finished finished) {
+      return finished;
+    }
+    // 交互式挂起不应出现在恢复路径（这里不带 interaction）；出现时按「无进一步动作」收尾，绝不吞掉状态。
+    LOG.warn("恢复路径出现挂起结果，按空答复收尾：profile={}", safe(profile.name()));
+    return new ReActOutcome.Finished("");
+  }
+
+  /**
    * 022 的可挂起迭代循环主体。
    *
    * @param repeatedFailures 035 US3 的本次运行计数状态；null 表示未启用。每次进入（含 {@code resume} 触发的续跑）都由

@@ -90,7 +90,8 @@ class ContextDiagnosticsApiTest {
             new com.fasterxml.jackson.databind.ObjectMapper(),
             new SecurityProperties("unauthenticated-local", List.of(), null, null),
             InteractionPolicy.defaults(),
-            diagnosticsStore);
+            diagnosticsStore,
+            null);
     return MockMvcBuilders.standaloneSetup(controller)
         .setControllerAdvice(new GlobalExceptionHandler())
         .build();

@@ -58,6 +58,12 @@ public class RunCommand implements Callable<Integer> {
   boolean stdin;
 
   @Option(
+      names = "--resume",
+      paramLabel = "<runId>",
+      description = "恢复被中断的运行（与 --message / --stdin / --session 互斥；Agent 名取自原运行）")
+  String resumeRunId;
+
+  @Option(
       names = {"-o", "--output"},
       defaultValue = "text",
       description = "输出模式：text | json | jsonl")
@@ -105,20 +111,22 @@ public class RunCommand implements Callable<Integer> {
   public Integer call() {
     StageA stage =
         validateStageA(
-            agent, message, stdin, timeoutSeconds, output, System.in, defaultTimeout, maxTimeout);
+            agent,
+            message,
+            stdin,
+            resumeRunId,
+            sessionId,
+            timeoutSeconds,
+            output,
+            System.in,
+            defaultTimeout,
+            maxTimeout);
     PrintStream machineOut = new PrintStream(System.out, true, StandardCharsets.UTF_8);
     if (stage.error() != null) {
       return reject(machineOut, stage, stage.error());
     }
 
-    SingleRunRequest request =
-        new SingleRunRequest(
-            stage.agent(),
-            stage.message(),
-            stage.format(),
-            stage.timeout(),
-            sessionId,
-            System.getProperty("user.name", "unknown"));
+    SingleRunRequest request = toRequest(stage);
     CancellationToken cancellationToken = new CancellationToken();
     SingleRunOutputWriter writer = new SingleRunOutputWriter(machineOut);
     Consumer<RunEvent> events =
@@ -174,6 +182,24 @@ public class RunCommand implements Callable<Integer> {
   }
 
   /**
+   * 把阶段 A 结果翻译成执行请求。
+   *
+   * <p>恢复请求故意不带 {@code --session}：恢复目标已经蕴含会话，再传一个会让「接着跑」变成「在另一个会话里重新开始」。
+   *
+   * @param stage 阶段 A 结果
+   * @return 单次执行请求
+   */
+  private SingleRunRequest toRequest(StageA stage) {
+    String operatorId = System.getProperty("user.name", "unknown");
+    if (stage.resume()) {
+      return SingleRunRequest.resumeOf(
+          stage.agent(), stage.resumeRunId(), stage.format(), operatorId);
+    }
+    return new SingleRunRequest(
+        stage.agent(), stage.message(), stage.format(), stage.timeout(), sessionId, operatorId);
+  }
+
+  /**
    * 035：撞满轮数时在 stderr 补一句人类可读的诊断。
    *
    * <p>只写 stderr：033 的 {@code --output text} 契约要求 stdout 只有答复正文，{@code json} 的 12 个顶层字段也不允许追加，
@@ -223,7 +249,7 @@ public class RunCommand implements Callable<Integer> {
   }
 
   /**
-   * 阶段 A（零 Spring）校验。
+   * 阶段 A（零 Spring）校验：新任务。
    *
    * <p>未指定 {@code --stdin} 时绝不读取输入流；指定时最多读 {@link SingleRunRequest#STDIN_READ_LIMIT} 个字符。
    */
@@ -236,22 +262,47 @@ public class RunCommand implements Callable<Integer> {
       InputStream input,
       Duration defaultTimeout,
       Duration maxTimeout) {
+    return validateStageA(
+        agent,
+        message,
+        stdin,
+        null,
+        null,
+        timeoutSeconds,
+        output,
+        input,
+        defaultTimeout,
+        maxTimeout);
+  }
+
+  /**
+   * 阶段 A（零 Spring）校验：新任务或断点恢复。
+   *
+   * <p>{@code --resume} 与 {@code --message} / {@code --stdin} / {@code --session}
+   * 互斥：恢复接着原会话和原有历史跑，再塞一条新消息会 让「原任务」变成这条新消息，模型看到的任务就错了。指定 {@code --resume} 时 {@code --agent}
+   * 可省略——Agent 名只能从原运行记录里取，而阶段 A 没有存储访问，硬猜一个 Agent 会连到错误的 Profile 上。
+   *
+   * @param resumeRunId 恢复目标（null 表示普通新任务）
+   * @param sessionId 复用会话（与恢复互斥）
+   * @return 阶段 A 结果
+   */
+  static StageA validateStageA(
+      String agent,
+      String message,
+      boolean stdin,
+      String resumeRunId,
+      String sessionId,
+      Integer timeoutSeconds,
+      String output,
+      InputStream input,
+      Duration defaultTimeout,
+      Duration maxTimeout) {
     SingleRunOutputFormat format = SingleRunOutputFormat.fromCli(output);
     if (format == null) {
       return StageA.error(
           SingleRunOutputFormat.TEXT,
           agent,
           new SingleRunError(SingleRunError.INVALID_ARGUMENT, "输出模式仅支持 text、json、jsonl"));
-    }
-    if (agent == null || agent.isBlank()) {
-      return StageA.error(
-          format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "必须指定 --agent"));
-    }
-    if (stdin == (message != null)) {
-      return StageA.error(
-          format,
-          agent,
-          new SingleRunError(SingleRunError.INVALID_ARGUMENT, "必须且只能指定 --message 或 --stdin 之一"));
     }
     Duration defaultBudget =
         defaultTimeout == null ? SingleRunRequest.DEFAULT_TIMEOUT : defaultTimeout;
@@ -264,6 +315,19 @@ public class RunCommand implements Callable<Integer> {
           agent,
           new SingleRunError(
               SingleRunError.INVALID_ARGUMENT, "timeout 必须在 1.." + maxBudget.toSeconds() + " 秒之间"));
+    }
+    if (resumeRunId != null) {
+      return validateResumeStageA(agent, message, stdin, resumeRunId, sessionId, timeout, format);
+    }
+    if (agent == null || agent.isBlank()) {
+      return StageA.error(
+          format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "必须指定 --agent"));
+    }
+    if (stdin == (message != null)) {
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(SingleRunError.INVALID_ARGUMENT, "必须且只能指定 --message 或 --stdin 之一"));
     }
     String text = message;
     if (stdin) {
@@ -279,7 +343,44 @@ public class RunCommand implements Callable<Integer> {
     if (inputError != null) {
       return StageA.error(format, agent, inputError);
     }
-    return new StageA(format, agent, text, timeout, null);
+    return new StageA(format, agent, text, timeout, null, false, null);
+  }
+
+  /** 恢复分支的阶段 A 校验：只拦参数组合错误，不去碰存储（拒绝留给阶段 B）。 */
+  private static StageA validateResumeStageA(
+      String agent,
+      String message,
+      boolean stdin,
+      String resumeRunId,
+      String sessionId,
+      Duration timeout,
+      SingleRunOutputFormat format) {
+    if (resumeRunId.isBlank()) {
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(SingleRunError.INVALID_ARGUMENT, "恢复必须指定 --resume <runId>，不能为空"));
+    }
+    if (message != null || stdin) {
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(
+              SingleRunError.INVALID_ARGUMENT,
+              "--resume 与 --message / --stdin 互斥：恢复接着原会话运行，不接受新输入"));
+    }
+    if (sessionId != null && !sessionId.isBlank()) {
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(SingleRunError.INVALID_ARGUMENT, "--resume 与 --session 互斥：恢复目标已包含会话"));
+    }
+    SingleRunError inputError =
+        SingleRunRequest.resumeOf(agent, resumeRunId, format, null).stageOneInputError();
+    if (inputError != null) {
+      return StageA.error(format, agent, inputError);
+    }
+    return new StageA(format, agent, null, timeout, null, true, resumeRunId);
   }
 
   private static boolean invalidTimeout(
@@ -323,16 +424,23 @@ public class RunCommand implements Callable<Integer> {
     return value == null ? null : SANITIZER.sanitizeForLog(value);
   }
 
-  /** 阶段 A 结果。 */
+  /**
+   * 阶段 A 结果。
+   *
+   * @param resume 057：是否为断点恢复（恢复时 {@code message} 恒为 null）
+   * @param resumeRunId 057：恢复目标
+   */
   record StageA(
       SingleRunOutputFormat format,
       String agent,
       String message,
       Duration timeout,
-      SingleRunError error) {
+      SingleRunError error,
+      boolean resume,
+      String resumeRunId) {
 
     private static StageA error(SingleRunOutputFormat format, String agent, SingleRunError error) {
-      return new StageA(format, agent, null, null, error);
+      return new StageA(format, agent, null, null, error, false, null);
     }
   }
 
