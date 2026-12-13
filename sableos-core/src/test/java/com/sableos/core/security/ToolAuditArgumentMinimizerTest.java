@@ -318,6 +318,7 @@ class ToolAuditArgumentMinimizerTest {
             "save_memory",
             "recall_memory",
             "load_skill_body",
+            "load_skill_resource",
             "read_tool_result",
             "discover_tools",
             "delegate_task",

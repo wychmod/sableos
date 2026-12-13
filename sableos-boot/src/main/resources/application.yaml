@@ -369,6 +369,17 @@ sableos:
     bootstrap:
       defaults: []
 
+  # --- 050：Skill 包内参考资料读取上限 ---
+  # 作用于 load_skill_resource 按需读取的文本资源（例如 references/debugging.md），与上面
+  # sableos.context.rules.max-file-bytes（系统消息来源文件）是两个独立的界：
+  #   规则文件读了就进提示词；Skill 资源读了进工具结果。
+  # 超限即拒绝并点名相对路径与上限，绝不返回截断内容；前 8 KiB 含 NUL 的资源按二进制拒绝。
+  # 非正值 / Integer.MAX_VALUE 在启动期快速失败（读取按「上限 + 1」探测，取 MAX_VALUE 会让探测溢出）。
+  skills:
+    resource:
+      # 默认 256 KiB
+      max-bytes: 262144
+
     tool-result:
       # 单条工具结果直接内联的估算 token 上限
       max-inline-tokens: 1024

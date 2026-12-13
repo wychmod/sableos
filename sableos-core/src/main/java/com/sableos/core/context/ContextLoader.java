@@ -62,6 +62,26 @@ public final class ContextLoader {
   /** 046：单文件字节上限的默认值（1 MiB）。 */
   public static final int DEFAULT_MAX_RULE_FILE_BYTES = 1024 * 1024;
 
+  /** 050：Skill 包内单资源字节上限的默认值（256 KiB）。 */
+  public static final int DEFAULT_MAX_SKILL_RESOURCE_BYTES = 256 * 1024;
+
+  /** 050：二进制判定窗口——前 8 KiB 内出现 NUL 字节即判为二进制。 */
+  public static final int BINARY_SNIFF_BYTES = 8 * 1024;
+
+  /** 050：Skill 包内相对路径的字符口径（集中定义，避免魔法常量散落——P3C 规则）。 */
+  private static final char NUL_CHAR = '\0';
+
+  private static final String PATH_SLASH = "/";
+  private static final String PATH_BACKSLASH = "\\";
+  private static final char PATH_SLASH_CHAR = '/';
+  private static final char PATH_BACKSLASH_CHAR = '\\';
+  private static final char DRIVE_SEPARATOR_CHAR = ':';
+  private static final int DRIVE_SEPARATOR_INDEX = 1;
+  private static final int DRIVE_PATH_MIN_LENGTH = 2;
+  private static final String CURRENT_DIR_SEGMENT = ".";
+  private static final String PARENT_SEGMENT = "..";
+  private static final String PARENT_PREFIX = "../";
+
   private final Path agentsDir;
   private final Path bootstrapDir;
   private final Path skillsRoot;
@@ -71,6 +91,9 @@ public final class ContextLoader {
 
   /** 046：单个规则文件（{@code AGENT.md} 正文来源与每个 bootstrap 文件）的字节上限。 */
   private final int maxRuleFileBytes;
+
+  /** 050：Skill 包内单个参考资料的字节上限。与 046 的规则文件上限互相独立，各有各的配置键。 */
+  private final int maxSkillResourceBytes;
 
   /**
    * 046 之前的装配形态：无工作区默认清单，单文件上限取 {@link #DEFAULT_MAX_RULE_FILE_BYTES}。
@@ -104,6 +127,36 @@ public final class ContextLoader {
       Path skillsRoot,
       List<String> workspaceBootstrapDefaults,
       int maxRuleFileBytes) {
+    this(
+        agentsDir,
+        bootstrapDir,
+        skillsRoot,
+        workspaceBootstrapDefaults,
+        maxRuleFileBytes,
+        DEFAULT_MAX_SKILL_RESOURCE_BYTES);
+  }
+
+  /**
+   * 050 完整装配：在 046 的五个参数之后再加「Skill 包内单资源字节上限」。
+   *
+   * <p>两个上限互相独立：{@code maxRuleFileBytes} 管系统消息来源文件（读了就进提示词），{@code maxSkillResourceBytes} 管按需读取的
+   * Skill 参考资料（读了进工具结果）。把两者合成一个键会让「Skill 里放一份大参考文档」被规则文件上限误伤，反之亦然。
+   *
+   * @param agentsDir Agent 目录根
+   * @param bootstrapDir Bootstrap 文件的定位根（工作区根）
+   * @param skillsRoot 公共 Skill 根
+   * @param workspaceBootstrapDefaults 工作区级默认清单（按配置顺序；null 视为空）
+   * @param maxRuleFileBytes 单个规则文件字节上限，必须为正
+   * @param maxSkillResourceBytes 单个 Skill 包内资源字节上限，必须为正
+   * @throws IllegalArgumentException 任一上限非正或溢出探测上限
+   */
+  public ContextLoader(
+      Path agentsDir,
+      Path bootstrapDir,
+      Path skillsRoot,
+      List<String> workspaceBootstrapDefaults,
+      int maxRuleFileBytes,
+      int maxSkillResourceBytes) {
     if (maxRuleFileBytes <= 0) {
       throw new IllegalArgumentException(
           "sableos.context.rules.max-file-bytes 必须为正数，实际为 " + maxRuleFileBytes);
@@ -113,17 +166,32 @@ public final class ContextLoader {
       throw new IllegalArgumentException(
           "sableos.context.rules.max-file-bytes 必须小于 " + Integer.MAX_VALUE);
     }
+    if (maxSkillResourceBytes <= 0) {
+      throw new IllegalArgumentException(
+          "sableos.skills.resource.max-bytes 必须为正数，实际为 " + maxSkillResourceBytes);
+    }
+    if (maxSkillResourceBytes == Integer.MAX_VALUE) {
+      // 同一理由：读取侧按「上限 + 1」探测，取 Integer.MAX_VALUE 会让越界资源被当成恰好达标。
+      throw new IllegalArgumentException(
+          "sableos.skills.resource.max-bytes 必须小于 " + Integer.MAX_VALUE);
+    }
     this.agentsDir = agentsDir;
     this.bootstrapDir = bootstrapDir;
     this.skillsRoot = skillsRoot;
     this.workspaceBootstrapDefaults =
         (workspaceBootstrapDefaults == null) ? List.of() : List.copyOf(workspaceBootstrapDefaults);
     this.maxRuleFileBytes = maxRuleFileBytes;
+    this.maxSkillResourceBytes = maxSkillResourceBytes;
   }
 
   /** 本次生效的单文件字节上限（供装配与诊断复用同一口径）。 */
   public int maxRuleFileBytes() {
     return maxRuleFileBytes;
+  }
+
+  /** 050：本次生效的 Skill 包内单资源字节上限。 */
+  public int maxSkillResourceBytes() {
+    return maxSkillResourceBytes;
   }
 
   /**
@@ -480,6 +548,215 @@ public final class ContextLoader {
         asText(frontmatter.get("description")),
         stripFrontmatter(markdown),
         resolved.toString());
+  }
+
+  /**
+   * 050：按需读取「当前 Agent 已绑定 Skill」包内的文本参考资料（渐进式披露的第三段）。
+   *
+   * <p><b>校验顺序是安全不变量，不得调整</b>（每一步都在下一步产生任何文件读取之前完成）：
+   *
+   * <ol>
+   *   <li>Agent 名 / Skill 名合法（与 {@link #readBoundSkillBody} 同一判定）；
+   *   <li>{@code <agentsDir>/<agent>/skills/<skill>} 存在且<b>是符号链接</b>（绑定唯一事实源）；
+   *   <li>解析该软链接与 {@code skillsRoot} 的真实路径，确认 Skill 目录落在根内（防绑定越界）；
+   *   <li><b>对 relativePath 自身做静态校验</b>：非空、非绝对、无盘符、无 {@code ..} 段、无 NUL、无反斜杠；
+   *   <li>{@code skillDir.resolve(relativePath).normalize()} 仍须以真实 Skill 目录为前缀（防 {@code ..}
+   *       规范化后越界）；
+   *   <li>{@code toRealPath()}（跟随中间目录软链）后再判一次前缀（防「包内子目录软链指向包外」）；
+   *   <li>必须是普通文件（不是目录、不是软链本身、设备文件等）；
+   *   <li>才进入读取：按「上限 + 1」探测字节上限，再按前 8 KiB 判 NUL 判二进制。
+   * </ol>
+   *
+   * <p><b>只读、零执行</b>：全程 {@code java.nio.file} 读取 + UTF-8 解码；绝不 {@code chmod}、绝不调 {@code
+   * ProcessBuilder} / 脚本引擎、绝不跟随指向包外的软链。
+   *
+   * <p><b>不返回真实绝对路径</b>：返回值只带 Skill 名与包内相对路径（见 {@link BoundSkillResource}）。工具输出与审计回显绝对路径会把
+   * 主机文件系统布局暴露给模型。
+   *
+   * @param agentName 当前 Agent 名（来自 {@code ProfileContext}）
+   * @param skillName 已绑定的 Skill 名
+   * @param relativePath Skill 包内相对路径（{@code /} 分隔，例如 {@code references/debugging.md}）
+   * @return 规范化后的相对路径 + 文本内容 + 字节数
+   * @throws com.sableos.core.skill.SkillResourceRejectedException 未绑定 / 断链 / 绑定越界 / 路径非法 / 指向包外 /
+   *     非普通文件 / 二进制
+   * @throws com.sableos.core.skill.SkillResourceTooLargeException 超过 {@link
+   *     #maxSkillResourceBytes()}
+   */
+  public com.sableos.core.skill.BoundSkillResource readBoundSkillResource(
+      String agentName, String skillName, String relativePath) {
+    // ① 名称合法性（与 readBoundSkillBody 同一判定，失败即 NOT_BOUND）。
+    if (!com.sableos.core.agent.AgentStore.isValidName(agentName)
+        || skillName == null
+        || !com.sableos.core.agent.AgentStore.isValidName(skillName)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(agentName, skillName);
+    }
+    Path link = agentsDir.resolve(agentName).resolve(SKILLS_DIR_NAME).resolve(skillName);
+    if (!Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        || !Files.isSymbolicLink(link)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(agentName, skillName);
+    }
+    // ② 解析真实 Skill 目录并确认在 skillsRoot 内。这一步先于路径校验，保证「未绑定」一定先于「路径不合法」被报出。
+    Path skillDir;
+    Path root;
+    try {
+      skillDir = link.toRealPath();
+      root = skillsRoot.toRealPath();
+    } catch (IOException e) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(agentName, skillName);
+    }
+    if (!skillDir.startsWith(root) || !Files.isRegularFile(skillDir.resolve(SKILL_FILE_NAME))) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(agentName, skillName);
+    }
+    // ③ relativePath 自身校验（纯字符串判定，零文件访问）。
+    String normalizedPath = normalizeResourcePath(agentName, skillName, relativePath);
+    // ④ 规范化后仍须落在真实 Skill 目录内。
+    Path candidate = skillDir.resolve(normalizedPath).normalize();
+    if (!candidate.startsWith(skillDir)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_OUTSIDE_SKILL", "规范化后越出 Skill 包边界");
+    }
+    // ⑤ 跟随中间目录软链后再判一次——防「包内子目录是指向包外的软链」。
+    Path realTarget;
+    try {
+      realTarget = candidate.toRealPath();
+    } catch (IOException e) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "RESOURCE_NOT_FOUND", "目标不存在或无法解析真实路径");
+    }
+    if (!realTarget.startsWith(skillDir)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_OUTSIDE_SKILL", "真实路径越出 Skill 包边界");
+    }
+    // ⑥ 必须是普通文件（目录 / 设备 / 指向别处的软链一律拒绝）。
+    if (!Files.isRegularFile(realTarget)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "NOT_REGULAR_FILE", "目标不是普通文件");
+    }
+    // ⑦ 读取：先按「上限 + 1」判越限，再判二进制。
+    byte[] data = readBoundedSkillResource(agentName, skillName, relativePath, realTarget);
+    if (looksBinary(data)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName,
+          skillName,
+          relativePath,
+          "BINARY_NOT_SUPPORTED",
+          "前 " + Math.min(data.length, BINARY_SNIFF_BYTES) + " 字节含 NUL，判定为二进制");
+    }
+    return new com.sableos.core.skill.BoundSkillResource(
+        skillName,
+        normalizedPath,
+        mediaTypeOf(normalizedPath),
+        new String(data, StandardCharsets.UTF_8),
+        data.length);
+  }
+
+  /**
+   * 050：校验并规范化包内相对路径。
+   *
+   * <p>拒绝清单（逐项都有独立原因码，便于测试与日志）：空 / 空白、含 NUL、绝对路径（前导 {@code /} 或 {@code \}）、 Windows 盘符（{@code
+   * C:}）、含反斜杠（跨平台路径混淆）、任一 {@code ..} 段、规范化后为空。
+   *
+   * <p>为什么不直接 {@code Path.of(raw).normalize()} 了事：Windows 上 {@code
+   * Path.of("/etc/passwd").isAbsolute()} 返回 {@code false}（缺盘符），只靠它会让前导斜杠路径绕过校验（30 节踩过的同一坑）。
+   *
+   * @return 以 {@code /} 分隔的规范化相对路径
+   */
+  private static String normalizeResourcePath(
+      String agentName, String skillName, String relativePath) {
+    if (relativePath == null || relativePath.isBlank()) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_INVALID", "路径为空");
+    }
+    if (relativePath.indexOf(NUL_CHAR) >= 0) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_INVALID", "路径含 NUL 字符");
+    }
+    if (relativePath.startsWith(PATH_SLASH) || relativePath.startsWith(PATH_BACKSLASH)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_ABSOLUTE", "路径必须是包内相对路径");
+    }
+    if (relativePath.length() >= DRIVE_PATH_MIN_LENGTH
+        && relativePath.charAt(DRIVE_SEPARATOR_INDEX) == DRIVE_SEPARATOR_CHAR) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_ABSOLUTE", "路径不得带盘符");
+    }
+    if (relativePath.indexOf(PATH_BACKSLASH_CHAR) >= 0) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_INVALID", "路径分隔符必须是 '/'");
+    }
+    // 先按原始分段拒掉任何 `..` 段（含 `a/../b` 这种归一化后无害的写法）。语义上它就是「想穿越」，
+    // 静默接受会让「这个工具认不认 ..」随 JDK 的平台差异漂移；下面的归一化前缀判是第二道，挡住实现差异。
+    for (String segment : relativePath.split(PATH_SLASH)) {
+      if (PARENT_SEGMENT.equals(segment)) {
+        throw new com.sableos.core.skill.SkillResourceRejectedException(
+            agentName, skillName, relativePath, "PATH_TRAVERSAL", "路径含越界段 '..'");
+      }
+    }
+    String normalized;
+    try {
+      normalized =
+          Path.of(relativePath)
+              .normalize()
+              .toString()
+              .replace(PATH_BACKSLASH_CHAR, PATH_SLASH_CHAR);
+    } catch (java.nio.file.InvalidPathException invalid) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_INVALID", "路径无法解析");
+    }
+    if (normalized.isEmpty() || CURRENT_DIR_SEGMENT.equals(normalized)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_INVALID", "路径规范化后为空");
+    }
+    // 第二道：归一化结果仍含越界段。跨平台 Path 实现对 `..` 的处理可能不同（例如把前导 `..` 折叠），
+    // 上一步的原始分段判已挡住显式写法，这里兜住实现差异带来的漏网。
+    if (PARENT_SEGMENT.equals(normalized) || normalized.startsWith(PARENT_PREFIX)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_TRAVERSAL", "路径含越界段 '..'");
+    }
+    if (normalized.startsWith(PATH_SLASH)) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName, skillName, relativePath, "PATH_ABSOLUTE", "路径必须是包内相对路径");
+    }
+    return normalized;
+  }
+
+  /** 050：按「上限 + 1」读取，超限抛 {@link com.sableos.core.skill.SkillResourceTooLargeException}。 */
+  private byte[] readBoundedSkillResource(
+      String agentName, String skillName, String relativePath, Path realTarget) {
+    byte[] data;
+    try (InputStream in = Files.newInputStream(realTarget)) {
+      data = in.readNBytes(maxSkillResourceBytes + 1);
+    } catch (IOException e) {
+      throw new com.sableos.core.skill.SkillResourceRejectedException(
+          agentName,
+          skillName,
+          relativePath,
+          "READ_FAILED",
+          "读取失败：" + e.getClass().getSimpleName());
+    }
+    if (data.length > maxSkillResourceBytes) {
+      throw new com.sableos.core.skill.SkillResourceTooLargeException(
+          relativePath, maxSkillResourceBytes);
+    }
+    return data;
+  }
+
+  /** 050：二进制判定——前 {@link #BINARY_SNIFF_BYTES} 字节内出现 NUL 即判为二进制（与 Git 的文本判定同一口径）。 */
+  private static boolean looksBinary(byte[] data) {
+    int window = Math.min(data.length, BINARY_SNIFF_BYTES);
+    for (int i = 0; i < window; i++) {
+      if (data[i] == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 050：按扩展名给媒体类型；未识别一律 {@code text/plain}（内容仍按 UTF-8 解码，不做语法判断）。 */
+  private static String mediaTypeOf(String normalizedPath) {
+    return normalizedPath.endsWith(".md") || normalizedPath.endsWith(".markdown")
+        ? "text/markdown"
+        : "text/plain";
   }
 
   private static List<Path> listSorted(Path dir) {

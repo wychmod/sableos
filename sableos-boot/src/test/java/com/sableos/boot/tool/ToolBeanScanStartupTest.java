@@ -65,6 +65,7 @@ class ToolBeanScanStartupTest {
           "delegate_task",
           "query_work_order",
           "load_skill_body",
+          "load_skill_resource",
           "notify",
           "save_memory",
           "recall_memory");
