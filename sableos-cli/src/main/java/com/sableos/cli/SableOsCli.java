@@ -1,6 +1,7 @@
 package com.sableos.cli;
 
 import com.sableos.cli.command.ChatCommand;
+import com.sableos.cli.command.EvalCommand;
 import com.sableos.cli.command.GatewayCommand;
 import com.sableos.cli.command.InitCommand;
 import com.sableos.cli.command.ProfileCommand;
@@ -41,7 +42,8 @@ import picocli.CommandLine.Spec;
       ProviderListCommand.class,
       ToolListCommand.class,
       SessionListCommand.class,
-      RunCommand.class
+      RunCommand.class,
+      EvalCommand.class
     })
 public class SableOsCli implements Runnable {
 

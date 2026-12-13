@@ -42,12 +42,14 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
       where (:status = '' or s.status = :status)
         and (s.visibility = 'unprotected' or :admin = true or s.ownerPrincipalId = :owner)
         and s.channel <> :excludedChannel
+        and s.channel <> :excludedChannel2
       """)
   List<SessionEntity> findVisible(
       String status,
       String owner,
       boolean admin,
       @Param("excludedChannel") String excludedChannel,
+      @Param("excludedChannel2") String excludedChannel2,
       Pageable pageable);
 
   /**
@@ -62,6 +64,7 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
       where (s.visibility = 'unprotected' or :admin = true
              or s.ownerPrincipalId = :owner or s.profileName in :allowedAgents)
         and s.channel <> :excludedChannel
+        and s.channel <> :excludedChannel2
         and (:profileName is null or s.profileName = :profileName)
         and (:status is null or s.status = :status)
         and (:activeAfter is null or s.lastActiveAt >= :activeAfter)
@@ -81,6 +84,7 @@ public interface SessionRepository extends JpaRepository<SessionEntity, String> 
       @Param("admin") boolean admin,
       @Param("allowedAgents") Set<String> allowedAgents,
       @Param("excludedChannel") String excludedChannel,
+      @Param("excludedChannel2") String excludedChannel2,
       @Param("profileName") String profileName,
       @Param("status") String status,
       @Param("activeAfter") Instant activeAfter,

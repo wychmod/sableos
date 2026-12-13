@@ -493,7 +493,7 @@ public final class DefaultSingleRunService implements SingleRunService {
    * @param calls 归属同一 runId 的模型审计
    * @return 固定字段顺序的三态用量
    */
-  static SingleRunUsage aggregateUsage(List<RunAuditReader.LlmCallAuditRecord> calls) {
+  public static SingleRunUsage aggregateUsage(List<RunAuditReader.LlmCallAuditRecord> calls) {
     List<RunAuditReader.LlmCallAuditRecord> records = calls == null ? List.of() : calls;
     int count = records.size();
     List<Usage> successful = new ArrayList<>();
