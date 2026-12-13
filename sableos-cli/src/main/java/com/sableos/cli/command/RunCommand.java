@@ -61,8 +61,16 @@ public class RunCommand implements Callable<Integer> {
   @Option(
       names = {"-o", "--output"},
       defaultValue = "text",
-      description = "输出模式：text | json | jsonl")
+      description = "输出模式：text | json | jsonl | json2 | jsonl2")
   String output;
+
+  /**
+   * 056：v2 格式下把「部分完成」映射为退出码 3。
+   *
+   * <p>只与 {@code json2} / {@code jsonl2} 同用；与旧格式同用时阶段 A 拒绝（退出码 2），避免旧退出码契约被隐性改变。
+   */
+  @Option(names = "--exit-on-partial", description = "json2 / jsonl2 下部分完成（轮数上限、连续失败）返回退出码 3")
+  boolean exitOnPartial;
 
   @Option(
       names = {"-t", "--timeout"},
@@ -118,7 +126,15 @@ public class RunCommand implements Callable<Integer> {
   public Integer call() {
     StageA stage =
         validateStageA(
-            agent, message, stdin, timeoutSeconds, output, System.in, defaultTimeout, maxTimeout);
+            agent,
+            message,
+            stdin,
+            timeoutSeconds,
+            output,
+            exitOnPartial,
+            System.in,
+            defaultTimeout,
+            maxTimeout);
     PrintStream machineOut = new PrintStream(System.out, true, StandardCharsets.UTF_8);
     if (stage.error() != null) {
       return reject(machineOut, stage, stage.error());
@@ -132,11 +148,11 @@ public class RunCommand implements Callable<Integer> {
             stage.timeout(),
             sessionId,
             System.getProperty("user.name", "unknown"),
-            cost);
+            cost,
+            exitOnPartial ? Boolean.TRUE : null);
     CancellationToken cancellationToken = new CancellationToken();
     SingleRunOutputWriter writer = new SingleRunOutputWriter(machineOut);
-    Consumer<RunEvent> events =
-        stage.format() == SingleRunOutputFormat.JSONL ? writer::writeEvent : null;
+    Consumer<RunEvent> events = stage.format().isJsonLines() ? writer::writeEvent : null;
 
     String previousLogTarget = System.getProperty(LOG_TARGET_PROPERTY);
     String previousUnattended = System.getProperty(UNATTENDED_PROPERTY);
@@ -264,12 +280,35 @@ public class RunCommand implements Callable<Integer> {
       InputStream input,
       Duration defaultTimeout,
       Duration maxTimeout) {
+    return validateStageA(
+        agent, message, stdin, timeoutSeconds, output, false, input, defaultTimeout, maxTimeout);
+  }
+
+  /** 056：带 {@code --exit-on-partial} 的完整阶段 A 校验。 */
+  static StageA validateStageA(
+      String agent,
+      String message,
+      boolean stdin,
+      Integer timeoutSeconds,
+      String output,
+      boolean exitOnPartial,
+      InputStream input,
+      Duration defaultTimeout,
+      Duration maxTimeout) {
     SingleRunOutputFormat format = SingleRunOutputFormat.fromCli(output);
     if (format == null) {
       return StageA.error(
           SingleRunOutputFormat.TEXT,
           agent,
-          new SingleRunError(SingleRunError.INVALID_ARGUMENT, "输出模式仅支持 text、json、jsonl"));
+          new SingleRunError(
+              SingleRunError.INVALID_ARGUMENT, "输出模式仅支持 text、json、jsonl、json2、jsonl2"));
+    }
+    if (exitOnPartial && !format.isVersion2()) {
+      return StageA.error(
+          format,
+          agent,
+          new SingleRunError(
+              SingleRunError.INVALID_ARGUMENT, "--exit-on-partial 只支持 json2 / jsonl2 输出"));
     }
     if (agent == null || agent.isBlank()) {
       return StageA.error(
@@ -302,7 +341,9 @@ public class RunCommand implements Callable<Integer> {
             format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "读取标准输入失败"));
       }
     }
-    SingleRunRequest request = new SingleRunRequest(agent, text, format, timeout, null, null);
+    SingleRunRequest request =
+        new SingleRunRequest(
+            agent, text, format, timeout, null, null, null, exitOnPartial ? Boolean.TRUE : null);
     SingleRunError inputError = request.stageOneInputError();
     if (inputError != null) {
       return StageA.error(format, agent, inputError);

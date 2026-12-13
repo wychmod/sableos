@@ -13,6 +13,8 @@ import java.time.Duration;
  * @param operatorId 本地操作者标识
  * @param cost 055：是否估算费用；{@code null} 表示跟随部署默认（{@code sableos.run.cost.enabled}）， {@code
  *     Boolean.TRUE} / {@code FALSE} 来自 CLI 的 {@code --cost} / {@code --no-cost}
+ * @param exitOnPartial 056：v2 格式下是否把 {@code PARTIAL} 映射为退出码 3；{@code null} / {@code false} 保持 0。
+ *     与旧格式同用属非法组合，由 CLI 阶段 A 拒绝
  */
 public record SingleRunRequest(
     String agentName,
@@ -21,7 +23,8 @@ public record SingleRunRequest(
     Duration timeout,
     String sessionId,
     String operatorId,
-    Boolean cost) {
+    Boolean cost,
+    Boolean exitOnPartial) {
 
   /** 消息长度上限，与 API 约束一致。 */
   public static final int MAX_MESSAGE_CHARS = 32768;
@@ -40,7 +43,7 @@ public record SingleRunRequest(
     timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
   }
 
-  /** 033 既有 6 参兼容构造：费用开关跟随部署默认。 */
+  /** 033 既有 6 参兼容构造：费用开关跟随部署默认、不要求部分完成退出码。 */
   public SingleRunRequest(
       String agentName,
       String message,
@@ -48,12 +51,29 @@ public record SingleRunRequest(
       Duration timeout,
       String sessionId,
       String operatorId) {
-    this(agentName, message, outputFormat, timeout, sessionId, operatorId, null);
+    this(agentName, message, outputFormat, timeout, sessionId, operatorId, null, null);
+  }
+
+  /** 055 的 7 参兼容构造：费用开关显式、不要求部分完成退出码。 */
+  public SingleRunRequest(
+      String agentName,
+      String message,
+      SingleRunOutputFormat outputFormat,
+      Duration timeout,
+      String sessionId,
+      String operatorId,
+      Boolean cost) {
+    this(agentName, message, outputFormat, timeout, sessionId, operatorId, cost, null);
   }
 
   /** 本次请求是否要估算费用：显式值优先，未指定时为 {@code false}（由装配层用部署默认补齐）。 */
   public boolean costRequested() {
     return Boolean.TRUE.equals(cost);
+  }
+
+  /** 056：是否把 {@code PARTIAL} 映射为退出码 3。 */
+  public boolean exitOnPartialRequested() {
+    return Boolean.TRUE.equals(exitOnPartial);
   }
 
   /**
@@ -71,6 +91,10 @@ public record SingleRunRequest(
     }
     if (timeout.isNegative() || timeout.isZero()) {
       return new SingleRunError(SingleRunError.INVALID_ARGUMENT, "timeout 必须大于 0 秒");
+    }
+    if (exitOnPartialRequested() && !outputFormat.isVersion2()) {
+      return new SingleRunError(
+          SingleRunError.INVALID_ARGUMENT, "--exit-on-partial 只支持 json2 / jsonl2 输出");
     }
     return null;
   }

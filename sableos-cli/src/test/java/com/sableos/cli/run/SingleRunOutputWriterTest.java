@@ -8,13 +8,20 @@ import com.sableos.core.run.RunEvent;
 import com.sableos.core.run.RunEventType;
 import com.sableos.core.run.RunSummary;
 import com.sableos.core.run.SingleRunError;
+import com.sableos.core.run.SingleRunIncompleteCode;
+import com.sableos.core.run.SingleRunIncompleteReason;
+import com.sableos.core.run.SingleRunOutcome;
+import com.sableos.core.run.SingleRunOutcomeDetail;
 import com.sableos.core.run.SingleRunOutput;
 import com.sableos.core.run.SingleRunOutputFormat;
+import com.sableos.core.run.SingleRunSubtaskState;
+import com.sableos.core.run.SingleRunTaskSource;
 import com.sableos.core.run.SingleRunUsage;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -139,6 +146,127 @@ class SingleRunOutputWriterTest {
     assertThat(last.get("type").asText()).isEqualTo("RUN_TERMINAL");
     assertThat(last.get("payload").get("usage").get("cacheReadTokens").asInt()).isZero();
     assertThat(last.get("payload").get("usage").get("completionTokens").isNull()).isTrue();
+  }
+
+  @Test
+  void legacyJsonIsByteExactlyUnchanged() {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    new SingleRunOutputWriter(new PrintStream(bytes, true, StandardCharsets.UTF_8))
+        .writeFinal(SingleRunOutputFormat.JSON, partialOutput());
+
+    String expected =
+        "{\"status\":\"COMPLETED\",\"exitCode\":0,\"agent\":\"agent\",\"runId\":\"run\","
+            + "\"sessionId\":\"session\",\"traceId\":\"trace\",\"reply\":\"partial answer\","
+            + "\"error\":null,"
+            + "\"usage\":{\"promptTokens\":1,\"completionTokens\":1,\"totalTokens\":2,"
+            + "\"cacheReadTokens\":null,\"cacheWriteTokens\":null,\"llmCallCount\":1,"
+            + "\"missingFields\":[\"cacheReadTokens\",\"cacheWriteTokens\"]},"
+            + "\"summary\":null,\"durationMs\":1,\"partialOutputIncomplete\":false,"
+            + "\"finishedAt\":\"2026-12-03T10:15:31.005Z\"}"
+            + '\n';
+    assertThat(bytes.toString(StandardCharsets.UTF_8)).isEqualTo(expected);
+  }
+
+  @Test
+  void jsonV2AppendsOutcomeAfterTheUnchangedThirteenFields() throws Exception {
+    ByteArrayOutputStream legacy = new ByteArrayOutputStream();
+    ByteArrayOutputStream v2 = new ByteArrayOutputStream();
+    SingleRunOutput base = partialOutput();
+    new SingleRunOutputWriter(new PrintStream(legacy, true, StandardCharsets.UTF_8))
+        .writeFinal(SingleRunOutputFormat.JSON, base);
+    new SingleRunOutputWriter(new PrintStream(v2, true, StandardCharsets.UTF_8))
+        .writeFinal(SingleRunOutputFormat.JSON_V2, base);
+
+    String legacyText = legacy.toString(StandardCharsets.UTF_8);
+    String v2Text = v2.toString(StandardCharsets.UTF_8);
+    JsonNode legacyJson = MAPPER.readTree(legacyText);
+    JsonNode v2Json = MAPPER.readTree(v2Text);
+
+    // 旧格式恰好 13 字段且不含 outcome。
+    assertThat(legacyJson.size()).isEqualTo(13);
+    assertThat(legacyJson.has("outcome")).isFalse();
+    // v2 前 13 个字段同值同序，第 14 个是 outcome。
+    assertThat(v2Json.size()).isEqualTo(14);
+    List<String> legacyNames = new ArrayList<>();
+    legacyJson.fieldNames().forEachRemaining(legacyNames::add);
+    List<String> v2Names = new ArrayList<>();
+    v2Json.fieldNames().forEachRemaining(v2Names::add);
+    assertThat(v2Names.subList(0, 13)).containsExactlyElementsOf(legacyNames);
+    assertThat(v2Names.get(13)).isEqualTo("outcome");
+
+    JsonNode outcome = v2Json.get("outcome");
+    assertThat(outcome.get("outcome").asText()).isEqualTo("PARTIAL");
+    assertThat(outcome.get("stopReason").asText()).isEqualTo("MAX_ITERATIONS");
+    assertThat(outcome.get("completed").asBoolean()).isFalse();
+    assertThat(outcome.get("taskSource").asText()).isEqualTo("SESSION_TODOS");
+    assertThat(outcome.get("subtasks").asText()).isEqualTo("NOT_APPLICABLE");
+    assertThat(outcome.get("incompleteReasons")).hasSize(2);
+    JsonNode todo = outcome.get("incompleteReasons").get(1);
+    assertThat(todo.get("code").asText()).isEqualTo("SESSION_TODO_INCOMPLETE");
+    assertThat(todo.get("relatedTaskIds").toString()).isEqualTo("[\"todo:2\"]");
+    assertThat(todo.get("message").asText()).contains("没做完");
+  }
+
+  @Test
+  void jsonV2RejectedStillEmitsOutcomeObject() throws Exception {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    new SingleRunOutputWriter(new PrintStream(bytes, true, StandardCharsets.UTF_8))
+        .writeFinal(
+            SingleRunOutputFormat.JSON_V2,
+            new SingleRunOutput(
+                "REJECTED",
+                2,
+                "ghost",
+                null,
+                null,
+                null,
+                null,
+                new SingleRunError(SingleRunError.AGENT_NOT_FOUND, "Agent not found: ghost"),
+                null,
+                0L,
+                false,
+                FINISHED));
+
+    JsonNode json = MAPPER.readTree(bytes.toString(StandardCharsets.UTF_8));
+    assertThat(json.size()).isEqualTo(14);
+    assertThat(json.get("outcome").get("outcome").asText()).isEqualTo("REJECTED");
+    assertThat(json.get("outcome").get("taskSource").asText()).isEqualTo("NOT_CHECKED");
+    assertThat(json.get("outcome").get("incompleteReasons")).isEmpty();
+  }
+
+  private static SingleRunOutput partialOutput() {
+    SingleRunOutcomeDetail outcome =
+        new SingleRunOutcomeDetail(
+            SingleRunOutcome.PARTIAL,
+            "MAX_ITERATIONS",
+            false,
+            SingleRunTaskSource.SESSION_TODOS,
+            SingleRunSubtaskState.NOT_APPLICABLE,
+            List.of(
+                new SingleRunIncompleteReason(
+                    SingleRunIncompleteCode.MAX_ITERATIONS, "达到最大轮数，运行被提前停止", List.of()),
+                new SingleRunIncompleteReason(
+                    SingleRunIncompleteCode.SESSION_TODO_INCOMPLETE,
+                    "待办未完成：没做完（pending）",
+                    List.of("todo:2"))),
+            false);
+    return new SingleRunOutput(
+        "COMPLETED",
+        0,
+        "agent",
+        "run",
+        "session",
+        "trace",
+        "partial answer",
+        null,
+        new SingleRunUsage(1, 1, 2, null, null, 1, List.of("cacheReadTokens", "cacheWriteTokens")),
+        1L,
+        false,
+        FINISHED,
+        "MAX_ITERATIONS",
+        null,
+        null,
+        outcome);
   }
 
   private static SingleRunOutput output(String status, int code, String reply) {

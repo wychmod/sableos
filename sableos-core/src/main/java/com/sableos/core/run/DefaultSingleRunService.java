@@ -12,7 +12,9 @@ import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.task.SessionTodoStore;
 import com.sableos.core.trace.TraceContext;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,6 +46,9 @@ public final class DefaultSingleRunService implements SingleRunService {
   /** 035：RUN_TERMINAL 负载里的摘要键（协调器与 CLI 终态增强共用同一字面量）。 */
   private static final String PAYLOAD_SUMMARY = "summary";
 
+  /** 056：v2 RUN_TERMINAL 负载里的结果详情键。 */
+  private static final String PAYLOAD_OUTCOME = "outcome";
+
   private static final List<String> TOKEN_FIELDS =
       List.of(
           "promptTokens", "completionTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens");
@@ -65,6 +70,9 @@ public final class DefaultSingleRunService implements SingleRunService {
 
   /** 055：部署级默认开关（{@code sableos.run.cost.enabled}），CLI 未显式指定时使用。 */
   private final boolean costEnabledByDefault;
+
+  /** 056：v2 结果的推导器；清单存储未装配时降级为 {@code NOT_AVAILABLE}。 */
+  private final SingleRunOutcomeResolver outcomeResolver;
 
   public DefaultSingleRunService(
       ProfileRegistry profileRegistry,
@@ -139,6 +147,45 @@ public final class DefaultSingleRunService implements SingleRunService {
       Clock clock,
       RunCostEstimator costEstimator,
       boolean costEnabledByDefault) {
+    this(
+        profileRegistry,
+        sessionManager,
+        agentService,
+        runCoordinator,
+        runEventBus,
+        runAuditReader,
+        runSummaryReader,
+        sanitizer,
+        clock,
+        costEstimator,
+        costEnabledByDefault,
+        null);
+  }
+
+  /**
+   * 056 装配：在 055 结果之上追加 v2 的「停止原因 + 任务完成情况」。
+   *
+   * <p>{@code sessionTodoStore} 只用于只读推导未完成待办；为 null 时 v2 结果的 {@code taskSource} 降级为 {@code
+   * NOT_AVAILABLE}，不影响 {@code outcome} 与 {@code completed}，也不影响 v1 输出。
+   *
+   * @param sessionTodoStore 024 会话清单存储；null = 本部署未装配
+   */
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification = "确认误报：清单存储是注入的协作者，本类只通过解析器调用其只读方法，不返回它、也不暴露其内部集合。" + "撤销条件：新增暴露该字段的 getter。")
+  public DefaultSingleRunService(
+      ProfileRegistry profileRegistry,
+      SessionManager sessionManager,
+      AgentService agentService,
+      RunCoordinator runCoordinator,
+      RunEventBus runEventBus,
+      RunAuditReader runAuditReader,
+      RunSummaryReader runSummaryReader,
+      SensitiveDataSanitizer sanitizer,
+      Clock clock,
+      RunCostEstimator costEstimator,
+      boolean costEnabledByDefault,
+      SessionTodoStore sessionTodoStore) {
     this.profileRegistry = Objects.requireNonNull(profileRegistry, "profileRegistry 不能为空");
     this.sessionManager = Objects.requireNonNull(sessionManager, "sessionManager 不能为空");
     this.agentService = Objects.requireNonNull(agentService, "agentService 不能为空");
@@ -151,6 +198,7 @@ public final class DefaultSingleRunService implements SingleRunService {
     this.clock = clock == null ? Clock.systemUTC() : clock;
     this.costEstimator = costEstimator;
     this.costEnabledByDefault = costEnabledByDefault;
+    this.outcomeResolver = new SingleRunOutcomeResolver(sessionTodoStore, this.sanitizer);
   }
 
   @Override
@@ -266,17 +314,24 @@ public final class DefaultSingleRunService implements SingleRunService {
                 traceId,
                 formatted(SingleRunError.EXECUTION_FAILED, "运行记录不可见"));
         forwardTerminal(
-            capture, output, eventListener, terminalForwarded, runId, session.id(), traceId);
+            capture,
+            output,
+            eventListener,
+            terminalForwarded,
+            runId,
+            session.id(),
+            traceId,
+            request);
         return output;
       }
-      SingleRunOutput output = outputOf(record, reply, costRequested(request));
-      forwardTerminal(capture, record, output, eventListener, terminalForwarded);
+      SingleRunOutput output = outputOf(record, reply, request);
+      forwardTerminal(capture, record, output, eventListener, terminalForwarded, request);
       return output;
     } catch (RuntimeException failure) {
       RunRecord record = findQuietly(runId);
       if (record != null && record.status().isTerminal()) {
-        SingleRunOutput output = outputOf(record, "", costRequested(request));
-        forwardTerminal(capture, record, output, eventListener, terminalForwarded);
+        SingleRunOutput output = outputOf(record, "", request);
+        forwardTerminal(capture, record, output, eventListener, terminalForwarded, request);
         return output;
       }
       return failAfterAccept(
@@ -311,8 +366,8 @@ public final class DefaultSingleRunService implements SingleRunService {
       // 终态不可见时退回 FAILED 视图并保留已知标识。
     }
     if (settled != null && settled.status().isTerminal()) {
-      SingleRunOutput output = outputOf(settled, "", costRequested(request));
-      forwardTerminal(capture, settled, output, eventListener, terminalForwarded);
+      SingleRunOutput output = outputOf(settled, "", request);
+      forwardTerminal(capture, settled, output, eventListener, terminalForwarded, request);
       return output;
     }
     SingleRunOutput output =
@@ -323,7 +378,7 @@ public final class DefaultSingleRunService implements SingleRunService {
             traceId,
             formatted(SingleRunError.EXECUTION_FAILED, failureMessage(failure)));
     forwardTerminal(
-        capture, output, eventListener, terminalForwarded, runId, session.id(), traceId);
+        capture, output, eventListener, terminalForwarded, runId, session.id(), traceId, request);
     return output;
   }
 
@@ -377,10 +432,11 @@ public final class DefaultSingleRunService implements SingleRunService {
    * <p>费用与 {@code usage} / {@code summary} 共用同一次审计快照：三者若各自查库，并发写入的新行会让「用量为
    * null」与「费用不可计价」对同一次运行给出互相矛盾的结论。
    */
-  private SingleRunOutput outputOf(RunRecord record, String reply, boolean costRequested) {
+  private SingleRunOutput outputOf(RunRecord record, String reply, SingleRunRequest request) {
     SingleRunUsage usage = null;
     RunSummary summary = null;
     RunCostReport cost = null;
+    boolean costRequested = costRequested(request);
     try {
       // 一次读快照同时喂给用量、摘要与费用，保证三者看的是同一批审计行。
       RunAuditReader.RunAuditSnapshot snapshot = runAuditReader.readByRunId(record.runId());
@@ -392,7 +448,20 @@ public final class DefaultSingleRunService implements SingleRunService {
     } catch (RuntimeException ignored) {
       // 终态与退出码优先；审计不可用时由 usage / summary / cost 保持 null 明示，不伪造零值。
     }
-    return toOutput(record, reply, usage, summary, cost);
+    return toOutput(record, reply, usage, summary, cost, exitOnPartial(request), version2(request));
+  }
+
+  /** v2 事件负载是否追加 outcome：只有显式选择的 json2 / jsonl2 才生效。 */
+  private static boolean version2(SingleRunRequest request) {
+    return request != null && request.outputFormat() != null && request.outputFormat().isVersion2();
+  }
+
+  /** 056：旧格式永不加成部分完成退出码；只有 v2 + 显式开关才生效。 */
+  private static boolean exitOnPartial(SingleRunRequest request) {
+    return request != null
+        && request.outputFormat() != null
+        && request.outputFormat().isVersion2()
+        && request.exitOnPartialRequested();
   }
 
   /** 本次请求是否要估算费用：显式开关优先，未指定时取部署默认。 */
@@ -409,7 +478,8 @@ public final class DefaultSingleRunService implements SingleRunService {
       RunRecord record,
       SingleRunOutput output,
       Consumer<RunEvent> eventListener,
-      AtomicBoolean forwarded) {
+      AtomicBoolean forwarded,
+      SingleRunRequest request) {
     if (eventListener == null || !forwarded.compareAndSet(false, true)) {
       return;
     }
@@ -417,7 +487,7 @@ public final class DefaultSingleRunService implements SingleRunService {
     if (terminal == null) {
       terminal = runCoordinator.terminalSnapshot(record);
     }
-    eventListener.accept(enrich(terminal, output));
+    eventListener.accept(enrich(terminal, output, version2(request)));
   }
 
   /** 运行记录不可见时的 JSONL 终态出口：有捕获的终态则复用，否则按已知标识合成唯一 RUN_TERMINAL。 */
@@ -428,7 +498,8 @@ public final class DefaultSingleRunService implements SingleRunService {
       AtomicBoolean forwarded,
       String runId,
       String sessionId,
-      String traceId) {
+      String traceId,
+      SingleRunRequest request) {
     if (eventListener == null || !forwarded.compareAndSet(false, true)) {
       return;
     }
@@ -436,7 +507,7 @@ public final class DefaultSingleRunService implements SingleRunService {
     if (terminal == null) {
       terminal = syntheticTerminal(runId, sessionId, traceId, output);
     }
-    eventListener.accept(enrich(terminal, output));
+    eventListener.accept(enrich(terminal, output, version2(request)));
   }
 
   private RunEvent syntheticTerminal(
@@ -468,7 +539,9 @@ public final class DefaultSingleRunService implements SingleRunService {
       String reply,
       SingleRunUsage usage,
       RunSummary summary,
-      RunCostReport cost) {
+      RunCostReport cost,
+      boolean exitOnPartial,
+      boolean version2) {
     RunStatus status = record.status();
     SingleRunExitCode exitCode = SingleRunExitCode.fromStatus(status);
     SingleRunError error = errorOf(record);
@@ -477,9 +550,15 @@ public final class DefaultSingleRunService implements SingleRunService {
     Instant finished = record.finishedAt() == null ? clock.instant() : record.finishedAt();
     long durationMs =
         accepted == null ? 0L : Math.max(0L, Duration.between(accepted, finished).toMillis());
+    // 056：只有显式选择的 v2 才推导结果详情——旧格式连清单都不读，保证「零额外 IO、零行为变化」。
+    SingleRunOutcomeDetail outcome = version2 ? outcomeResolver.resolve(record) : null;
+    int exitCodeValue =
+        exitOnPartial && outcome.outcome() == SingleRunOutcome.PARTIAL
+            ? SingleRunExitCode.PARTIAL.code()
+            : exitCode.code();
     return new SingleRunOutput(
         status.name(),
-        exitCode.code(),
+        exitCodeValue,
         record.profileName(),
         record.runId(),
         record.sessionId(),
@@ -492,7 +571,8 @@ public final class DefaultSingleRunService implements SingleRunService {
         finished,
         record.terminalReason(),
         summary,
-        cost);
+        cost,
+        outcome);
   }
 
   private SingleRunError errorOf(RunRecord record) {
@@ -530,7 +610,7 @@ public final class DefaultSingleRunService implements SingleRunService {
     return formatted(code, record.errorMessage() == null ? "运行失败" : record.errorMessage());
   }
 
-  private RunEvent enrich(RunEvent terminal, SingleRunOutput output) {
+  private RunEvent enrich(RunEvent terminal, SingleRunOutput output, boolean version2) {
     Map<String, Object> payload = new LinkedHashMap<>(terminal.payload());
     payload.put("reply", output.reply());
     payload.put("usage", output.usage());
@@ -542,6 +622,10 @@ public final class DefaultSingleRunService implements SingleRunService {
     payload.put("durationMs", output.durationMs());
     payload.put("exitCode", output.exitCode());
     payload.put("error", output.error());
+    // 056：只有显式选择的 v2 才追加 outcome；旧 JSONL 的 payload 键集合逐字节不变。
+    if (version2 && output.outcome() != null) {
+      payload.put(PAYLOAD_OUTCOME, output.outcome());
+    }
     return new RunEvent(
         terminal.eventId(),
         terminal.runId(),

@@ -86,7 +86,8 @@ public class AgentConfiguration {
       SensitiveDataSanitizer sensitiveDataSanitizer,
       Clock clock,
       ObjectProvider<com.sableos.core.cost.RunCostEstimator> costEstimator,
-      @Value("${sableos.run.cost.enabled:false}") boolean costEnabled) {
+      @Value("${sableos.run.cost.enabled:false}") boolean costEnabled,
+      ObjectProvider<com.sableos.core.task.SessionTodoStore> sessionTodoStore) {
     return new DefaultSingleRunService(
         profileRegistry,
         sessionManager,
@@ -98,7 +99,8 @@ public class AgentConfiguration {
         sensitiveDataSanitizer,
         clock,
         costEstimator.getIfAvailable(),
-        costEnabled);
+        costEnabled,
+        sessionTodoStore.getIfAvailable());
   }
 
   /** Agent 目录的文件读写（第 30 节）：工作区根跟随 {@code workspace.root}，与 agents / skills / SQLite 同一解析结果。 */
