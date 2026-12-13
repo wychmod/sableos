@@ -91,6 +91,14 @@ public final class RunEventRenderer {
   private final StringBuilder pendingText = new StringBuilder();
 
   /**
+   * 053：正文 / 围栏代码块 / 表格的块状态机。
+   *
+   * <p>普通正文行立即输出；进入围栏或表格后缓冲，块收尾时一次排版——工具事件与运行终态到达时先 flush 未闭合块 （按原文输出）， 与既有 {@link #pendingText}
+   * 的「先 flush 再渲染事件」语义一致。
+   */
+  private final MarkdownBlockRenderer blockRenderer;
+
+  /**
    * 045：各通道「最后一段还没换行」的增量。
    *
    * <p>只有 DETAIL 视图会填充：COMPACT 完全不碰增量输出（既有输出零变化）。残留段在该工具的 {@code TOOL_FINISHED}
@@ -116,6 +124,7 @@ public final class RunEventRenderer {
   public RunEventRenderer(PrintStream out, TerminalRenderMode renderMode) {
     this.out = Objects.requireNonNull(out, "out 不能为空");
     this.renderMode = renderMode == null ? TerminalRenderMode.PLAIN : renderMode;
+    this.blockRenderer = new MarkdownBlockRenderer(this.renderMode == TerminalRenderMode.TTY_RICH);
   }
 
   /** 按事件到达顺序渲染一条事件；未知非终态事件静默跳过。 */
@@ -219,21 +228,29 @@ public final class RunEventRenderer {
     }
   }
 
+  /**
+   * 把还没换行的一段文本按完整行处理，并把未收尾的块按原文吐出。
+   *
+   * <p>053：块缓冲也在这里收口——工具事件、运行终态与换 run 都复用本方法，因此「先 flush 再渲染事件」的语义不变。
+   */
   private void flushPending() {
-    if (pendingText.isEmpty()) {
-      return;
+    if (!pendingText.isEmpty()) {
+      String remainder = pendingText.toString();
+      pendingText.setLength(0);
+      renderTextLine(remainder);
     }
-    String remainder = pendingText.toString();
-    pendingText.setLength(0);
-    renderTextLine(remainder);
+    flushBlock();
+  }
+
+  /** 未闭合的围栏或未结束的表格按原文逐行输出；无缓冲时零输出。 */
+  private void flushBlock() {
+    for (String rendered : blockRenderer.flush()) {
+      line(rendered);
+    }
   }
 
   private void renderTextLine(String line) {
-    String rendered =
-        renderMode == TerminalRenderMode.TTY_RICH
-            ? AnsiMarkdownFormatter.formatTty(line)
-            : AnsiMarkdownFormatter.formatPlain(line);
-    if (!rendered.isEmpty()) {
+    for (String rendered : blockRenderer.acceptLine(line)) {
       line(rendered);
     }
   }
