@@ -11,6 +11,8 @@ import java.time.Duration;
  * @param timeout 总执行预算
  * @param sessionId 可选复用会话；null 表示新建独立会话
  * @param operatorId 本地操作者标识
+ * @param cost 055：是否估算费用；{@code null} 表示跟随部署默认（{@code sableos.run.cost.enabled}）， {@code
+ *     Boolean.TRUE} / {@code FALSE} 来自 CLI 的 {@code --cost} / {@code --no-cost}
  */
 public record SingleRunRequest(
     String agentName,
@@ -18,7 +20,8 @@ public record SingleRunRequest(
     SingleRunOutputFormat outputFormat,
     Duration timeout,
     String sessionId,
-    String operatorId) {
+    String operatorId,
+    Boolean cost) {
 
   /** 消息长度上限，与 API 约束一致。 */
   public static final int MAX_MESSAGE_CHARS = 32768;
@@ -35,6 +38,22 @@ public record SingleRunRequest(
   public SingleRunRequest {
     outputFormat = outputFormat == null ? SingleRunOutputFormat.TEXT : outputFormat;
     timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
+  }
+
+  /** 033 既有 6 参兼容构造：费用开关跟随部署默认。 */
+  public SingleRunRequest(
+      String agentName,
+      String message,
+      SingleRunOutputFormat outputFormat,
+      Duration timeout,
+      String sessionId,
+      String operatorId) {
+    this(agentName, message, outputFormat, timeout, sessionId, operatorId, null);
+  }
+
+  /** 本次请求是否要估算费用：显式值优先，未指定时为 {@code false}（由装配层用部署默认补齐）。 */
+  public boolean costRequested() {
+    return Boolean.TRUE.equals(cost);
   }
 
   /**

@@ -1,6 +1,7 @@
 package com.sableos.cli.command;
 
 import com.sableos.cli.SableOsRuntime;
+import com.sableos.cli.run.RunCostTextRenderer;
 import com.sableos.cli.run.SingleRunOutputWriter;
 import com.sableos.cli.run.SingleRunShutdownHook;
 import com.sableos.core.interaction.SessionBusyException;
@@ -73,6 +74,18 @@ public class RunCommand implements Callable<Integer> {
       description = "复用既有会话；不存在或 Agent 不匹配则拒绝")
   String sessionId;
 
+  /**
+   * 055：估算本次运行费用。
+   *
+   * <p>用 {@code Boolean} 而不是 {@code boolean}：未指定时跟随部署默认 {@code sableos.run.cost.enabled}； {@code
+   * --cost} / {@code --no-cost} 显式覆盖。费用只写 stderr，stdout 契约不变。
+   */
+  @Option(
+      names = "--cost",
+      negatable = true,
+      description = "按 llm_calls 用量与配置单价估算本次运行费用（只写 stderr）")
+  Boolean cost;
+
   private final Duration defaultTimeout;
   private final Duration maxTimeout;
   private final Duration shutdownGrace;
@@ -118,7 +131,8 @@ public class RunCommand implements Callable<Integer> {
             stage.format(),
             stage.timeout(),
             sessionId,
-            System.getProperty("user.name", "unknown"));
+            System.getProperty("user.name", "unknown"),
+            cost);
     CancellationToken cancellationToken = new CancellationToken();
     SingleRunOutputWriter writer = new SingleRunOutputWriter(machineOut);
     Consumer<RunEvent> events =
@@ -138,6 +152,8 @@ public class RunCommand implements Callable<Integer> {
       SingleRunOutput result = runtime.execute(request, cancellationToken, events);
       writer.writeFinal(stage.format(), result);
       reportMaxIterationsWarning(result);
+      // 055：费用只写 stderr；stdout 仍是 033/035 的固定形状（writer.writeFinal 不读 cost 分量）。
+      renderCost(result);
       exitCode = result.exitCode();
     } catch (SessionBusyException busy) {
       SingleRunError error =
@@ -179,6 +195,18 @@ public class RunCommand implements Callable<Integer> {
    * <p>只写 stderr：033 的 {@code --output text} 契约要求 stdout 只有答复正文，{@code json} 的 12 个顶层字段也不允许追加，
    * 所以「这次是被轮数上限停下的」只能走诊断流；它不冒充错误，退出码仍是 0。
    */
+  /**
+   * 055：把费用报告写到 stderr。
+   *
+   * <p>抽成方法除了可读性，也让「result 可能为 null」的判定集中在一处——执行器契约上永不返回 null，但这里仍按可空 处理，避免把空指针留给调用方兜底。
+   */
+  private static void renderCost(SingleRunOutput result) {
+    if (result == null) {
+      return;
+    }
+    RunCostTextRenderer.render(System.err, result.cost());
+  }
+
   private static void reportMaxIterationsWarning(SingleRunOutput result) {
     if (result == null || !MAX_ITERATIONS_REASON.equals(result.terminalReason())) {
       return;
