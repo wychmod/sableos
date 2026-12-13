@@ -31,6 +31,10 @@ public class WorkOrderEntity implements Persistable<String> {
   @Column(name = "child_session_id", length = 255, nullable = false)
   private String childSessionId;
 
+  /** 054：续派来源工单；首次派工为 NULL（V21 起同一子会话可对应多张工单）。 */
+  @Column(name = "source_work_order_id", length = 64)
+  private String sourceWorkOrderId;
+
   @Column(name = "idempotency_key", length = 128, nullable = false)
   private String idempotencyKey;
 
@@ -168,6 +172,14 @@ public class WorkOrderEntity implements Persistable<String> {
 
   public void setChildSessionId(String childSessionId) {
     this.childSessionId = childSessionId;
+  }
+
+  public String getSourceWorkOrderId() {
+    return sourceWorkOrderId;
+  }
+
+  public void setSourceWorkOrderId(String sourceWorkOrderId) {
+    this.sourceWorkOrderId = sourceWorkOrderId;
   }
 
   public String getIdempotencyKey() {

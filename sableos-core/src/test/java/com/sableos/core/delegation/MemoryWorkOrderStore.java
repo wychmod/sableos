@@ -68,6 +68,30 @@ public final class MemoryWorkOrderStore implements WorkOrderStore {
   }
 
   @Override
+  public List<WorkOrder> findByParentSessionId(String parentSessionId) {
+    List<WorkOrder> result = new ArrayList<>();
+    for (WorkOrder row : rows.values()) {
+      if (row.parentSessionId().equals(parentSessionId)) {
+        result.add(row);
+      }
+    }
+    result.sort((a, b) -> b.createdAt().compareTo(a.createdAt()));
+    return List.copyOf(result);
+  }
+
+  @Override
+  public List<WorkOrder> findByChildSessionId(String childSessionId) {
+    List<WorkOrder> result = new ArrayList<>();
+    for (WorkOrder row : rows.values()) {
+      if (row.childSessionId().equals(childSessionId)) {
+        result.add(row);
+      }
+    }
+    result.sort((a, b) -> a.createdAt().compareTo(b.createdAt()));
+    return List.copyOf(result);
+  }
+
+  @Override
   public boolean markRunning(String workOrderId, Instant startedAt, Instant updatedAt) {
     return cas(workOrderId, WorkOrderStatus.CREATED, WorkOrderStatus.RUNNING, startedAt, updatedAt);
   }
@@ -133,7 +157,8 @@ public final class MemoryWorkOrderStore implements WorkOrderStore {
             current.createdAt(),
             current.startedAt(),
             finishedAt,
-            finishedAt));
+            finishedAt,
+            current.sourceWorkOrderId()));
     return true;
   }
 
@@ -178,7 +203,8 @@ public final class MemoryWorkOrderStore implements WorkOrderStore {
             current.createdAt(),
             startedAt == null ? current.startedAt() : startedAt,
             current.finishedAt(),
-            updatedAt));
+            updatedAt,
+            current.sourceWorkOrderId()));
     return true;
   }
 }

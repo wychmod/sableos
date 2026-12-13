@@ -45,11 +45,18 @@ public class DelegationConfiguration {
   }
 
   /**
-   * {@code TaskWorkspaceService} 以 {@link ObjectProvider} 可选注入：本机未装配 025（轻量装配 / 单独跑 boot 切片）时仍能启动，
-   * 此时写入门禁开启的写工单会在授权阶段被 {@code WRITE_REQUIRES_TASK_WORKSPACE} 拒绝——fail-closed，绝不无隔离地放行写工具。
+   * 023 派工编排。054 起返回类型写具体实现（而不是 {@link DelegationService} 接口）。
+   *
+   * <p>{@code TaskWorkspaceService} 以 {@link ObjectProvider} 可选注入：本机未装配 025（轻量装配 / 单独跑 boot
+   * 切片）时仍能启动， 此时写入门禁开启的写工单会在授权阶段被 {@code WRITE_REQUIRES_TASK_WORKSPACE}
+   * 拒绝——fail-closed，绝不无隔离地放行写工具。
+   *
+   * <p>为什么声明具体类型：实现同时提供 023 的委派服务与 054 的续派查询端口；Spring 按工厂方法**声明**的返回类型判定 Bean
+   * 类型，声明成接口时按端口类型注入会解析不到。早期为此额外注册了一个同实例的端口 Bean，结果容器里出现两个 {@code DelegationContinuationIndex}
+   * 候选，按类型注入反而报「不唯一」。写具体类型后两个端口各只有一个 Bean。
    */
   @Bean
-  public DelegationService delegationService(
+  public DefaultDelegationServiceImpl delegationService(
       ProfileRegistry profileRegistry,
       SessionManager sessionManager,
       AgentService agentService,
