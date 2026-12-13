@@ -79,6 +79,9 @@ class SableToolContractTest {
     declared.put("web_search", List.of());
     declared.put("web_fetch", List.of("maxChars"));
     declared.put("todo_write", List.of());
+    // 050：skillName 与 path 都是必填，没有可选参数
+    declared.put("load_skill_body", List.of());
+    declared.put("load_skill_resource", List.of());
     return Map.copyOf(declared);
   }
 
@@ -99,6 +102,11 @@ class SableToolContractTest {
     registry.registerAnnotated(new WebSearchTools(query -> List.of()));
     registry.registerAnnotated(new WebFetchTools(sandbox, restClient));
     registry.registerAnnotated(new TodoTools(new InMemoryTodoStore()));
+    // 028 / 050：Skill 工具只依赖 ContextLoader，契约三件套（name / description / schema）同样必须完整。
+    // 本方法不执行工具方法，故用 mock 的加载器即可（真正的路径校验由 ContextLoader 自己的用例覆盖）。
+    registry.registerAnnotated(
+        new com.sableos.tool.builtin.SkillTools(
+            org.mockito.Mockito.mock(com.sableos.core.context.ContextLoader.class)));
     registry.register(new NotifyTools(sandbox, (target, content) -> {}, Map.of()));
     return registry;
   }

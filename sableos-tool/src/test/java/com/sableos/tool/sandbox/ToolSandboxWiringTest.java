@@ -109,7 +109,14 @@ class ToolSandboxWiringTest {
               "com.sableos.tool.builtin.SkillTools.loadSkillBody(java.lang.String)",
               "028：仅按当前 Profile 对应 Agent 的受控相对软链接读取 .sableos/skills/<name>/SKILL.md 正文，"
                   + "路径边界与软链接归属由 ContextLoader.readBoundSkillBody 强制校验，不接受任意文件路径且不触发脚本；"
-                  + "若把公共 skills 根加入全局 FILE_READ 白名单，反而会破坏按 Agent 隔离（未绑定的 Agent 可越权读取）"));
+                  + "若把公共 skills 根加入全局 FILE_READ 白名单，反而会破坏按 Agent 隔离（未绑定的 Agent 可越权读取）"),
+          Map.entry(
+              "com.sableos.tool.builtin.SkillTools.loadSkillResource(java.lang.String, java.lang.String)",
+              "050：与 load_skill_body 同一权限边界——只读当前 Profile 对应 Agent 已绑定 Skill 包内的文本资源，"
+                  + "绑定校验（软链归属 + 真实目录落在 skills 根内）、包内相对路径校验（拒绝绝对路径 / 盘符 / '..' / NUL）、"
+                  + "toRealPath 后的二次包内判定、二进制与字节上限全部由 ContextLoader.readBoundSkillResource 强制完成；"
+                  + "工具侧不接受任意文件路径、不执行脚本、不回显绝对路径。同理不能改走全局 FILE_READ 白名单："
+                  + "那等于把公共 skills 根对所有 Agent 开放，未绑定的 Agent 会越权读到别人的 Skill"));
 
   /**
    * 扫描到的 {@code @Tool} 方法数下限。低于它说明包名或注解换过、规则正在空转（"零目标通过"），比断言失败更危险。 新增工具不必改此数；若某次重构让计数下降，须先确认不是漏注册。

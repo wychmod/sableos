@@ -68,6 +68,10 @@ class ToolAttributesClassificationTest {
         new DiscoveryTools(
             mock(ToolAuthorizationService.class),
             new com.sableos.core.tool.SessionToolDiscoveryState()));
+    // 028 / 050：Skill 正文与包内资源都是只读、可并行（路径由 ContextLoader 强校验，无共享可变状态）。
+    registry.registerAnnotated(
+        new com.sableos.tool.builtin.SkillTools(
+            mock(com.sableos.core.context.ContextLoader.class)));
     // save_memory / recall_memory 的注解在 sableos-memory 模块，由该模块的 MemoryToolsAttributesTest 覆盖
     // （sableos-tool 不依赖 sableos-memory，模块方向不可反转）。
 
@@ -81,6 +85,9 @@ class ToolAttributesClassificationTest {
             Map.entry("web_search", true),
             Map.entry("http_get", true),
             Map.entry("read_tool_result", true),
+            // 028 / 050：只读 Skill 正文与包内资源（路径全部由 ContextLoader 强校验）
+            Map.entry("load_skill_body", true),
+            Map.entry("load_skill_resource", true),
             Map.entry("write_file", false),
             Map.entry("edit_file", false),
             Map.entry("multi_edit", false),

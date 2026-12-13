@@ -44,6 +44,8 @@ import org.springframework.context.annotation.Configuration;
  * <p><b>不新增第二个 {@code TaskDecorator}</b>：全容器只允许 {@code ObservabilityConfig} 那一个（AGENTS.md §5.2）。
  */
 @Configuration
+@org.springframework.boot.context.properties.EnableConfigurationProperties(
+    com.sableos.boot.skill.SkillResourceProperties.class)
 public class ReactConfiguration {
 
   @Bean
@@ -64,7 +66,7 @@ public class ReactConfiguration {
   }
 
   /**
-   * 上下文来源加载（046 起带单文件上限与工作区级 bootstrap 默认清单）。
+   * 上下文来源加载（046 起带单文件上限与工作区级 bootstrap 默认清单；050 起带 Skill 资源上限）。
    *
    * <p>27 节：工作区根可被 {@code sableos.root} 系统属性整体改写（默认 {@code .sableos}），agents / bootstrap / skills
    * 一起跟随；046 的默认清单定位根与 {@code Profile.bootstrap()} 相同（都是该工作区根），不另起根目录语义。
@@ -74,14 +76,16 @@ public class ReactConfiguration {
   @Bean
   public ContextLoader contextLoader(
       @Value("${workspace.root:.sableos}") String workspaceRoot,
-      ContextBudgetProperties properties) {
+      ContextBudgetProperties properties,
+      com.sableos.boot.skill.SkillResourceProperties skillResourceProperties) {
     Path root = Path.of(workspaceRoot);
     return new ContextLoader(
         root.resolve("agents"),
         root,
         root.resolve("skills"),
         properties.bootstrapDefaults(),
-        properties.maxRuleFileBytes());
+        properties.maxRuleFileBytes(),
+        skillResourceProperties.maxResourceBytes());
   }
 
   /**
