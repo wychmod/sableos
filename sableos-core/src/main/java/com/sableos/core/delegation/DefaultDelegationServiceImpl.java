@@ -418,9 +418,54 @@ public final class DefaultDelegationServiceImpl
     String parentRunId = workOrder.parentRunId();
     String childRunId = workOrder.childRunId();
     Instant startedAt = clock.instant();
-    Session childSession;
+    Session childSession =
+        openChildRun(workOrder, parentSession, target, interactive, parentContext);
+    RunContext childContext = runCoordinator.context(childRunId);
+    childContext.toolGrant(
+        new ToolGrant(Set.copyOf(grant.effectiveTools()), Set.of(), Set.of(), Set.of()));
+    workOrderStore.markRunning(workOrder.workOrderId(), startedAt, startedAt);
+
+    AutoCloseable cascade = registerCascade(parentContext, childContext, workOrder);
+    ChildLink link = new ChildLink(parentRunId, workOrder.workOrderId(), interactive);
+    activeChildren.put(childRunId, link);
+    boolean paused = runCoordinator.pauseForChild(parentRunId);
+    long childActiveMs = 0L;
     try {
-      childSession =
+      CountDownLatch done = new CountDownLatch(1);
+      AtomicReference<String> reply = new AtomicReference<>("");
+      startChild(
+          childSession,
+          target,
+          childContext,
+          childTaskPrompt(request.taskPrompt()),
+          reply,
+          done,
+          workspace);
+      childActiveMs = awaitChild(parentRunId, childRunId, parentContext, done, link);
+      return finish(workOrder, childSession, reply.get(), childActiveMs);
+    } finally {
+      activeChildren.remove(childRunId);
+      closeQuietly(cascade);
+      if (paused) {
+        runCoordinator.resumeFromChild(parentRunId, childActiveMs);
+      }
+    }
+  }
+
+  /**
+   * 建立子会话与子运行；任一步失败都把工单收敛为失败终态，避免永久停在 CREATED 占用配额。
+   *
+   * <p>052 抽自 {@code execute}，仅为满足 P3C 方法长度门槛，顺序与语义不变。
+   */
+  private Session openChildRun(
+      WorkOrder workOrder,
+      Session parentSession,
+      Profile target,
+      boolean interactive,
+      RunContext parentContext) {
+    String parentRunId = workOrder.parentRunId();
+    try {
+      Session childSession =
           sessionManager.createChildSession(
               parentSession.channel(),
               parentSession.userId(),
@@ -445,9 +490,9 @@ public final class DefaultDelegationServiceImpl
               interactive,
               parentContext.waitTimeout(),
               parentContext.interactionPolicy()),
-          childRunId);
+          workOrder.childRunId());
+      return childSession;
     } catch (RuntimeException error) {
-      // 子会话 / 子运行尚未建立：工单收敛为失败终态，避免永久停在 CREATED 占用配额。
       workOrderStore.transitionToTerminal(
           workOrder.workOrderId(),
           WorkOrderStatus.FAILED,
@@ -459,29 +504,6 @@ public final class DefaultDelegationServiceImpl
           null,
           clock.instant());
       throw error;
-    }
-    RunContext childContext = runCoordinator.context(childRunId);
-    childContext.toolGrant(
-        new ToolGrant(Set.copyOf(grant.effectiveTools()), Set.of(), Set.of(), Set.of()));
-    workOrderStore.markRunning(workOrder.workOrderId(), startedAt, startedAt);
-
-    AutoCloseable cascade = registerCascade(parentContext, childContext, workOrder);
-    ChildLink link = new ChildLink(parentRunId, workOrder.workOrderId(), interactive);
-    activeChildren.put(childRunId, link);
-    boolean paused = runCoordinator.pauseForChild(parentRunId);
-    long childActiveMs = 0L;
-    try {
-      CountDownLatch done = new CountDownLatch(1);
-      AtomicReference<String> reply = new AtomicReference<>("");
-      startChild(childSession, target, childContext, request.taskPrompt(), reply, done, workspace);
-      childActiveMs = awaitChild(parentRunId, childRunId, parentContext, done, link);
-      return finish(workOrder, childSession, reply.get(), childActiveMs);
-    } finally {
-      activeChildren.remove(childRunId);
-      closeQuietly(cascade);
-      if (paused) {
-        runCoordinator.resumeFromChild(parentRunId, childActiveMs);
-      }
     }
   }
 
@@ -948,7 +970,19 @@ public final class DefaultDelegationServiceImpl
     if (text == null || text.isBlank()) {
       return "";
     }
-    return truncate(redact(text), settings.summaryMaxChars());
+    // 052：先脱敏，再判结构——顺序反了会出现「脱敏把标题吃掉 → 误报缺失依据」。
+    String sanitized = redact(text);
+    if (!settings.evidenceContractEnabled()) {
+      return truncate(sanitized, settings.summaryMaxChars());
+    }
+    return DelegationResultSummary.render(sanitized, childSession.id(), settings.summaryMaxChars());
+  }
+
+  /** 交给子运行的任务指令：调用方原文 +（可选）调查类回传模板；不参与请求指纹。 */
+  private String childTaskPrompt(String taskPrompt) {
+    return settings.evidenceContractEnabled()
+        ? DelegationTaskTemplate.apply(taskPrompt)
+        : taskPrompt;
   }
 
   private String lastAssistantText(Session childSession) {

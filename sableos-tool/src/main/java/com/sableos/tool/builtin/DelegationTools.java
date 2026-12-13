@@ -46,7 +46,11 @@ public class DelegationTools {
   @Tool(
       name = "delegate_task",
       description =
-          "把一项只读子任务交给受控子运行并同步等待结果摘要；子会话与子运行独立、权限为三方交集且只读，" + "重复提交同一 idempotency_key 不会产生第二个子运行")
+          "把一项只读调查任务交给受控子运行并同步等待结果摘要；子会话与子运行独立、权限为三方交集且只读，"
+              + "重复提交同一 idempotency_key 不会产生第二个子运行。"
+              + "子运行会按「## 结论 / ## 依据 / ## 未验证项」三段回传：结论是可执行的判断，"
+              + "依据带 `路径:行号` 或引用片段，未验证项列出没做过或需人工复核的事项；"
+              + "主 Agent 应据依据自行回查源文件后再引用结论，依据为「未提供」时应先补查而不是直接采信")
   @ToolAttributes(readOnly = false, parallelizable = false, sideEffectClass = SideEffectClass.WRITE)
   public String delegateTask(
       @ToolParam(required = true, description = "工单标题（≤255 字符）") String taskTitle,
