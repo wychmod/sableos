@@ -44,6 +44,12 @@ public class DelegationProperties {
   /** 条件门禁：允许写工具进入工单交集。开启后每张写工单分配并绑定 025 任务工作区，拿不到即拒绝。 */
   private boolean parallelWriteEnabled = false;
 
+  /**
+   * 052：调查类回传模板。开启时在子运行任务指令末尾追加「结论 / 依据 / 未验证项」三段要求，并把摘要按三段收口； 关闭时与 023
+   * 完全一致。模板是追加、且不参与请求指纹，不影响既有幂等键。
+   */
+  private boolean evidenceContractEnabled = true;
+
   /** 映射为 core 侧不可变设置。 */
   public DelegationSettings toSettings() {
     return new DelegationSettings(
@@ -56,7 +62,8 @@ public class DelegationProperties {
         crossAgentEnabled,
         asyncEnabled,
         defaultAsyncBudgetMs,
-        parallelWriteEnabled);
+        parallelWriteEnabled,
+        evidenceContractEnabled);
   }
 
   public boolean isEnabled() {
@@ -137,5 +144,13 @@ public class DelegationProperties {
 
   public void setParallelWriteEnabled(boolean parallelWriteEnabled) {
     this.parallelWriteEnabled = parallelWriteEnabled;
+  }
+
+  public boolean isEvidenceContractEnabled() {
+    return evidenceContractEnabled;
+  }
+
+  public void setEvidenceContractEnabled(boolean evidenceContractEnabled) {
+    this.evidenceContractEnabled = evidenceContractEnabled;
   }
 }

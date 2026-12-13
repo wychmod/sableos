@@ -96,6 +96,22 @@ class DelegationToolsTest {
   }
 
   @Test
+  @DisplayName("052 模型可见描述：写清子运行按结论 / 依据 / 未验证项回传，并提示先回查依据")
+  void delegateTaskDescriptionDocumentsEvidenceContract() throws Exception {
+    org.springframework.ai.tool.annotation.Tool annotation =
+        DelegationTools.class
+            .getMethod(
+                "delegateTask", String.class, String.class, String.class, String.class, List.class)
+            .getAnnotation(org.springframework.ai.tool.annotation.Tool.class);
+    assertThat(annotation).isNotNull();
+    assertThat(annotation.description())
+        .contains("结论")
+        .contains("依据")
+        .contains("未验证项")
+        .contains("路径:行号");
+  }
+
+  @Test
   @DisplayName("query_work_order：只读查询，空标识拒绝")
   void queryWorkOrderIsReadOnly() throws Exception {
     when(service.getWorkOrder(any(), anyString())).thenReturn(order(WorkOrderStatus.RUNNING));

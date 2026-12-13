@@ -170,6 +170,8 @@ sableos:
     default-async-budget-ms: 60000
     # 写工具门禁：false 时工单只读；true 时写工单必须绑定 025 任务工作区
     parallel-write-enabled: false
+    # 调查类回传模板（052）：追加「结论 / 依据 / 未验证项」三段要求，摘要按三段收口并脱敏
+    evidence-contract-enabled: true
 
   # --- 生命周期 Hook（029）---
   # 三个节点（PRE_TOOL / POST_TOOL / RUN_END）的超时、并发与试跑外发策略。
