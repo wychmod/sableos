@@ -8,7 +8,7 @@ import java.util.List;
  * 单次运行请求。
  *
  * @param agentName 目标 Agent（Profile 名）
- * @param message 非空用户输入
+ * @param message 非空用户输入；恢复请求下不参与（由 {@code resume} 标识）
  * @param outputFormat stdout 输出模式
  * @param timeout 总执行预算
  * @param sessionId 可选复用会话；null 表示新建独立会话
@@ -16,6 +16,8 @@ import java.util.List;
  * @param cost 055：是否估算费用；{@code null} 表示跟随部署默认（{@code sableos.run.cost.enabled}）， {@code
  *     Boolean.TRUE} / {@code FALSE} 来自 CLI 的 {@code --cost} / {@code --no-cost}
  * @param skills 051：本轮点名的已绑定 Skill 名（绑定目录名，去重保序）；空表 = 模型自主选择
+ * @param resume 057：为真表示这不是一次新任务，而是「恢复被中断的运行」——此时 {@code message} 不参与
+ * @param resumeRunId 057：恢复目标（被中断的原运行标识）；{@code resume} 为假时忽略
  */
 public record SingleRunRequest(
     String agentName,
@@ -25,7 +27,9 @@ public record SingleRunRequest(
     String sessionId,
     String operatorId,
     Boolean cost,
-    List<String> skills) {
+    List<String> skills,
+    boolean resume,
+    String resumeRunId) {
 
   /** 消息长度上限，与 API 约束一致。 */
   public static final int MAX_MESSAGE_CHARS = 32768;
@@ -45,7 +49,7 @@ public record SingleRunRequest(
     skills = (skills == null) ? List.of() : List.copyOf(skills);
   }
 
-  /** 033 / 051 合并前的 6 参兼容构造：费用跟随部署默认、不点名任何 Skill（既有调用方零改动）。 */
+  /** 033 / 051 / 055 / 057 合并前的 6 参兼容构造：费用跟随部署默认、不点名 Skill、不是恢复。 */
   public SingleRunRequest(
       String agentName,
       String message,
@@ -53,10 +57,20 @@ public record SingleRunRequest(
       Duration timeout,
       String sessionId,
       String operatorId) {
-    this(agentName, message, outputFormat, timeout, sessionId, operatorId, null, List.of());
+    this(
+        agentName,
+        message,
+        outputFormat,
+        timeout,
+        sessionId,
+        operatorId,
+        null,
+        List.of(),
+        false,
+        null);
   }
 
-  /** 055 的 7 参兼容构造：只给费用开关，不点名 Skill。 */
+  /** 055 的 7 参兼容构造：只给费用开关，不点名 Skill、不是恢复。 */
   public SingleRunRequest(
       String agentName,
       String message,
@@ -65,10 +79,43 @@ public record SingleRunRequest(
       String sessionId,
       String operatorId,
       Boolean cost) {
-    this(agentName, message, outputFormat, timeout, sessionId, operatorId, cost, List.of());
+    this(
+        agentName,
+        message,
+        outputFormat,
+        timeout,
+        sessionId,
+        operatorId,
+        cost,
+        List.of(),
+        false,
+        null);
   }
 
-  /** 051 的 7 参兼容构造：只点名 Skill，费用跟随部署默认。 */
+  /** 055 + 051 的 8 参构造：费用开关与点名 Skill 同时给出，不是恢复。 */
+  public SingleRunRequest(
+      String agentName,
+      String message,
+      SingleRunOutputFormat outputFormat,
+      Duration timeout,
+      String sessionId,
+      String operatorId,
+      Boolean cost,
+      List<String> skills) {
+    this(
+        agentName,
+        message,
+        outputFormat,
+        timeout,
+        sessionId,
+        operatorId,
+        cost,
+        skills,
+        false,
+        null);
+  }
+
+  /** 051 的 7 参兼容构造：只点名 Skill，费用跟随部署默认、不是恢复。 */
   public SingleRunRequest(
       String agentName,
       String message,
@@ -77,7 +124,41 @@ public record SingleRunRequest(
       String sessionId,
       String operatorId,
       List<String> skills) {
-    this(agentName, message, outputFormat, timeout, sessionId, operatorId, null, skills);
+    this(
+        agentName,
+        message,
+        outputFormat,
+        timeout,
+        sessionId,
+        operatorId,
+        null,
+        skills,
+        false,
+        null);
+  }
+
+  /**
+   * 057：构造一次恢复请求。
+   *
+   * @param agentName Agent 名（由恢复计划推导，调用方不要自行猜测）
+   * @param resumeRunId 被中断的原运行标识
+   * @param outputFormat 输出模式
+   * @param operatorId 本地操作者标识
+   * @return 恢复请求
+   */
+  public static SingleRunRequest resumeOf(
+      String agentName, String resumeRunId, SingleRunOutputFormat outputFormat, String operatorId) {
+    return new SingleRunRequest(
+        agentName,
+        null,
+        outputFormat,
+        DEFAULT_TIMEOUT,
+        null,
+        operatorId,
+        null,
+        List.of(),
+        true,
+        resumeRunId);
   }
 
   /** 本次请求是否要估算费用：显式值优先，未指定时为 {@code false}（由装配层用部署默认补齐）。 */
@@ -93,6 +174,13 @@ public record SingleRunRequest(
    * @return 校验通过返回 null，否则返回公开错误
    */
   public SingleRunError stageOneInputError() {
+    if (resume) {
+      // 恢复不需要新输入：message 为空是正常的，--resume 与 --message 的互斥由 CLI 阶段 A 拦。
+      if (timeout.isNegative() || timeout.isZero()) {
+        return new SingleRunError(SingleRunError.INVALID_ARGUMENT, "timeout 必须大于 0 秒");
+      }
+      return null;
+    }
     if (message == null || message.isBlank()) {
       return new SingleRunError(SingleRunError.EMPTY_INPUT, "输入不能为空");
     }

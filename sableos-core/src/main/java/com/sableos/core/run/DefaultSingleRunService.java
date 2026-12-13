@@ -42,6 +42,9 @@ public final class DefaultSingleRunService implements SingleRunService {
   private static final String OPERATOR_PREFIX = "local:";
   private static final int ERROR_LIMIT = 512;
 
+  /** 057：恢复运行的入口名（`runs.entry_point` 列宽 32，取值保持短小）。 */
+  static final String RESUME_ENTRY_POINT = "cli_resume";
+
   /** 035：RUN_TERMINAL 负载里的摘要键（协调器与 CLI 终态增强共用同一字面量）。 */
   private static final String PAYLOAD_SUMMARY = "summary";
 
@@ -69,6 +72,17 @@ public final class DefaultSingleRunService implements SingleRunService {
 
   /** 051：Skill 绑定解析；null 时点名的 Skill 一律 fail-closed 拒绝（轻量上下文不静默放行）。 */
   private final com.sableos.core.context.ContextLoader contextLoader;
+
+  /**
+   * 057：恢复编排的结果承载。
+   *
+   * <p>用可变引用而不是换接口返回类型：{@code SingleRunService.execute} 的签名是 033 的公开契约，改动它会让所有既有调用方与测试
+   * 一起改。恢复分支只替换「这一次 execute 的输入来源」，输出形状完全不变。
+   */
+  private volatile com.sableos.core.checkpoint.RunResumePlanner resumePlanner;
+
+  /** 057：快照写入口（恢复交接需要往原运行的快照链上记一笔）；null 时恢复整体不可用。 */
+  private volatile com.sableos.core.checkpoint.RunCheckpointService checkpointService;
 
   public DefaultSingleRunService(
       ProfileRegistry profileRegistry,
@@ -231,12 +245,40 @@ public final class DefaultSingleRunService implements SingleRunService {
     this.contextLoader = contextLoader;
   }
 
+  /**
+   * 057：安装恢复编排器。
+   *
+   * <p>未安装时 {@code SingleRunRequest.resume()} 为真的请求会被拒绝（{@code RESUME_UNAVAILABLE}），绝不静默按新任务执行——那会
+   * 在用户以为「接着跑」时重新派发全部工具。
+   *
+   * @param planner 恢复编排器；null 时清除
+   */
+  public void installResumePlanner(com.sableos.core.checkpoint.RunResumePlanner planner) {
+    this.resumePlanner = planner;
+  }
+
+  /**
+   * 057：安装快照写入口（恢复交接时往原运行的快照链上记一笔）。
+   *
+   * @param service 快照服务；null 时恢复交接不写记录（恢复仍可进行，只是少了「同一任务不可恢复两次」这层保护）
+   */
+  @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：service 是装配根注入的共享协作者，安装共享同一引用正是意图；本类不返回它，也不暴露其内部集合。" + "撤销条件：新增暴露该字段的 getter。")
+  public void installCheckpointService(com.sableos.core.checkpoint.RunCheckpointService service) {
+    this.checkpointService = service;
+  }
+
   @Override
   public SingleRunOutput execute(
       SingleRunRequest request,
       CancellationToken externalCancellation,
       Consumer<RunEvent> eventListener) {
     Objects.requireNonNull(request, "request 不能为空");
+    if (request.resume()) {
+      return executeResume(request, externalCancellation, eventListener);
+    }
     Instant now = clock.instant();
     SingleRunError stageA = request.stageOneInputError();
     if (stageA != null) {
@@ -313,6 +355,118 @@ public final class DefaultSingleRunService implements SingleRunService {
     }
   }
 
+  /**
+   * 057：恢复分支。
+   *
+   * <p>顺序：先规划（只读，逐项拒绝）→ 记下原运行的快照链归属 → 用**新 runId** 受理一次运行（原运行可能已是终态，不能复用它的行）→ 走与正常运行相同的 {@link
+   * #drive} 收尾。已确认工具不重放靠两层：会话里已经有结果（模型看得到），以及 {@code ToolExecutor} 的逐调用拦截。
+   *
+   * @return 终态视图；任何前置拒绝返回 {@code REJECTED}（退出码 2）且不产生会话、运行或审计行
+   */
+  private SingleRunOutput executeResume(
+      SingleRunRequest request,
+      CancellationToken externalCancellation,
+      Consumer<RunEvent> eventListener) {
+    com.sableos.core.checkpoint.RunResumePlanner planner = resumePlanner;
+    if (planner == null) {
+      return rejected(request.agentName(), SingleRunError.RESUME_UNAVAILABLE, "本次部署未启用断点续执行");
+    }
+    com.sableos.core.checkpoint.RunResumePlanner.Result planned =
+        planner.plan(request.resumeRunId());
+    if (planned instanceof com.sableos.core.checkpoint.RunResumePlanner.Rejected denial) {
+      return rejected(request.agentName(), denial.code(), denial.message());
+    }
+    com.sableos.core.checkpoint.RunResumePlanner.Planned plan =
+        (com.sableos.core.checkpoint.RunResumePlanner.Planned) planned;
+    // Agent 名只能取自原运行记录：CLI 的 --resume 不要求 --agent（阶段 A 没有存储可查），
+    // 若沿用请求里可能为空的 agentName，受理时会拿不到 Profile。
+    String agentName =
+        plan.originalRecord() == null || plan.originalRecord().profileName() == null
+            ? request.agentName()
+            : plan.originalRecord().profileName();
+    Duration budget =
+        plan.remainingBudgetMs() > 0L
+            ? Duration.ofMillis(plan.remainingBudgetMs())
+            : request.timeout();
+    CancellationToken cancellation =
+        externalCancellation == null ? new CancellationToken() : externalCancellation;
+    try (TraceContext.Scope trace = TraceContext.openRoot(TraceContext.CHANNEL_CLI_RUN)) {
+      String owner =
+          plan.originalRecord() == null || plan.originalRecord().ownerPrincipalId() == null
+              ? OPERATOR_PREFIX + request.operatorId()
+              : plan.originalRecord().ownerPrincipalId();
+      SingleRunRequest resumed =
+          new SingleRunRequest(
+              agentName,
+              null,
+              request.outputFormat(),
+              budget,
+              plan.session().id(),
+              request.operatorId(),
+              request.cost(),
+              request.skills(),
+              true,
+              plan.originalRunId());
+      String runId;
+      try {
+        runId =
+            runCoordinator.accept(
+                new RunCoordinator.Request(
+                    plan.session().id(),
+                    agentName,
+                    RESUME_ENTRY_POINT,
+                    RunMode.NORMAL,
+                    owner,
+                    trace.traceId(),
+                    budget,
+                    null));
+      } catch (SessionBusyException busy) {
+        return rejected(agentName, SingleRunError.SESSION_BUSY, busy.getMessage());
+      }
+      // 057：先把已确认进度继承给新运行——重放拦截按「当前运行」判定，不继承就会把已完成的写入再执行一次。
+      inheritProgress(plan.originalRunId(), runId);
+      // 057：把「恢复接手」记到原运行的快照链上，之后同一个 --resume 会被判为已有确定结论而拒绝（双恢复防重放）。
+      recordResumeHandoff(plan, runId);
+      return drive(
+          runId, plan.session(), resumed, List.of(), cancellation, eventListener, trace.traceId());
+    }
+  }
+
+  /**
+   * 把原运行的已确认进度继承给新运行。
+   *
+   * <p>继承失败不阻断恢复（只是少了一层防重放），但必须让恢复继续——宁可冒多执行一次的风险，也不能让用户卡在无法恢复的门口。
+   */
+  private void inheritProgress(String originalRunId, String runId) {
+    com.sableos.core.checkpoint.RunCheckpointService service = checkpointService;
+    if (service == null) {
+      return;
+    }
+    try {
+      service.inheritProgress(runId, originalRunId);
+    } catch (RuntimeException failure) {
+      LOG.warn("已确认进度继承失败（不阻断恢复）：originalRunId={}", safeDetail(originalRunId));
+    }
+  }
+
+  /**
+   * 在原运行的快照链上记一条收尾快照，声明「已由 runId 接手恢复」。
+   *
+   * <p>写失败只记日志：它保护的是「同一个中断任务不会被恢复两次」，而恢复本身必须继续——因此失败时宁可少一层保护，也不阻断用户。
+   */
+  private void recordResumeHandoff(
+      com.sableos.core.checkpoint.RunResumePlanner.Planned plan, String runId) {
+    com.sableos.core.checkpoint.RunCheckpointService service = checkpointService;
+    if (service == null) {
+      return;
+    }
+    try {
+      service.markResumed(plan.originalRunId(), runId);
+    } catch (RuntimeException failure) {
+      LOG.warn("恢复交接快照写入失败（不阻断恢复）：originalRunId={}", safeDetail(plan.originalRunId()));
+    }
+  }
+
   private SingleRunOutput drive(
       String runId,
       Session session,
@@ -335,9 +489,12 @@ public final class DefaultSingleRunService implements SingleRunService {
         }
         try (RunContext.Scope ignored = RunContext.open(runCoordinator.context(runId))) {
           // 051：点名只在「本轮」生效——挂到本次运行的 RunContext 上，运行结束随作用域一起失效。
-          // 必须在 agentService.process 之前设置（提示在 process 内部组装）。
+          // 必须在 agentService.process 之前设置（提示在 process 内部组装）；恢复分支不带点名。
           markSelectedSkills(selectedSkills);
-          reply = agentService.process(session, request.message());
+          reply =
+              request.resume()
+                  ? agentService.resumeFromCheckpoint(session, runId)
+                  : agentService.process(session, request.message());
         }
       } catch (RuntimeException failure) {
         RunRecord current = runCoordinator.find(runId).orElse(null);

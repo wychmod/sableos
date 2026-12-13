@@ -234,6 +234,9 @@ public final class AgentService {
       }
       if (queued) {
         runCoordinator.bindWorker(RunContext.current().runId(), Thread.currentThread());
+        // 057：把会话快照交给协调器。受理（activate）时还拿不到 Session，此刻补登记，
+        // 后续的工具边界与终态快照才有「原任务 / 消息数 / 待办」可写。
+        runCoordinator.bindCheckpointSession(RunContext.current().runId(), session);
       }
       ProfileContext.set(profile);
       try (TraceContext.Scope ignored = TraceContext.openIfAbsent();
@@ -273,6 +276,73 @@ public final class AgentService {
     }
     notifyMemoryExtraction(session, profile, runId);
     return reply;
+  }
+
+  /**
+   * 057：从断点快照续跑同一运行（恢复入口调用）。
+   *
+   * <p>与 {@link #process} 共用同一条 {@code runLocked} 链路（同样的条纹锁、存储刷新、{@code ProfileContext}、 {@link
+   * TraceContext}），只把「append 新用户消息再从头跑」换成「接在已有历史后面继续跑」——已确认的工具结果因此不会被重放。
+   *
+   * <p>调用方（{@code DefaultSingleRunService} 的恢复分支）负责受理新运行并把 {@link RunContext} 装好；本方法不自行受理、不改终态，
+   * 终态仍由 {@code runCoordinator.complete(...)} 写一次。
+   *
+   * @param session 已并入历史尾部的会话
+   * @param runId 本次恢复运行标识（新 runId，与原运行的关联记录在快照链上）
+   * @return 最终答复文本
+   * @throws IllegalArgumentException 会话声明的 Agent 未在注册表登记
+   */
+  public String resumeFromCheckpoint(Session session, String runId) {
+    RunContext context = RunContext.current();
+    if (context == null) {
+      throw new IllegalArgumentException("恢复运行缺少运行上下文");
+    }
+    boolean queued = runCoordinator != null;
+    try {
+      Profile profile = profileRegistry.get(session.profileName());
+      if (profile == null) {
+        throw new IllegalArgumentException("未注册的 Agent：" + session.profileName());
+      }
+      Lock lock = lockFor(session.id());
+      if (!acquire(lock, queued)) {
+        return "";
+      }
+      try {
+        refreshFromStore(session);
+        if (queued && !runCoordinator.markRunning(runId)) {
+          return "";
+        }
+        if (queued) {
+          runCoordinator.bindWorker(runId, Thread.currentThread());
+          runCoordinator.bindCheckpointSession(runId, session);
+        }
+        ProfileContext.set(profile);
+        try (TraceContext.Scope ignored = TraceContext.openIfAbsent();
+            TraceContext.Scope business =
+                TraceContext.attachBusiness(session.id(), profile.name(), session.channel())) {
+          ReActLoop.ReActOutcome.Finished finished = reActLoop.resumeFromHistory(session, profile);
+          String reply = finished.reply();
+          if (cancelledOrExpired()) {
+            runCoordinator.convergeFromToken(runId);
+            return reply == null ? "" : reply;
+          }
+          sessionStore.save(session);
+          runCoordinator.complete(runId, finished.stopReason(), finished.detail());
+          notifyMemoryExtraction(session, profile, runId);
+          return reply;
+        } finally {
+          ProfileContext.clear();
+        }
+      } finally {
+        lock.unlock();
+      }
+    } catch (RunCancelledException | RunTimedOutException stopped) {
+      runCoordinator.convergeFromToken(runId);
+      return "";
+    } catch (RuntimeException error) {
+      runCoordinator.fail(runId, error);
+      throw error;
+    }
   }
 
   /**

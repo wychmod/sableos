@@ -39,9 +39,20 @@ public class RunConfiguration {
     return new RunEventBus(properties.subscriberQueueCapacity());
   }
 
+  /**
+   * 运行存储。
+   *
+   * <p>057：传入快照存储，启动对账时才能分辨「有最新快照、可尝试恢复」与「确实丢在现场」——前者保留快照并在 {@code error_message} 标 {@code
+   * RECOVERABLE=UNKNOWN}，后者维持既有口径。用 {@code ObjectProvider} 可选注入：存储模块自身的 Spring 切片上下文没有这个 Bean，此时退化为
+   * 018 的原始行为。
+   */
   @Bean
-  public RunStore runStore(RunRepository repository) {
-    return new JpaRunStore(repository);
+  public RunStore runStore(
+      RunRepository repository,
+      org.springframework.beans.factory.ObjectProvider<
+              com.sableos.core.checkpoint.RunCheckpointStore>
+          checkpointStore) {
+    return new JpaRunStore(repository, checkpointStore.getIfAvailable());
   }
 
   @Bean

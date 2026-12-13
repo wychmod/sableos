@@ -28,7 +28,17 @@ class SkillOptionParsingTest {
 
   private static RunCommand.StageA validate(List<String> skills) {
     return RunCommand.validateStageA(
-        "agent", "hi", false, null, "json", InputStream.nullInputStream(), DEFAULT, MAX, skills);
+        "agent",
+        "hi",
+        false,
+        null,
+        null,
+        null,
+        "json",
+        InputStream.nullInputStream(),
+        DEFAULT,
+        MAX,
+        skills);
   }
 
   @Test
@@ -54,6 +64,8 @@ class SkillOptionParsingTest {
             command.agent,
             command.message,
             command.stdin,
+            null,
+            null,
             command.timeoutSeconds,
             command.output,
             InputStream.nullInputStream(),
@@ -116,6 +128,8 @@ class SkillOptionParsingTest {
             "agent",
             "hi",
             false,
+            null,
+            null,
             30,
             "jsonl",
             new ByteArrayInputStream(new byte[0]),

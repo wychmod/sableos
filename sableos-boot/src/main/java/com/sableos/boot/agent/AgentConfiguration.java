@@ -76,6 +76,11 @@ public class AgentConfiguration {
    * 提供，只是空目录下所有调用都会判「未定价」并给出原因。
    *
    * <p>051：注入 {@code ContextLoader} 做 {@code --skill} 的绑定校验（与 028/031 同一套绑定解析）。
+   *
+   * <p>057：恢复编排器与快照服务在这里补装（{@code installResumePlanner} / {@code
+   * installCheckpointService}）。不用构造参数，是因为 {@code DefaultSingleRunService} 已有 035
+   * 的两套构造器，再加两个可选依赖会让「哪个重载装配了什么」变得不可读；补装则保证未装配时 {@code --resume} 明确返回 {@code
+   * RESUME_UNAVAILABLE}，而不是静默按新任务跑。
    */
   @Bean
   public SingleRunService singleRunService(
@@ -89,20 +94,26 @@ public class AgentConfiguration {
       Clock clock,
       ObjectProvider<com.sableos.core.cost.RunCostEstimator> costEstimator,
       @Value("${sableos.run.cost.enabled:false}") boolean costEnabled,
-      ContextLoader contextLoader) {
-    return new DefaultSingleRunService(
-        profileRegistry,
-        sessionManager,
-        agentService,
-        runCoordinator,
-        runEventBus,
-        runAuditReader,
-        new com.sableos.core.run.AuditRunSummaryReader(runAuditReader),
-        sensitiveDataSanitizer,
-        clock,
-        costEstimator.getIfAvailable(),
-        costEnabled,
-        contextLoader);
+      ContextLoader contextLoader,
+      ObjectProvider<com.sableos.core.checkpoint.RunResumePlanner> resumePlanner,
+      ObjectProvider<com.sableos.core.checkpoint.RunCheckpointService> checkpointService) {
+    DefaultSingleRunService service =
+        new DefaultSingleRunService(
+            profileRegistry,
+            sessionManager,
+            agentService,
+            runCoordinator,
+            runEventBus,
+            runAuditReader,
+            new com.sableos.core.run.AuditRunSummaryReader(runAuditReader),
+            sensitiveDataSanitizer,
+            clock,
+            costEstimator.getIfAvailable(),
+            costEnabled,
+            contextLoader);
+    service.installResumePlanner(resumePlanner.getIfAvailable());
+    service.installCheckpointService(checkpointService.getIfAvailable());
+    return service;
   }
 
   /** Agent 目录的文件读写（第 30 节）：工作区根跟随 {@code workspace.root}，与 agents / skills / SQLite 同一解析结果。 */

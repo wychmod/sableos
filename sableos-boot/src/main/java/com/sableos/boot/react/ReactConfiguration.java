@@ -138,7 +138,12 @@ public class ReactConfiguration {
         contextBudgetProperties.diagnosticsEnabled());
   }
 
-  /** 021：执行期授权交集。022 起再接入审批目标解析、沙箱预检与执行阶段 CAS。 */
+  /**
+   * 021：执行期授权交集。022 起再接入审批目标解析、沙箱预检与执行阶段 CAS。
+   *
+   * <p>057：可选注入快照服务，在工具真正执行前 / 结果回填后写 {@code PRE_TOOL} / {@code POST_TOOL_RESULT}。用 {@code
+   * ObjectProvider} 是因为只跑 ReAct 循环的轻量切片没有这个 Bean，此时执行语义与 043 逐项一致。
+   */
   @Bean
   public ToolExecutor toolExecutor(
       ToolCatalog toolCatalog,
@@ -154,7 +159,10 @@ public class ReactConfiguration {
       com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
       com.sableos.core.hook.LifecycleHookEngine lifecycleHookEngine,
       com.sableos.core.preflight.PreflightToolGate preflightToolGate,
-      com.sableos.core.tool.ToolPreExecutionGuard toolPreExecutionGuard) {
+      com.sableos.core.tool.ToolPreExecutionGuard toolPreExecutionGuard,
+      org.springframework.beans.factory.ObjectProvider<
+              com.sableos.core.checkpoint.RunCheckpointService>
+          checkpointService) {
     return new ToolExecutor(
         toolCatalog,
         toolInvocationAuditor,
@@ -169,7 +177,8 @@ public class ReactConfiguration {
         taskWorkspaceStore,
         lifecycleHookEngine,
         preflightToolGate,
-        toolPreExecutionGuard);
+        toolPreExecutionGuard,
+        checkpointService.getIfAvailable());
   }
 
   /** 021：单轮工具并行调度器（连续只读有界并发 + 写屏障 + 原序回填 + 取消门禁）。 */

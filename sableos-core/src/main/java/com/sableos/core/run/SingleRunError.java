@@ -26,4 +26,16 @@ public record SingleRunError(String code, String message) {
   public static final String EXECUTION_FAILED = "EXECUTION_FAILED";
   public static final String RUN_TIMED_OUT = "RUN_TIMED_OUT";
   public static final String RUN_CANCELLED = "RUN_CANCELLED";
+
+  /** 057：恢复相关。{@code RESUME_UNAVAILABLE} 表示本次部署未启用断点续执行。 */
+  public static final String RESUME_UNAVAILABLE = "RESUME_UNAVAILABLE";
+
+  /** 057：恢复被现场校验拦下（原因码见 message 前缀）。 */
+  public static final String RESUME_BLOCKED = "RESUME_BLOCKED";
+
+  /** 057：恢复目标运行不存在。 */
+  public static final String RUN_NOT_FOUND = "RUN_NOT_FOUND";
+
+  /** 057：会话里找不到可续跑的原任务消息。 */
+  public static final String RESUME_NO_USER_MESSAGE = "RESUME_NO_USER_MESSAGE";
 }
