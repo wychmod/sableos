@@ -641,7 +641,8 @@ public final class RunCheckpointService {
             effective,
             remainingBudgetMs,
             TaskWorkspaceContext.current(),
-            null);
+            null,
+            ConfigFingerprint.of(com.sableos.core.profile.ProfileContext.current()));
     RunCheckpoint checkpoint =
         new RunCheckpoint(
             CheckpointIds.newCheckpointId(),

@@ -373,7 +373,7 @@ public final class PreflightServiceImpl implements PreflightService {
    *
    * <p>刻意放在外层类：findsecbugs 对内嵌类经外层字段调用脱敏器的净化链不追（同文件 {@code :276} 的外层写法可过， 内嵌类同一写法会被判 {@code
    * CRLF_INJECTION_LOGS}）。净化本身仍由 {@link SensitiveDataSanitizer#sanitizeForLog}
-   * 完成，这里保持调用形态与同文件其余日志一致。
+   * 完成，这里保持调用形态与同文件其余日志一致；不依赖方法级抑制。
    */
   private void logPersistFailure(String runId, RuntimeException failure) {
     LOG.warn(

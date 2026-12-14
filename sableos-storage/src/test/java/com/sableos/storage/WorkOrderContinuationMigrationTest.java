@@ -73,13 +73,15 @@ class WorkOrderContinuationMigrationTest {
   }
 
   @Test
-  @DisplayName("V21 在 V20 之上跑通：历史表最高版本为 21，work_orders 含 source_work_order_id")
+  @DisplayName("V21 在 V20 之上跑通：历史表已应用 21，work_orders 含 source_work_order_id")
   void migratesToV21() {
     List<String> versions =
         jdbc.queryForList(
             "select version from flyway_schema_history where success = 1 order by installed_rank",
             String.class);
-    assertThat(versions).last().isEqualTo("21");
+    // 不断言「最后一条是 21」：更高版本（如 057 的 V22、后续 feature 的迁移）合法地排在它后面。
+    // 这条用例要证明的是「V21 在既有链路上真的跑过」，而不是「V21 永远是最高版本」。
+    assertThat(versions).contains("21");
     assertThat(versions).startsWith("1", "2", "3");
 
     List<String> columns =

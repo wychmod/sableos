@@ -23,28 +23,60 @@ public enum ToolActionSideEffect {
   /** 未声明或未知来源的工具：保守按「可能改过东西」处理。 */
   UNKNOWN;
 
+  /** 内置命令工具名（057 起与 {@code ShellTools} 的注册名一致）。 */
+  static final String SHELL_TOOL_NAME = "shell";
+
+  /** 内置通知工具名。 */
+  static final String NOTIFY_TOOL_NAME = "notify";
+
   /**
-   * 由 021 的工具执行属性推导副作用类别。
+   * 由工具名与执行属性推导副作用类别。
    *
-   * <p>只读 → {@link #NONE}；{@code EXTERNAL_NOTIFY} → {@link #NOTIFY}；{@code WRITE} → {@link
-   * #FILE_WRITE} （文件与会话状态都算，恢复时两者都需核对）；其余（含未声明）→ {@link #UNKNOWN}。
+   * <p><b>为什么必须看工具名</b>：021 的 {@code SideEffectClass} 只有 READ_ONLY / WRITE / EXTERNAL_NOTIFY /
+   * UNKNOWN 四值， 内置 {@code shell} 声明的是 {@code WRITE}——只看属性会把「跑了脚本」误记成「改了文件」，恢复时按错误的核对方法去比文件内容。
+   * 工具名是本规格能拿到的唯一区分依据，因此先按名识别再回落属性。
    *
+   * <p>只读 → {@link #NONE}；{@code shell} → {@link #SHELL}；{@code notify} 或 {@code EXTERNAL_NOTIFY} →
+   * {@link #NOTIFY}；{@code WRITE} → {@link #FILE_WRITE}（文件与会话状态都算，恢复时两者都需核对）；其余（含未声明） → {@link
+   * #UNKNOWN}。
+   *
+   * @param toolName 工具名（可为 null）
    * @param attributes 工具执行属性；null 时按 {@link #UNKNOWN}
    * @return 对应副作用类别
    */
-  public static ToolActionSideEffect fromAttributes(
-      com.sableos.core.tool.ToolExecutionAttributes attributes) {
+  public static ToolActionSideEffect of(
+      String toolName, com.sableos.core.tool.ToolExecutionAttributes attributes) {
     if (attributes == null) {
       return UNKNOWN;
     }
     if (attributes.readOnly()) {
       return NONE;
     }
+    if (SHELL_TOOL_NAME.equals(toolName)) {
+      return SHELL;
+    }
+    if (NOTIFY_TOOL_NAME.equals(toolName)) {
+      return NOTIFY;
+    }
     return switch (attributes.sideEffectClass()) {
       case EXTERNAL_NOTIFY -> NOTIFY;
       case WRITE -> FILE_WRITE;
       default -> UNKNOWN;
     };
+  }
+
+  /**
+   * 由 021 的工具执行属性推导副作用类别（不看工具名）。
+   *
+   * <p>保留它是为了兼容只看属性的调用方；**恢复核对必须用 {@link #of(String,
+   * com.sableos.core.tool.ToolExecutionAttributes)}**，否则 {@code shell} 会被误判成 {@link #FILE_WRITE}。
+   *
+   * @param attributes 工具执行属性；null 时按 {@link #UNKNOWN}
+   * @return 对应副作用类别
+   */
+  public static ToolActionSideEffect fromAttributes(
+      com.sableos.core.tool.ToolExecutionAttributes attributes) {
+    return of(null, attributes);
   }
 
   /**

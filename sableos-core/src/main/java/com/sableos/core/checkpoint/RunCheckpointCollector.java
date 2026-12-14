@@ -61,6 +61,34 @@ public final class RunCheckpointCollector {
       long remainingActiveBudgetMs,
       TaskWorkspace workspace,
       CheckpointPayload.ApprovalBindingSummary approval) {
+    return collect(
+        session,
+        todos,
+        pending,
+        confirmed,
+        actions,
+        remainingActiveBudgetMs,
+        workspace,
+        approval,
+        null);
+  }
+
+  /**
+   * 采集一份快照载荷，并记录 058 的配置指纹。
+   *
+   * @param configFingerprint 当前 Agent 与模型配置的规范化指纹；null 表示本次装配无从得知（读取侧按「未记录」处理）
+   * @return 已脱敏的载荷
+   */
+  public CheckpointPayload collect(
+      Session session,
+      List<SessionTodoItem> todos,
+      List<CheckpointPayload.PendingToolCall> pending,
+      List<CheckpointPayload.ConfirmedResult> confirmed,
+      List<ToolActionState> actions,
+      long remainingActiveBudgetMs,
+      TaskWorkspace workspace,
+      CheckpointPayload.ApprovalBindingSummary approval,
+      String configFingerprint) {
     List<SessionMessage> messages = session == null ? List.of() : session.messages();
     List<CheckpointPayload.ConfirmedResult> trimmed = trimConfirmed(confirmed);
     boolean truncated = confirmed != null && trimmed.size() < confirmed.size();
@@ -80,7 +108,8 @@ public final class RunCheckpointCollector {
         remainingActiveBudgetMs,
         workspace == null ? null : workspace.workspaceId(),
         approval,
-        truncated);
+        truncated,
+        configFingerprint);
   }
 
   /**
@@ -216,7 +245,7 @@ public final class RunCheckpointCollector {
       ToolExecutionAttributes attributes,
       ToolActionOutcome outcome) {
     return new ToolActionState(
-        toolCallId, toolName, ToolActionSideEffect.fromAttributes(attributes), outcome);
+        toolCallId, toolName, ToolActionSideEffect.of(toolName, attributes), outcome);
   }
 
   /**

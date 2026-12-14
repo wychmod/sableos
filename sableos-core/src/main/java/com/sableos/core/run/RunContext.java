@@ -46,6 +46,14 @@ public final class RunContext {
    */
   private volatile java.util.List<String> selectedSkills = java.util.List.of();
 
+  /**
+   * 058：恢复时缺结果、需要在模型可见副本里补中断说明的调用标识。
+   *
+   * <p>挂在运行上下文而不是会话上：它天生是「这一次恢复」的语义，会话历史一个字节都不改；重复恢复也不会重复补写， 因为说明是组装提示词时按标识现算的，从不落库。默认空集 = 不做任何补写（与
+   * 057 行为一致）。
+   */
+  private volatile java.util.Set<String> resumeNoticeToolCallIds = java.util.Set.of();
+
   /** 022：当前活动段起点（epoch 毫秒）。0 表示不在活动段（等待或尚未开始）。 */
   private volatile long segmentStartedAtEpochMs;
 
@@ -209,6 +217,29 @@ public final class RunContext {
   public void selectedSkills(java.util.List<String> skills) {
     this.selectedSkills =
         (skills == null || skills.isEmpty()) ? java.util.List.of() : java.util.List.copyOf(skills);
+  }
+
+  /**
+   * 058：本次恢复需要补中断说明的调用标识（不可变副本，默认空集）。
+   *
+   * @return 调用标识集合
+   */
+  public java.util.Set<String> resumeNoticeToolCallIds() {
+    return java.util.Set.copyOf(resumeNoticeToolCallIds);
+  }
+
+  /**
+   * 058：设置本次恢复需要补中断说明的调用标识。
+   *
+   * <p>传 null 或空集等价于「不补写」。调用方须在恢复受理之后、组装提示之前设置一次；运行上下文销毁即失效。
+   *
+   * @param toolCallIds 缺结果的调用标识
+   */
+  public void resumeNoticeToolCallIds(java.util.Set<String> toolCallIds) {
+    this.resumeNoticeToolCallIds =
+        (toolCallIds == null || toolCallIds.isEmpty())
+            ? java.util.Set.of()
+            : java.util.Set.copyOf(toolCallIds);
   }
 
   /** 021：当前运行的工具授权；未显式设置时返回 null（调用方按 Profile 派生）。 */
