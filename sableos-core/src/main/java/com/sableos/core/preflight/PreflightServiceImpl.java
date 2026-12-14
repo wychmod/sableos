@@ -368,6 +368,19 @@ public final class PreflightServiceImpl implements PreflightService {
     return value == null ? null : value.replaceAll("[\r\n]", "_");
   }
 
+  /**
+   * 试跑报告写盘失败的日志出口。
+   *
+   * <p>刻意放在外层类：findsecbugs 对内嵌类经外层字段调用脱敏器的净化链不追（同文件 :276 的外层写法可过， 内嵌类同一写法会被判
+   * CRLF_INJECTION_LOGS）。移到外层即消解，不依赖方法级抑制。
+   */
+  private void logPersistFailure(String runId, RuntimeException failure) {
+    LOG.warn(
+        "试跑报告扩展数据写入失败（执行继续）：runId={} error={}",
+        safe(runId),
+        sanitizer.sanitizeForLog(failure.getMessage()));
+  }
+
   /** 运行期观察口：累积计划渠道与首个正文，状态一出现就落库，运行结束时再写最终快照。 */
   private final class RecordingSink implements PreflightRuntime.Sink {
 
@@ -405,12 +418,6 @@ public final class PreflightServiceImpl implements PreflightService {
       persist();
     }
 
-    @SuppressFBWarnings(
-        value = "CRLF_INJECTION_LOGS",
-        justification =
-            "确认误报：进入日志模板的两个动态值都已被净化——runId 走 safe(...)（字面量 replaceAll(\"[\r\n]\", \"_\")），"
-                + "异常摘要走 sanitizer.sanitizeForLog(...)（脱敏后再做同一字面量净化）。"
-                + "撤销条件：改为把未净化的字符串（例如异常对象里的原始 message）直接拼进日志。")
     private void persist() {
       try {
         // 工具闸口已按契约完成脱敏与 32 KiB 截断：这里原样落库，保证报告正文与测试接收器正文一致。
@@ -419,10 +426,7 @@ public final class PreflightServiceImpl implements PreflightService {
             new PreflightDetails(List.of(), List.copyOf(dedupe(channels)), false);
         store.updateReport(runId, stored, details, clock.instant());
       } catch (RuntimeException failure) {
-        LOG.warn(
-            "试跑报告扩展数据写入失败（执行继续）：runId={} error={}",
-            safe(runId),
-            sanitizer.sanitizeForLog(failure.getMessage()));
+        logPersistFailure(runId, failure);
       }
     }
 
