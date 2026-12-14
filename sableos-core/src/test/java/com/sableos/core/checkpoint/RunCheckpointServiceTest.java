@@ -19,6 +19,12 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -228,6 +234,43 @@ class RunCheckpointServiceTest {
   }
 
   @Test
+  @DisplayName("两个进程共享同一存储时，只有一个恢复能赢下持久化认领")
+  void markResumedOnlyOneServiceWinsSharedStoreClaim() throws Exception {
+    BarrierRunCheckpointStore sharedStore = new BarrierRunCheckpointStore();
+    RunCheckpointService first =
+        new RunCheckpointService(
+            sharedStore,
+            null,
+            null,
+            new SensitiveDataSanitizer(List.of()),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            null);
+    RunCheckpointService second =
+        new RunCheckpointService(
+            sharedStore,
+            null,
+            null,
+            new SensitiveDataSanitizer(List.of()),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            null);
+    first.taskStarted(RUN_ID, SESSION_ID, session, 60_000L);
+
+    ExecutorService callers = Executors.newFixedThreadPool(2);
+    try {
+      Future<Boolean> firstClaim = callers.submit(() -> first.markResumed(RUN_ID, "run_first"));
+      Future<Boolean> secondClaim = callers.submit(() -> second.markResumed(RUN_ID, "run_second"));
+
+      assertThat(List.of(firstClaim.get(), secondClaim.get()))
+          .containsExactlyInAnyOrder(true, false);
+    } finally {
+      callers.shutdownNow();
+    }
+
+    RunCheckpoint sealed = sharedStore.findLatestByRunId(RUN_ID).orElseThrow();
+    assertThat(sealed.status()).isEqualTo(CheckpointStatus.COMPLETE);
+  }
+
+  @Test
   @DisplayName("版本冲突后收尾快照重新取号并落库，不丢 COMPLETE")
   void terminalSnapshotRetriesWithFreshVersion() {
     ConflictOnceStore conflictStore = new ConflictOnceStore();
@@ -334,6 +377,46 @@ class RunCheckpointServiceTest {
     List<ResumableRun> rows = service.listResumable(SESSION_ID);
     assertThat(rows).extracting(ResumableRun::runId).containsExactlyInAnyOrder(RUN_ID, "run_other");
     assertThat(rows).allSatisfy(row -> assertThat(row.state()).isEqualTo(ResumeState.UNKNOWN));
+  }
+
+  /** 让前两个最新快照读取都拿到 RUNNING，再放行两个独立的服务实例去竞争持久化认领。 */
+  private static final class BarrierRunCheckpointStore implements RunCheckpointStore {
+
+    private final InMemoryRunCheckpointStore delegate = new InMemoryRunCheckpointStore();
+    private final AtomicInteger initialReads = new AtomicInteger();
+    private final CountDownLatch bothInitialReads = new CountDownLatch(2);
+
+    @Override
+    public boolean append(RunCheckpoint checkpoint) {
+      return delegate.append(checkpoint);
+    }
+
+    @Override
+    public Optional<RunCheckpoint> findLatestByRunId(String runId) {
+      Optional<RunCheckpoint> latest = delegate.findLatestByRunId(runId);
+      if (initialReads.incrementAndGet() <= 2) {
+        bothInitialReads.countDown();
+        try {
+          if (!bothInitialReads.await(5, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("等待两个恢复同时读取 RUNNING 超时");
+          }
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw new IllegalStateException("等待两个恢复同时读取 RUNNING 被中断", interrupted);
+        }
+      }
+      return latest;
+    }
+
+    @Override
+    public List<RunCheckpoint> findLatestBySessionId(String sessionId) {
+      return delegate.findLatestBySessionId(sessionId);
+    }
+
+    @Override
+    public long nextVersion(String runId) {
+      return delegate.nextVersion(runId);
+    }
   }
 
   /** 第一次 COMPLETE 写入先让对手占住同一版本并返回冲突，模拟并发 append。 */

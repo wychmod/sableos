@@ -383,7 +383,7 @@ public final class RunCheckpointService {
    *
    * @param originalRunId 被中断的原运行
    * @param resumingRunId 接手恢复的新运行
-   * @return 是否认领成功；交接快照写入失败不撤销内存认领，恢复仍继续
+   * @return 是否认领成功；只有最新 COMPLETE 快照属于本次调用才为 true。交接快照写入失败且没有 COMPLETE 时保留内存认领，恢复仍继续
    */
   public boolean markResumed(String originalRunId, String resumingRunId) {
     if (!enabled() || originalRunId == null) {
@@ -396,10 +396,12 @@ public final class RunCheckpointService {
     Map<String, Object> marker = new LinkedHashMap<>();
     marker.put(MARKER_RESUMED_BY, resumingRunId);
     marker.put(MARKER_RESUMED_AT, clock.millis());
+    Map<String, Object> markerCopy = Map.copyOf(marker);
     // 认领必须在写快照之前原子完成：两个恢复都在 plan() 之后到达这里时，只能有一个拿到原运行。
-    if (handoffMarkers.putIfAbsent(originalRunId, Map.copyOf(marker)) != null) {
+    if (handoffMarkers.putIfAbsent(originalRunId, markerCopy) != null) {
       return false;
     }
+    String claimCheckpointId = CheckpointIds.newCheckpointId();
     boolean written =
         awaitWrite(
             () ->
@@ -414,11 +416,21 @@ public final class RunCheckpointService {
                     unresolvedActions(originalRunId),
                     remainingBudget(originalRunId),
                     unresolvedActions(originalRunId),
-                    null));
+                    null,
+                    claimCheckpointId));
+    RunCheckpoint latest = latestSnapshot(originalRunId);
+    if (latest != null && latest.status() == CheckpointStatus.COMPLETE) {
+      if (claimCheckpointId.equals(latest.checkpointId())) {
+        return true;
+      }
+      handoffMarkers.remove(originalRunId, markerCopy);
+      LOG.warn("恢复交接快照已由另一 COMPLETE 占先，本次认领失败：runId={}", safe(originalRunId));
+      return false;
+    }
     if (!written) {
       LOG.warn("恢复交接快照未确认落库（内存认领仍生效，阻止本进程内重复恢复）：runId={}", safe(originalRunId));
     }
-    // 返回 true 表示「认领成功」而不是「快照已落库」：写失败时仍要继续恢复，同时本次进程内不能再被第二次恢复。
+    // 没有可持久化的 COMPLETE 时保留既有口径：写失败仍继续恢复，同时本进程内不能再被第二次恢复。
     return true;
   }
 
@@ -640,6 +652,37 @@ public final class RunCheckpointService {
       long remainingBudgetMs,
       List<ToolActionState> mergedActions,
       Set<String> previouslyConfirmed) {
+    return writeSnapshot(
+        runId,
+        session,
+        kind,
+        status,
+        phase,
+        pending,
+        confirmed,
+        actions,
+        remainingBudgetMs,
+        mergedActions,
+        previouslyConfirmed,
+        null);
+  }
+
+  /**
+   * @param claimCheckpointId 恢复认领预分配的快照标识；非 null 时，其他 COMPLETE 不能被当作本次写入成功
+   */
+  private boolean writeSnapshot(
+      String runId,
+      Session session,
+      CheckpointKind kind,
+      CheckpointStatus status,
+      CheckpointTerminalPhase phase,
+      List<CheckpointPayload.PendingToolCall> pending,
+      List<CheckpointPayload.ConfirmedResult> confirmed,
+      List<ToolActionState> actions,
+      long remainingBudgetMs,
+      List<ToolActionState> mergedActions,
+      Set<String> previouslyConfirmed,
+      String claimCheckpointId) {
     List<ToolActionState> effective =
         mergedActions != null ? mergedActions : mergeActions(runId, actions, previouslyConfirmed);
     CheckpointPayload payload =
@@ -654,7 +697,8 @@ public final class RunCheckpointService {
             null,
             ConfigFingerprint.of(com.sableos.core.profile.ProfileContext.current()),
             snapshotGrant(runId));
-    String checkpointId = CheckpointIds.newCheckpointId();
+    String checkpointId =
+        claimCheckpointId == null ? CheckpointIds.newCheckpointId() : claimCheckpointId;
     String sessionId = sessionIdOf(session, runId);
     java.time.Instant createdAt = clock.instant();
     for (int attempt = 1; attempt <= MAX_SNAPSHOT_APPEND_ATTEMPTS; attempt++) {
@@ -675,7 +719,7 @@ public final class RunCheckpointService {
       }
       if (status == CheckpointStatus.COMPLETE && latestStatus(runId) == CheckpointStatus.COMPLETE) {
         // 并发的另一条终态已经赢下唯一 COMPLETE：本次收尾无需再写，且不能把「已有最终快照」报成未保存。
-        return true;
+        return claimCheckpointId == null;
       }
       LOG.debug(
           "快照未写入（版本冲突或已有终态），准备重新取号：runId={} version={} attempt={}", safe(runId), version, attempt);
@@ -926,8 +970,13 @@ public final class RunCheckpointService {
   }
 
   private CheckpointStatus latestStatus(String runId) {
+    RunCheckpoint latest = latestSnapshot(runId);
+    return latest == null ? null : latest.status();
+  }
+
+  private RunCheckpoint latestSnapshot(String runId) {
     try {
-      return store.findLatestByRunId(runId).map(RunCheckpoint::status).orElse(null);
+      return store.findLatestByRunId(runId).orElse(null);
     } catch (RuntimeException failure) {
       return null;
     }
