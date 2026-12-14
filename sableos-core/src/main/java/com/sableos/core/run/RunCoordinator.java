@@ -9,6 +9,7 @@ import com.sableos.core.interaction.SuspendedRunState;
 import com.sableos.core.provider.ProviderFailureException;
 import com.sableos.core.recovery.ProviderRecoveryAbortException;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.tool.ToolGrant;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -260,7 +261,24 @@ public final class RunCoordinator implements AutoCloseable {
    * 以便幂等冲突时零子运行、零额外执行）。为空时按既有规则生成。
    */
   public String accept(Request request, String explicitRunId) {
+    return accept(request, explicitRunId, null);
+  }
+
+  /**
+   * 受理一次运行，并在激活（含 TASK_START 快照）前设置本次运行的工具授权。
+   *
+   * <p>058：授权必须随运行上下文一起就绪，不能让第一份快照读到调用方线程的 RunContext 或回落到 Profile 全量。
+   *
+   * @param request 受理参数
+   * @param explicitRunId 调用方给定的运行标识；空时生成
+   * @param toolGrant 本次运行实际生效的授权；null 表示沿用既有回落规则
+   * @return 运行标识
+   */
+  public String accept(Request request, String explicitRunId, ToolGrant toolGrant) {
     PreparedRun prepared = prepare(request, explicitRunId);
+    if (toolGrant != null) {
+      prepared.run.context.toolGrant(toolGrant);
+    }
     activate(prepared);
     return prepared.runId();
   }
@@ -618,6 +636,12 @@ public final class RunCoordinator implements AutoCloseable {
 
   public RunContext context(String runId) {
     return required(runId).context;
+  }
+
+  /** 当前活跃运行的上下文；不存在时返回 null（供快照等旁路读取，不改变既有 {@link #context(String)} 的强校验）。 */
+  public RunContext contextOrNull(String runId) {
+    ActiveRun run = runId == null ? null : active.get(runId);
+    return run == null ? null : run.context;
   }
 
   /**

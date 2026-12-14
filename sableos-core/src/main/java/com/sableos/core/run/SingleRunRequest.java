@@ -183,7 +183,7 @@ public record SingleRunRequest(
         agentName,
         null,
         outputFormat,
-        DEFAULT_TIMEOUT,
+        Duration.ZERO,
         null,
         operatorId,
         null,
@@ -213,9 +213,7 @@ public record SingleRunRequest(
   public SingleRunError stageOneInputError() {
     if (resume) {
       // 恢复不需要新输入：message 为空是正常的，--resume 与 --message 的互斥由 CLI 阶段 A 拦。
-      if (timeout.isNegative() || timeout.isZero()) {
-        return new SingleRunError(SingleRunError.INVALID_ARGUMENT, "timeout 必须大于 0 秒");
-      }
+      // 预算只能取原快照的 remainingActiveBudgetMs；timeout 是占位值，不能用默认值覆盖已耗尽的预算。
       return null;
     }
     if (message == null || message.isBlank()) {

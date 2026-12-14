@@ -247,14 +247,33 @@ class EvalRunnerTest {
             null,
             EvalQuestion.DEFAULT_TIMEOUT_MS);
 
-    EvalQuestionResult result =
-        runner((session, prompt) -> "x", new EvalTestSupport.StubAuditReader())
-            .run(plan(List.of(question)))
-            .find("boot-main-class");
+    EvalTestSupport.MemoryRunStore runs = new EvalTestSupport.MemoryRunStore();
+    EvalTestSupport.MemorySessionManager sessions = new EvalTestSupport.MemorySessionManager();
+    EvalTestSupport.TempWorkspaceService workspaces =
+        new EvalTestSupport.TempWorkspaceService(tempRoot.resolve("ws-fixture-failure"));
+    DefaultEvalRunner runner =
+        new DefaultEvalRunner(
+            registry(),
+            null,
+            sessions,
+            null,
+            coordinator(runs),
+            new EvalTestSupport.StubAuditReader(),
+            workspaces,
+            null,
+            path -> true,
+            new SensitiveDataSanitizer(List.of()),
+            (session, prompt) -> "x",
+            CLOCK);
+    EvalQuestionResult result = runner.run(plan(List.of(question))).find("boot-main-class");
 
     assertThat(result.status()).isEqualTo(EvalStatus.ERROR);
     assertThat(result.runId()).isNull();
     assertThat(result.failureReasons()).anyMatch(r -> r.contains("does/not/exist.xml"));
+    // fixture 失败发生在 accept 之前：零运行行、会话已收回、为复制样本建的工作区也已清理。
+    assertThat(runs.all()).isEmpty();
+    assertThat(sessions.size()).isZero();
+    assertThat(workspaces.cleaned()).hasSize(1);
   }
 
   @Test
@@ -365,8 +384,12 @@ class EvalRunnerTest {
   }
 
   private static RunCoordinator coordinator() {
+    return coordinator(new EvalTestSupport.MemoryRunStore());
+  }
+
+  private static RunCoordinator coordinator(EvalTestSupport.MemoryRunStore runs) {
     return new RunCoordinator(
-        new EvalTestSupport.MemoryRunStore(),
+        runs,
         new RunEventBus(8),
         CLOCK,
         Duration.ofSeconds(30),

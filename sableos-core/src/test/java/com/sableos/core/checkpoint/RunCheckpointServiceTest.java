@@ -1,15 +1,24 @@
 package com.sableos.core.checkpoint;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import com.sableos.core.run.CancellationToken;
+import com.sableos.core.run.RunContext;
+import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunMode;
 import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.session.Session;
 import com.sableos.core.tool.ToolExecutionAttributes;
+import com.sableos.core.tool.ToolGrant;
 import com.sableos.core.tool.ToolResult;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -213,6 +222,105 @@ class RunCheckpointServiceTest {
     assertThat(sealed.terminalPhase()).isEqualTo(CheckpointTerminalPhase.FAILED);
     assertThat(service.resumedBy(RUN_ID)).contains("run_new");
     assertThat(ResumeState.of(sealed)).isEqualTo(ResumeState.NOT_RESUMABLE);
+    // 第二个恢复即使同样先通过了只读 plan()，也必须在这里输掉认领。
+    assertThat(service.markResumed(RUN_ID, "run_other")).isFalse();
+    assertThat(service.resumedBy(RUN_ID)).contains("run_new");
+  }
+
+  @Test
+  @DisplayName("版本冲突后收尾快照重新取号并落库，不丢 COMPLETE")
+  void terminalSnapshotRetriesWithFreshVersion() {
+    ConflictOnceStore conflictStore = new ConflictOnceStore();
+    service =
+        new RunCheckpointService(
+            conflictStore,
+            null,
+            null,
+            new SensitiveDataSanitizer(List.of()),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            null);
+    service.taskStarted(RUN_ID, SESSION_ID, session, 60_000L);
+
+    assertThat(service.finish(RUN_ID, CheckpointKind.TERMINAL, CheckpointTerminalPhase.COMPLETED))
+        .isTrue();
+
+    RunCheckpoint latest = service.latest(RUN_ID).orElseThrow();
+    assertThat(latest.status()).isEqualTo(CheckpointStatus.COMPLETE);
+    assertThat(latest.terminalPhase()).isEqualTo(CheckpointTerminalPhase.COMPLETED);
+    // task-start v1、对手写入的 v2、重试后真正落库的 COMPLETE v3。
+    assertThat(latest.version()).isEqualTo(3L);
+  }
+
+  @Test
+  @DisplayName("快照记录本次运行实际生效的窄授权，而不是 Profile 全量")
+  void snapshotPersistsEffectiveRunGrant() {
+    ToolGrant narrow = new ToolGrant(Set.of("read_file"), Set.of(), Set.of(), Set.of());
+    RunContext context =
+        new RunContext(
+            RUN_ID,
+            null,
+            SESSION_ID,
+            "cli_run",
+            RunMode.NORMAL,
+            NOW.plusSeconds(60),
+            new CancellationToken(),
+            (type, payload) -> null);
+    context.toolGrant(narrow);
+
+    try (RunContext.Scope ignored = RunContext.open(context)) {
+      service.taskStarted(RUN_ID, SESSION_ID, session, 60_000L);
+    }
+
+    CheckpointPayload payload =
+        CheckpointPayloadCodec.decode(service.latest(RUN_ID).orElseThrow().payloadJson());
+    assertThat(payload.toolGrant()).isEqualTo(narrow);
+  }
+
+  @Test
+  @DisplayName("TASK_START 快照按 runId 读取运行上下文，不误取调用方的 RunContext")
+  void taskStartReadsGrantFromOwnRunContext() {
+    ToolGrant narrow = new ToolGrant(Set.of("read_file"), Set.of(), Set.of(), Set.of());
+    RunContext context =
+        new RunContext(
+            RUN_ID,
+            null,
+            SESSION_ID,
+            "delegation",
+            RunMode.NORMAL,
+            NOW.plusSeconds(60),
+            new CancellationToken(),
+            (type, payload) -> null);
+    context.toolGrant(narrow);
+    RunCoordinator coordinator = mock(RunCoordinator.class);
+    when(coordinator.contextOrNull(RUN_ID)).thenReturn(context);
+    service =
+        new RunCheckpointService(
+            store,
+            null,
+            coordinator,
+            new SensitiveDataSanitizer(List.of()),
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            null);
+
+    service.taskStarted(RUN_ID, SESSION_ID, session, 60_000L);
+
+    CheckpointPayload payload =
+        CheckpointPayloadCodec.decode(service.latest(RUN_ID).orElseThrow().payloadJson());
+    assertThat(payload.toolGrant()).isEqualTo(narrow);
+  }
+
+  @Test
+  @DisplayName("旧快照没有运行授权：解码为 null，恢复侧按无从比较处理")
+  void legacyPayloadWithoutGrantDecodesToNull() {
+    CheckpointPayload legacy =
+        new CheckpointPayload(
+            2, null, 1, 0, "[]", false, List.of(), List.of(), List.of(), List.of(), 1_000L, null,
+            null, false, null);
+
+    CheckpointPayload decoded =
+        CheckpointPayloadCodec.decode(CheckpointPayloadCodec.encode(legacy));
+
+    assertThat(decoded.toolGrant()).isNull();
   }
 
   @Test
@@ -226,5 +334,47 @@ class RunCheckpointServiceTest {
     List<ResumableRun> rows = service.listResumable(SESSION_ID);
     assertThat(rows).extracting(ResumableRun::runId).containsExactlyInAnyOrder(RUN_ID, "run_other");
     assertThat(rows).allSatisfy(row -> assertThat(row.state()).isEqualTo(ResumeState.UNKNOWN));
+  }
+
+  /** 第一次 COMPLETE 写入先让对手占住同一版本并返回冲突，模拟并发 append。 */
+  private static final class ConflictOnceStore implements RunCheckpointStore {
+
+    private final InMemoryRunCheckpointStore delegate = new InMemoryRunCheckpointStore();
+    private boolean conflicted;
+
+    @Override
+    public boolean append(RunCheckpoint checkpoint) {
+      if (!conflicted && checkpoint.status() == CheckpointStatus.COMPLETE) {
+        conflicted = true;
+        delegate.append(
+            new RunCheckpoint(
+                "ckp-race",
+                checkpoint.runId(),
+                checkpoint.sessionId(),
+                checkpoint.version(),
+                CheckpointKind.PRE_TOOL,
+                CheckpointStatus.RUNNING,
+                null,
+                "{}",
+                checkpoint.createdAt()));
+        return false;
+      }
+      return delegate.append(checkpoint);
+    }
+
+    @Override
+    public Optional<RunCheckpoint> findLatestByRunId(String runId) {
+      return delegate.findLatestByRunId(runId);
+    }
+
+    @Override
+    public List<RunCheckpoint> findLatestBySessionId(String sessionId) {
+      return delegate.findLatestBySessionId(sessionId);
+    }
+
+    @Override
+    public long nextVersion(String runId) {
+      return delegate.nextVersion(runId);
+    }
   }
 }

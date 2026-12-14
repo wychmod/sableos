@@ -23,13 +23,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * RUNNING}，然后把「终态」和「过程」写反顺序。事务里用 {@link TransactionTemplate} 显式开启，而不是方法级 {@code @Transactional} ——
  * 与 {@code JpaSessionTodoStore} 同一先例，避免「首次冲突把外层事务标成 rollback-only 后再也提交不了」。
  *
- * <p>唯一约束 {@code (run_id, version)} 是最后一道屏障：版本撞车时换新事务重读一次，仍撞则放弃（返回 {@code false}）。快照写入本来就允许丢失
- * ——主路径不依赖它的返回值，只有终态 / 取消需要如实回报是否落库。
+ * <p>唯一约束 {@code (run_id, version)} 是最后一道屏障：版本撞车时本方法直接返回 {@code false}，由 {@code
+ * RunCheckpointService} 重新调用 {@link #nextVersion(String)} 并重建快照。仓储层不能重试同一份
+ * checkpoint——那会把同一个陈旧版本反复撞回去。
  */
 public class JpaRunCheckpointStore implements RunCheckpointStore {
-
-  /** 版本冲突后的重试次数；每次重试都在新事务里重新取版本。 */
-  private static final int MAX_APPEND_RETRIES = 3;
 
   private final RunCheckpointRepository repository;
   private final TransactionTemplate transactionTemplate;
@@ -49,22 +47,13 @@ public class JpaRunCheckpointStore implements RunCheckpointStore {
     if (checkpoint == null) {
       return false;
     }
-    for (int attempt = 1; attempt <= MAX_APPEND_RETRIES; attempt++) {
-      try {
-        Boolean written = transactionTemplate.execute(status -> appendOnce(checkpoint));
-        if (Boolean.TRUE.equals(written)) {
-          return true;
-        }
-        return false;
-      } catch (DataIntegrityViolationException | JpaSystemException conflict) {
-        if (!isVersionConflict(conflict) || attempt == MAX_APPEND_RETRIES) {
-          return false;
-        }
-      } catch (RuntimeException failure) {
-        return false;
-      }
+    try {
+      return Boolean.TRUE.equals(transactionTemplate.execute(status -> appendOnce(checkpoint)));
+    } catch (DataIntegrityViolationException | JpaSystemException conflict) {
+      return false;
+    } catch (RuntimeException failure) {
+      return false;
     }
-    return false;
   }
 
   /**
@@ -159,18 +148,5 @@ public class JpaRunCheckpointStore implements RunCheckpointStore {
         CheckpointTerminalPhase.fromDb(entity.getTerminalPhase()),
         entity.getPayloadJson(),
         entity.getCreatedAt());
-  }
-
-  @SuppressFBWarnings(
-      value = "DM_CONVERT_CASE",
-      justification =
-          "确认误报：这里只把驱动抛出的异常文本转小写后做子串匹配，大小写折叠显式指定 Locale.ROOT，"
-              + "不参与任何安全判定，也不产出用户可见文本。撤销条件：把该匹配结果用于权限或路由决策。")
-  private static boolean isVersionConflict(RuntimeException failure) {
-    String message =
-        failure.getMessage() == null ? "" : failure.getMessage().toLowerCase(java.util.Locale.ROOT);
-    return message.contains("unique")
-        || message.contains("primary key")
-        || message.contains("constraint");
   }
 }

@@ -163,6 +163,38 @@ class DelegationContinuationTest {
   }
 
   @Test
+  @DisplayName("054 自动幂等键区分首派与续派，同内容不会串用同一结果")
+  void autoIdempotencySeparatesContinuationFromInitialDispatch() throws Exception {
+    WorkOrderOutcome first;
+    WorkOrderOutcome continued;
+    try (AutoCloseable runScope = openParentRun(PARENT_RUN, "u1");
+        PrincipalScope principalScope = openPrincipal("u1")) {
+      WorkOrderRequest initial =
+          new WorkOrderRequest(
+              "", null, DelegationMode.SYNC, "同题", "同一段任务内容", Map.of(), Set.of(), null);
+      first = service.dispatch(initial);
+      WorkOrderRequest continuation =
+          new WorkOrderRequest(
+              "",
+              null,
+              DelegationMode.SYNC,
+              "同题",
+              "同一段任务内容",
+              Map.of(),
+              Set.of(),
+              null,
+              first.workOrder().workOrderId());
+      continued = service.dispatch(continuation);
+    }
+
+    assertThat(first.workOrder().idempotencyKey()).startsWith("auto-");
+    assertThat(continued.workOrder().idempotencyKey()).startsWith("auto-");
+    assertThat(continued.workOrder().idempotencyKey())
+        .isNotEqualTo(first.workOrder().idempotencyKey());
+    assertThat(continued.workOrder().workOrderId()).isNotEqualTo(first.workOrder().workOrderId());
+  }
+
+  @Test
   @DisplayName("054 目标 Agent 与来源工单不一致：拒绝，零子运行零新工单")
   void continuationTargetMustMatchSource() throws Exception {
     WorkOrder source =
@@ -404,6 +436,28 @@ class DelegationContinuationTest {
   }
 
   @Test
+  @DisplayName("054 续派候选：同子会话最新工单失败时，仍回退到上一次 COMPLETED 只读工单")
+  void candidateFallsBackToLatestEligibleWhenNewestFailed() throws Exception {
+    WorkOrder completed = runCompletedWorkOrder();
+    storeOrderWithTargetAt(
+        "wo-later-failed",
+        "run-child-later-failed",
+        completed.childSessionId(),
+        WorkOrderStatus.FAILED,
+        List.of("read_file"),
+        PROFILE,
+        NOW.plusSeconds(5));
+    Principal user = new Principal("u1", PrincipalType.USER, Set.of("user"), Set.of());
+
+    List<DelegationContinuationIndex.ContinuationView> candidates =
+        service.listContinuationCandidates(user, PARENT_SESSION_ID);
+
+    assertThat(candidates).hasSize(1);
+    assertThat(candidates.get(0).workOrderId()).isEqualTo(completed.workOrderId());
+    assertThat(candidates.get(0).continuationCount()).isEqualTo(2);
+  }
+
+  @Test
   @DisplayName("054 连续两次续派：同一子会话累计 3 张工单，历史按顺序追加")
   void chainedContinuationsAppendInOrder() throws Exception {
     WorkOrderOutcome first;
@@ -568,6 +622,18 @@ class DelegationContinuationTest {
       WorkOrderStatus status,
       List<String> grantedTools,
       String targetProfileName) {
+    return storeOrderWithTargetAt(
+        workOrderId, childRunId, childSessionId, status, grantedTools, targetProfileName, NOW);
+  }
+
+  private WorkOrder storeOrderWithTargetAt(
+      String workOrderId,
+      String childRunId,
+      String childSessionId,
+      WorkOrderStatus status,
+      List<String> grantedTools,
+      String targetProfileName,
+      Instant createdAt) {
     WorkOrder order =
         new WorkOrder(
             workOrderId,
@@ -595,10 +661,10 @@ class DelegationContinuationTest {
             null,
             null,
             null,
-            NOW,
-            NOW,
-            status.isTerminal() ? NOW : null,
-            NOW,
+            createdAt,
+            createdAt,
+            status.isTerminal() ? createdAt : null,
+            createdAt,
             null);
     workOrders.createOrGetExisting(order);
     if (status == WorkOrderStatus.COMPLETED) {

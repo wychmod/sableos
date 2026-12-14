@@ -563,11 +563,11 @@ public final class DefaultDelegationServiceImpl
     String parentRunId = workOrder.parentRunId();
     String childRunId = workOrder.childRunId();
     Instant startedAt = clock.instant();
+    ToolGrant childGrant =
+        new ToolGrant(Set.copyOf(grant.effectiveTools()), Set.of(), Set.of(), Set.of());
     Session childSession =
-        openChildRun(workOrder, parentSession, target, interactive, parentContext);
+        openChildRun(workOrder, parentSession, target, interactive, parentContext, childGrant);
     RunContext childContext = runCoordinator.context(childRunId);
-    childContext.toolGrant(
-        new ToolGrant(Set.copyOf(grant.effectiveTools()), Set.of(), Set.of(), Set.of()));
     workOrderStore.markRunning(workOrder.workOrderId(), startedAt, startedAt);
 
     AutoCloseable cascade = registerCascade(parentContext, childContext, workOrder);
@@ -610,7 +610,8 @@ public final class DefaultDelegationServiceImpl
       Session parentSession,
       Profile target,
       boolean interactive,
-      RunContext parentContext) {
+      RunContext parentContext,
+      ToolGrant childGrant) {
     String parentRunId = workOrder.parentRunId();
     try {
       Session childSession =
@@ -640,7 +641,8 @@ public final class DefaultDelegationServiceImpl
               interactive,
               parentContext.waitTimeout(),
               parentContext.interactionPolicy()),
-          workOrder.childRunId());
+          workOrder.childRunId(),
+          childGrant);
       return childSession;
     } catch (RuntimeException error) {
       workOrderStore.transitionToTerminal(
@@ -899,17 +901,24 @@ public final class DefaultDelegationServiceImpl
     for (Map.Entry<String, List<WorkOrder>> entry : bySession.entrySet()) {
       List<WorkOrder> chain = entry.getValue();
       chain.sort(Comparator.comparing(WorkOrder::createdAt));
-      WorkOrder latest = chain.get(chain.size() - 1);
-      if (latest.status() != WorkOrderStatus.COMPLETED || !isReadOnlyWorkOrder(latest)) {
+      WorkOrder latestEligible = null;
+      for (int index = chain.size() - 1; index >= 0; index--) {
+        WorkOrder candidate = chain.get(index);
+        if (candidate.status() == WorkOrderStatus.COMPLETED && isReadOnlyWorkOrder(candidate)) {
+          latestEligible = candidate;
+          break;
+        }
+      }
+      if (latestEligible == null) {
         continue;
       }
       views.add(
           new ContinuationView(
-              latest.workOrderId(),
+              latestEligible.workOrderId(),
               entry.getKey(),
-              latest.status().name(),
-              latest.finishedAt(),
-              truncate(latest.resultSummary(), settings.summaryMaxChars()),
+              latestEligible.status().name(),
+              latestEligible.finishedAt(),
+              truncate(latestEligible.resultSummary(), settings.summaryMaxChars()),
               chain.size()));
     }
     // 按完成时间倒序；完成时间缺失的排最后（用 createdAt 兜底，保持确定性）。
@@ -1321,6 +1330,10 @@ public final class DefaultDelegationServiceImpl
   private static String fingerprint(WorkOrderRequest request, String targetName) {
     StringBuilder builder = new StringBuilder();
     builder.append(targetName).append('|').append(request.mode()).append('|');
+    builder.append(request.isContinuation()).append('|');
+    builder
+        .append(request.sourceWorkOrderId() == null ? "" : request.sourceWorkOrderId())
+        .append('|');
     builder.append(request.taskTitle() == null ? "" : request.taskTitle()).append('|');
     builder.append(request.taskPrompt() == null ? "" : request.taskPrompt()).append('|');
     builder.append(new TreeSet<>(request.requestedTools())).append('|');

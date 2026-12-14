@@ -18,7 +18,8 @@ public interface RunCheckpointStore {
    * 追加一份快照。
    *
    * @param checkpoint 待写入快照；{@code version} 由调用方按 {@link #nextVersion(String)} 取得
-   * @return 是否真正写入；被 COMPLETE 前置规则或唯一约束拒绝时为 {@code false}
+   * @return 是否真正写入；被 COMPLETE 前置规则或唯一约束拒绝时为 {@code false}。版本冲突时调用方必须重新取号并重建快照， 不得用同一份 {@code
+   *     checkpoint} 重试
    */
   boolean append(RunCheckpoint checkpoint);
 

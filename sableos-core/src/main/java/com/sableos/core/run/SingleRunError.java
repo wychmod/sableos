@@ -38,4 +38,7 @@ public record SingleRunError(String code, String message) {
 
   /** 057：会话里找不到可续跑的原任务消息。 */
   public static final String RESUME_NO_USER_MESSAGE = "RESUME_NO_USER_MESSAGE";
+
+  /** 057：原运行的剩余预算已耗尽，恢复不得重新给满默认预算。 */
+  public static final String RESUME_BUDGET_EXHAUSTED = "RESUME_BUDGET_EXHAUSTED";
 }

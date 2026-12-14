@@ -27,6 +27,7 @@ import java.util.List;
  * @param approvalBinding 审批前中断时的绑定摘要（可空）
  * @param truncated {@code confirmedResults} 是否被裁剪
  * @param configFingerprint 058：快照时刻 Agent 与模型配置的规范化指纹（可空——旧快照没有这一列）
+ * @param toolGrant 058：原运行实际生效的工具授权快照（可空——旧快照没有这一列，按「无从比较」处理）
  */
 @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
     value = "EI_EXPOSE_REP",
@@ -48,10 +49,11 @@ public record CheckpointPayload(
     String workspaceId,
     ApprovalBindingSummary approvalBinding,
     boolean truncated,
-    String configFingerprint) {
+    String configFingerprint,
+    com.sableos.core.tool.ToolGrant toolGrant) {
 
-  /** 当前载荷结构版本（058 追加 {@code configFingerprint}）。 */
-  public static final int CURRENT_SCHEMA_VERSION = 2;
+  /** 当前载荷结构版本（058 追加 {@code toolGrant}）。 */
+  public static final int CURRENT_SCHEMA_VERSION = 3;
 
   /** {@code confirmedResults} 的条数上限：超出时只保留最近若干条并置 {@code truncated=true}。 */
   public static final int MAX_CONFIRMED_RESULTS = 20;
@@ -72,6 +74,46 @@ public record CheckpointPayload(
     confirmedResults = (confirmedResults == null) ? List.of() : List.copyOf(confirmedResults);
     toolActions = (toolActions == null) ? List.of() : List.copyOf(toolActions);
     remainingActiveBudgetMs = Math.max(0L, remainingActiveBudgetMs);
+  }
+
+  /**
+   * 058 之前的 15 参形态（无运行授权快照）。
+   *
+   * <p>旧快照没有授权列：恢复侧按「无从比较」处理，执行期只能回落到当前 Profile 的声明集合； 新快照必须带上原运行实际生效的授权，避免委派子运行的窄授权被悄悄放宽。
+   */
+  public CheckpointPayload(
+      int schemaVersion,
+      OriginalTask originalTask,
+      int messageCount,
+      int lastMessageIndex,
+      String messagesJson,
+      boolean messagesTruncated,
+      List<TodoSnapshot> todos,
+      List<PendingToolCall> pendingToolCalls,
+      List<ConfirmedResult> confirmedResults,
+      List<ToolActionState> toolActions,
+      long remainingActiveBudgetMs,
+      String workspaceId,
+      ApprovalBindingSummary approvalBinding,
+      boolean truncated,
+      String configFingerprint) {
+    this(
+        schemaVersion,
+        originalTask,
+        messageCount,
+        lastMessageIndex,
+        messagesJson,
+        messagesTruncated,
+        todos,
+        pendingToolCalls,
+        confirmedResults,
+        toolActions,
+        remainingActiveBudgetMs,
+        workspaceId,
+        approvalBinding,
+        truncated,
+        configFingerprint,
+        null);
   }
 
   /**
@@ -109,6 +151,7 @@ public record CheckpointPayload(
         workspaceId,
         approvalBinding,
         truncated,
+        null,
         null);
   }
 

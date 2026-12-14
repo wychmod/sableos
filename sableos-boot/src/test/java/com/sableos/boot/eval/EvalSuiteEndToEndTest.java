@@ -67,11 +67,15 @@ class EvalSuiteEndToEndTest {
   private static final String POM =
       "<project><mainClass>com.sableos.cli.SableOsCli</mainClass></project>";
   private static final String AGENT = "eval-agent";
+  private static final Path DB_DIR = tempDir("sableos-059-db-");
 
   @DynamicPropertySource
   static void overrideProperties(DynamicPropertyRegistry registry) {
+    // 与生产 application.yaml 保持同一事务模式：DEFERRED 下「先读后写」的并发事务会撞
+    // SQLITE_BUSY_SNAPSHOT（busy_timeout 不覆盖该错误），评测的异步快照写入会偶发丢失。
     registry.add(
-        "spring.datasource.url", () -> "jdbc:sqlite:" + tempDir("sableos-059-db-") + "/eval.db");
+        "spring.datasource.url",
+        () -> "jdbc:sqlite:" + DB_DIR + "/eval.db?transaction_mode=IMMEDIATE&foreign_keys=on");
     registry.add("workspace.root", () -> WORKSPACE.toString());
     // 评测工作区（<workspace.root>/workspaces 下）与仓库样本都必须落在沙箱白名单内，否则整集记 ERROR。
     registry.add("file.allowed_paths[0]", () -> WORKSPACE.toString());

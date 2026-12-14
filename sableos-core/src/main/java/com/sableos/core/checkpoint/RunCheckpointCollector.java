@@ -70,6 +70,7 @@ public final class RunCheckpointCollector {
         remainingActiveBudgetMs,
         workspace,
         approval,
+        null,
         null);
   }
 
@@ -89,6 +90,36 @@ public final class RunCheckpointCollector {
       TaskWorkspace workspace,
       CheckpointPayload.ApprovalBindingSummary approval,
       String configFingerprint) {
+    return collect(
+        session,
+        todos,
+        pending,
+        confirmed,
+        actions,
+        remainingActiveBudgetMs,
+        workspace,
+        approval,
+        configFingerprint,
+        null);
+  }
+
+  /**
+   * 采集一份快照载荷，并记录 058 的配置指纹与运行授权。
+   *
+   * @param toolGrant 原运行实际生效的授权；null 表示本次装配无从得知（旧快照 / 轻量单测）
+   * @return 已脱敏的载荷
+   */
+  public CheckpointPayload collect(
+      Session session,
+      List<SessionTodoItem> todos,
+      List<CheckpointPayload.PendingToolCall> pending,
+      List<CheckpointPayload.ConfirmedResult> confirmed,
+      List<ToolActionState> actions,
+      long remainingActiveBudgetMs,
+      TaskWorkspace workspace,
+      CheckpointPayload.ApprovalBindingSummary approval,
+      String configFingerprint,
+      com.sableos.core.tool.ToolGrant toolGrant) {
     List<SessionMessage> messages = session == null ? List.of() : session.messages();
     List<CheckpointPayload.ConfirmedResult> trimmed = trimConfirmed(confirmed);
     boolean truncated = confirmed != null && trimmed.size() < confirmed.size();
@@ -109,7 +140,8 @@ public final class RunCheckpointCollector {
         workspace == null ? null : workspace.workspaceId(),
         approval,
         truncated,
-        configFingerprint);
+        configFingerprint,
+        toolGrant);
   }
 
   /**

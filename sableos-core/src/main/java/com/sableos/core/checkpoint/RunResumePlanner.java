@@ -10,6 +10,7 @@ import com.sableos.core.session.MessageRole;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionMessage;
+import com.sableos.core.tool.ToolGrant;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -21,8 +22,9 @@ import java.util.Optional;
  * <p>把「这一次恢复能不能做、接着跑什么、预算剩多少、要不要向模型交代中断」全部算成一份不可变的 {@link Plan}，交给 {@code DefaultSingleRunService}
  * 去真正发起运行。拆成两段的原因是可测性与职责：规划全是只读判定（要能单独断言每一种拒绝），而执行要走 018 的受理 / 事件 / 终态链路。
  *
- * <p><b>双恢复防重放</b>：规划成功后立即把原运行的快照链收尾（写一条 {@code COMPLETE} 收尾快照并记下接手运行标识），后续任何 {@code --resume} 同一
- * {@code runId} 都会看到「已有确定结论」而被拦下。没有这一步，同一个中断任务可以被恢复两次，写入就会发生两次。
+ * <p><b>双恢复防重放</b>：执行入口在受理新运行后原子认领原运行，并尽量把原运行的快照链收尾。规划可能早于认领完成，此时 {@link
+ * RunCheckpointService#markResumed(String, String)} 的原子检查仍只放行一个接手者；后续任何 {@code --resume} 同一 {@code
+ * runId} 都会看到交接标记或「已有确定结论」而被拦下。没有这一步，同一个中断任务可以被恢复两次，写入就会发生两次。
  */
 public final class RunResumePlanner {
 
@@ -82,6 +84,10 @@ public final class RunResumePlanner {
     if (record == null) {
       return new Rejected(SingleRunError.RUN_NOT_FOUND, "运行不存在: " + safe(runId));
     }
+    if (checkpointService.resumedBy(runId).isPresent()) {
+      return new Rejected(
+          DefaultResumePreflight.REASON_NOT_RESUMABLE, "该运行已被另一次恢复接手，已有确定结论，不能再次恢复");
+    }
     RunCheckpoint latest = checkpointService.latest(runId).orElse(null);
     ResumeContext context =
         new ResumeContext(
@@ -120,7 +126,8 @@ public final class RunResumePlanner {
         resumeBudgetMs(context.payload(), record),
         decision.pendingVerificationCount(),
         context.payload().messagesTruncated(),
-        decision.verdict());
+        decision.verdict(),
+        context.payload().toolGrant());
   }
 
   /**
@@ -204,10 +211,11 @@ public final class RunResumePlanner {
    * @param originalRunId 被恢复的运行标识（快照链的归属）
    * @param originalRecord 原运行行（取属主、会话回收等元信息）
    * @param session 已并入历史尾部的会话
-   * @param remainingBudgetMs 剩余活跃预算（0 表示无从得知，调用方按默认预算处理）
+   * @param remainingBudgetMs 剩余活跃预算（0 表示已耗尽或无从得知；调用方不得用默认预算补齐）
    * @param pendingVerificationCount 待核对项数
    * @param historyTruncated 历史尾部是否被截断
    * @param verdict 058 的完整核对结论（含逐项明细、已核实调用与缺结果调用）；057 的默认校验为 null
+   * @param originalGrant 原运行实际生效的工具授权；旧快照为 null（无从比较）
    */
   @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
       value = {"EI_EXPOSE_REP", "EI_EXPOSE_REP2"},
@@ -221,7 +229,8 @@ public final class RunResumePlanner {
       long remainingBudgetMs,
       int pendingVerificationCount,
       boolean historyTruncated,
-      ResumeVerdict verdict)
+      ResumeVerdict verdict,
+      ToolGrant originalGrant)
       implements Result {
 
     /** 057 兼容构造：没有 058 的核对结论。 */
@@ -239,6 +248,27 @@ public final class RunResumePlanner {
           remainingBudgetMs,
           pendingVerificationCount,
           historyTruncated,
+          null,
+          null);
+    }
+
+    /** 057 兼容构造：没有 058 的核对结论，也没有授权快照。 */
+    public Planned(
+        String originalRunId,
+        RunRecord originalRecord,
+        Session session,
+        long remainingBudgetMs,
+        int pendingVerificationCount,
+        boolean historyTruncated,
+        ResumeVerdict verdict) {
+      this(
+          originalRunId,
+          originalRecord,
+          session,
+          remainingBudgetMs,
+          pendingVerificationCount,
+          historyTruncated,
+          verdict,
           null);
     }
 

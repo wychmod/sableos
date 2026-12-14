@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-13
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: [阶段一待办 §6.12](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#612-普通任务中断后的恢复与核对) 第二条「恢复前核对现场」，含子项「恢复时给缺失工具结果的调用补上中断说明」。
 

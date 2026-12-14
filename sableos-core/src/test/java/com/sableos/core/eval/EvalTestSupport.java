@@ -114,6 +114,11 @@ final class EvalTestSupport {
       return 0;
     }
 
+    /** 当前落库的运行行（供断言「fixture 失败不产生 ACCEPTED」）。 */
+    List<RunRecord> all() {
+      return List.copyOf(rows.values());
+    }
+
     private static RunRecord copy(
         RunRecord current, RunStatus status, String reason, String error, Instant startedAt) {
       return new RunRecord(
@@ -257,6 +262,11 @@ final class EvalTestSupport {
     @Override
     public void save(Session session) {
       byId.put(session.id(), session);
+    }
+
+    /** 当前会话数（供断言 fixture 失败后会话已收回）。 */
+    int size() {
+      return byId.size();
     }
   }
 

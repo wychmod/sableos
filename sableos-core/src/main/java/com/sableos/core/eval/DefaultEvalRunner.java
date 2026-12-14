@@ -12,6 +12,7 @@ import com.sableos.core.recovery.RecoveryReasonCode;
 import com.sableos.core.run.DefaultSingleRunService;
 import com.sableos.core.run.RunAuditReader;
 import com.sableos.core.run.RunCoordinator;
+import com.sableos.core.run.RunIds;
 import com.sableos.core.run.RunMode;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.run.RunStatus;
@@ -281,7 +282,6 @@ public final class DefaultEvalRunner implements EvalRunner {
     Profile derived = deriveProfile(base, question, profileName);
     profiles.register(derived);
     long startedMs = clock.millis();
-    String runId = null;
     String sessionId = null;
     try (TraceContext.Scope ignored = TraceContext.openRoot(EvalRuns.CHANNEL)) {
       Session session =
@@ -294,51 +294,115 @@ public final class DefaultEvalRunner implements EvalRunner {
               SessionVisibility.PROTECTED);
       sessionId = session.id();
       Path repositoryRoot = Path.of(plan.repositoryRoot()).toAbsolutePath().normalize();
+      String plannedRunId = RunIds.newRunId();
+      EvalWorkspace prepared;
+      try {
+        prepared =
+            EvalWorkspace.prepare(
+                question, plannedRunId, sessionId, repositoryRoot, workspaces, owner);
+      } catch (RuntimeException fixtureFailure) {
+        // fixture 准备失败发生在运行受理之前：不产生 ACCEPTED 运行，同时收回刚建的会话。
+        archiveQuietly(sessionId);
+        throw fixtureFailure;
+      }
+      try (EvalWorkspace workspace = prepared) {
+        return runAcceptedQuestion(
+            question,
+            owner,
+            session,
+            derived,
+            profileName,
+            plannedRunId,
+            workspace,
+            repositoryRoot,
+            startedMs);
+      }
+    } finally {
+      profiles.remove(profileName);
+    }
+  }
+
+  private EvalQuestionResult runAcceptedQuestion(
+      EvalQuestion question,
+      Principal owner,
+      Session session,
+      Profile derived,
+      String profileName,
+      String plannedRunId,
+      EvalWorkspace workspace,
+      Path repositoryRoot,
+      long startedMs) {
+    String runId = plannedRunId;
+    try {
       runId =
           coordinator.accept(
               new RunCoordinator.Request(
-                  sessionId,
+                  session.id(),
                   profileName,
                   EvalRuns.ENTRY_POINT,
                   RunMode.PREFLIGHT,
                   owner.id(),
                   TraceContext.traceId(),
                   question.timeout(),
-                  null));
-      try (EvalWorkspace workspace =
-          EvalWorkspace.prepare(question, runId, sessionId, repositoryRoot, workspaces, owner)) {
-        RuntimeContextSnapshot runtime =
-            new RuntimeContextSnapshot(
-                TraceContext.snapshot(),
-                derived,
-                profileName,
-                owner,
-                coordinator.context(runId),
-                workspace.record());
-        coordinator.publishAccepted(runId);
-        String reply;
-        try {
-          reply = invoke(runtime, session, question.prompt());
-        } catch (RuntimeException failure) {
-          coordinator.fail(runId, failure);
-          reply = "";
-        }
-        RunRecord record = coordinator.find(runId).orElse(null);
-        if (record == null || !record.status().isTerminal()) {
-          record = coordinator.complete(runId, RunStopReason.NATURAL);
-        }
-        return judge(
-            question,
-            workspace,
-            session,
-            runId,
-            reply,
-            record,
-            repositoryRoot,
-            clock.millis() - startedMs);
+                  null),
+              plannedRunId);
+      RuntimeContextSnapshot runtime =
+          new RuntimeContextSnapshot(
+              TraceContext.snapshot(),
+              derived,
+              profileName,
+              owner,
+              coordinator.context(runId),
+              workspace.record());
+      coordinator.publishAccepted(runId);
+      String reply;
+      try {
+        reply = invoke(runtime, session, question.prompt());
+      } catch (RuntimeException failure) {
+        coordinator.fail(runId, failure);
+        reply = "";
       }
-    } finally {
-      profiles.remove(profileName);
+      RunRecord record = coordinator.find(runId).orElse(null);
+      if (record == null || !record.status().isTerminal()) {
+        record = coordinator.complete(runId, RunStopReason.NATURAL);
+      }
+      return judge(
+          question,
+          workspace,
+          session,
+          runId,
+          reply,
+          record,
+          repositoryRoot,
+          clock.millis() - startedMs);
+    } catch (RuntimeException failure) {
+      failAcceptedQuietly(runId, failure);
+      throw failure;
+    }
+  }
+
+  private void archiveQuietly(String sessionId) {
+    if (sessionId == null) {
+      return;
+    }
+    try {
+      sessions.archive(sessionId);
+    } catch (RuntimeException ignored) {
+      // 会话清理失败不能掩盖 fixture 的真实原因；评测工作区已由 EvalWorkspace 自己收回。
+    }
+  }
+
+  private void failAcceptedQuietly(String runId, RuntimeException failure) {
+    if (runId == null) {
+      return;
+    }
+    try {
+      RunRecord record = coordinator.find(runId).orElse(null);
+      if (record == null || !record.status().isTerminal()) {
+        coordinator.fail(runId, failure);
+      }
+    } catch (RuntimeException ignored) {
+      // 收敛失败只影响这一题的运行行；异常仍按原路返回，题目记 ERROR。
     }
   }
 

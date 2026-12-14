@@ -72,8 +72,14 @@ final class EvalWorkspace implements AutoCloseable {
                 workspaceId, null, runId, sessionId, TaskWorkspaceType.DIRECTORY, null, null),
             owner);
     Path root = workspace.rootPath().toAbsolutePath().normalize();
-    String fingerprint = copyFixtures(question.fixtures(), repositoryRoot, root);
-    return new EvalWorkspace(root, workspace, service, owner, fingerprint);
+    try {
+      String fingerprint = copyFixtures(question.fixtures(), repositoryRoot, root);
+      return new EvalWorkspace(root, workspace, service, owner, fingerprint);
+    } catch (RuntimeException failure) {
+      // 工作区行与目录在复制失败前就已创建：必须在这里收回，否则 fixture ERROR 会留下孤儿工作区。
+      release(workspace, service, owner, root);
+      throw failure;
+    }
   }
 
   /** 工作区根目录（绝对路径）。 */
@@ -147,6 +153,11 @@ final class EvalWorkspace implements AutoCloseable {
 
   @Override
   public void close() {
+    release(workspace, workspaces, owner, root);
+  }
+
+  private static void release(
+      TaskWorkspace workspace, TaskWorkspaceService workspaces, Principal owner, Path root) {
     // 先尽力清理任务工作区（会删目录），失败不抛：清理不能掩盖判定结果。
     if (workspace != null && workspaces != null) {
       try {

@@ -109,13 +109,19 @@ public final class DefaultResumeFactsCollector implements ResumeFactsCollector {
     List<SessionTodoItem> todos =
         todoStore == null || sessionId == null ? List.of() : todoStore.get(sessionId);
 
+    ToolGrant payloadGrant = context.payload() == null ? null : context.payload().toolGrant();
+    ToolGrant grant =
+        payloadGrant != null
+            ? payloadGrant
+            : (profile == null ? null : ToolGrant.effectiveFor(profile));
+
     return new VerificationFacts(
         context,
         record,
         session,
         profile,
         workspace,
-        profile == null ? null : ToolGrant.effectiveFor(profile),
+        grant,
         changes,
         childOrders,
         todos,

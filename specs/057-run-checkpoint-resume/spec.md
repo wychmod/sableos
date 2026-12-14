@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-13
 
-**Status**: Draft
+**Status**: Implemented
 
 **Input**: [阶段一待办 §6.12](../../docs/reports/SableOS-阶段一待办与-PRD-核查.md#612-普通任务中断后的恢复与核对) 第一条（含子项「取消任务时保存最后一份完整快照」）。
 

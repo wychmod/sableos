@@ -10,6 +10,7 @@ import com.sableos.core.session.Session;
 import com.sableos.core.task.SessionTodoItem;
 import com.sableos.core.task.SessionTodoStore;
 import com.sableos.core.tool.ToolExecutionAttributes;
+import com.sableos.core.tool.ToolGrant;
 import com.sableos.core.tool.ToolResult;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -51,6 +52,9 @@ public final class RunCheckpointService {
   /** 终态 / 取消等待快照落库的有界超时：超过即按「未保存」回报，绝不让取消请求被磁盘拖住。 */
   static final long DURABLE_WAIT_TIMEOUT_MS = 500L;
 
+  /** 版本冲突时重新取号并重建快照的次数；每次都会拿到新的 {@code nextVersion(runId)}。 */
+  static final int MAX_SNAPSHOT_APPEND_ATTEMPTS = 3;
+
   /** 恢复交接标记里的「接手运行标识」键。 */
   static final String MARKER_RESUMED_BY = "resumedByRunId";
 
@@ -74,6 +78,9 @@ public final class RunCheckpointService {
 
   /** runId → 恢复交接标记（{@code resumedByRunId} / {@code resumedAtEpochMs}）。 */
   private final Map<String, Map<String, Object>> handoffMarkers = boundedMap();
+
+  /** runId → 本次运行实际生效的工具授权；终态写入时即使运行上下文已关闭也按它落快照。 */
+  private final Map<String, ToolGrant> runGrants = boundedMap();
 
   /**
    * runId → 已确认（已有结果）的调用状态（{@code toolCallId} → 动作状态）。
@@ -376,40 +383,43 @@ public final class RunCheckpointService {
    *
    * @param originalRunId 被中断的原运行
    * @param resumingRunId 接手恢复的新运行
-   * @return 是否确认写入（失败时恢复仍继续，只是少了这层保护）
+   * @return 是否认领成功；交接快照写入失败不撤销内存认领，恢复仍继续
    */
   public boolean markResumed(String originalRunId, String resumingRunId) {
     if (!enabled() || originalRunId == null) {
       return false;
     }
+    // 状态读取可能走数据库，必须在任何锁之外完成，避免锁住虚拟线程的载体线程。
     if (latestStatus(originalRunId) == CheckpointStatus.COMPLETE) {
-      // 已经收尾过（例如恢复前正好被取消）：保持既有结论。
-      return true;
+      return false;
     }
     Map<String, Object> marker = new LinkedHashMap<>();
     marker.put(MARKER_RESUMED_BY, resumingRunId);
     marker.put(MARKER_RESUMED_AT, clock.millis());
-    rememberHandoff(originalRunId, marker);
-    return awaitWrite(
-        () ->
-            writeSnapshot(
-                originalRunId,
-                sessions.get(originalRunId),
-                CheckpointKind.TERMINAL,
-                CheckpointStatus.COMPLETE,
-                CheckpointTerminalPhase.FAILED,
-                List.of(),
-                accumulatedConfirmed(originalRunId, null),
-                unresolvedActions(originalRunId),
-                remainingBudget(originalRunId),
-                unresolvedActions(originalRunId),
-                null));
-  }
-
-  private void rememberHandoff(String originalRunId, Map<String, Object> marker) {
-    synchronized (handoffMarkers) {
-      handoffMarkers.put(originalRunId, Map.copyOf(marker));
+    // 认领必须在写快照之前原子完成：两个恢复都在 plan() 之后到达这里时，只能有一个拿到原运行。
+    if (handoffMarkers.putIfAbsent(originalRunId, Map.copyOf(marker)) != null) {
+      return false;
     }
+    boolean written =
+        awaitWrite(
+            () ->
+                writeSnapshot(
+                    originalRunId,
+                    sessions.get(originalRunId),
+                    CheckpointKind.TERMINAL,
+                    CheckpointStatus.COMPLETE,
+                    CheckpointTerminalPhase.FAILED,
+                    List.of(),
+                    accumulatedConfirmed(originalRunId, null),
+                    unresolvedActions(originalRunId),
+                    remainingBudget(originalRunId),
+                    unresolvedActions(originalRunId),
+                    null));
+    if (!written) {
+      LOG.warn("恢复交接快照未确认落库（内存认领仍生效，阻止本进程内重复恢复）：runId={}", safe(originalRunId));
+    }
+    // 返回 true 表示「认领成功」而不是「快照已落库」：写失败时仍要继续恢复，同时本次进程内不能再被第二次恢复。
+    return true;
   }
 
   /** 原运行的恢复交接记录（只读，供诊断与 058 判别）。 */
@@ -591,6 +601,7 @@ public final class RunCheckpointService {
     confirmedCalls.remove(runId);
     confirmedResults.remove(runId);
     pendingCalls.remove(runId);
+    runGrants.remove(runId);
     sessions.remove(runId);
     sessionIds.remove(runId);
   }
@@ -629,7 +640,6 @@ public final class RunCheckpointService {
       long remainingBudgetMs,
       List<ToolActionState> mergedActions,
       Set<String> previouslyConfirmed) {
-    long version = store.nextVersion(runId);
     List<ToolActionState> effective =
         mergedActions != null ? mergedActions : mergeActions(runId, actions, previouslyConfirmed);
     CheckpointPayload payload =
@@ -642,23 +652,62 @@ public final class RunCheckpointService {
             remainingBudgetMs,
             TaskWorkspaceContext.current(),
             null,
-            ConfigFingerprint.of(com.sableos.core.profile.ProfileContext.current()));
-    RunCheckpoint checkpoint =
-        new RunCheckpoint(
-            CheckpointIds.newCheckpointId(),
-            runId,
-            sessionIdOf(session, runId),
-            version,
-            kind,
-            status,
-            phase,
-            CheckpointPayloadCodec.encode(payload),
-            clock.instant());
-    boolean written = store.append(checkpoint);
-    if (!written) {
-      LOG.debug("快照未写入（版本冲突或已有终态）：runId={} version={}", safe(runId), version);
+            ConfigFingerprint.of(com.sableos.core.profile.ProfileContext.current()),
+            snapshotGrant(runId));
+    String checkpointId = CheckpointIds.newCheckpointId();
+    String sessionId = sessionIdOf(session, runId);
+    java.time.Instant createdAt = clock.instant();
+    for (int attempt = 1; attempt <= MAX_SNAPSHOT_APPEND_ATTEMPTS; attempt++) {
+      long version = store.nextVersion(runId);
+      RunCheckpoint checkpoint =
+          new RunCheckpoint(
+              checkpointId,
+              runId,
+              sessionId,
+              version,
+              kind,
+              status,
+              phase,
+              CheckpointPayloadCodec.encode(payload),
+              createdAt);
+      if (store.append(checkpoint)) {
+        return true;
+      }
+      if (status == CheckpointStatus.COMPLETE && latestStatus(runId) == CheckpointStatus.COMPLETE) {
+        // 并发的另一条终态已经赢下唯一 COMPLETE：本次收尾无需再写，且不能把「已有最终快照」报成未保存。
+        return true;
+      }
+      LOG.debug(
+          "快照未写入（版本冲突或已有终态），准备重新取号：runId={} version={} attempt={}", safe(runId), version, attempt);
     }
-    return written;
+    return false;
+  }
+
+  /** 本次运行实际生效的授权：优先同 runId 的运行上下文，其次记住的值，最后按当前 Profile 派生。 */
+  private ToolGrant snapshotGrant(String runId) {
+    RunContext context = RunContext.current();
+    if (context != null && runId.equals(context.runId()) && context.toolGrant() != null) {
+      ToolGrant grant = context.toolGrant();
+      runGrants.put(runId, grant);
+      return grant;
+    }
+    RunContext runContext = coordinator == null ? null : coordinator.contextOrNull(runId);
+    if (runContext != null && runContext.toolGrant() != null) {
+      ToolGrant grant = runContext.toolGrant();
+      runGrants.put(runId, grant);
+      return grant;
+    }
+    ToolGrant remembered = runGrants.get(runId);
+    if (remembered != null) {
+      return remembered;
+    }
+    com.sableos.core.profile.Profile profile = com.sableos.core.profile.ProfileContext.current();
+    if (profile == null) {
+      return null;
+    }
+    ToolGrant effective = ToolGrant.fromProfile(profile);
+    runGrants.put(runId, effective);
+    return effective;
   }
 
   /**

@@ -1,6 +1,7 @@
 package com.sableos.core.run;
 
 import com.sableos.core.agent.AgentService;
+import com.sableos.core.checkpoint.DefaultResumePreflight;
 import com.sableos.core.cost.RunCostEstimator;
 import com.sableos.core.cost.RunCostReport;
 import com.sableos.core.interaction.SessionBusyException;
@@ -415,8 +416,8 @@ public final class DefaultSingleRunService implements SingleRunService {
   /**
    * 057：恢复分支。
    *
-   * <p>顺序：先规划（只读，逐项拒绝）→ 记下原运行的快照链归属 → 用**新 runId** 受理一次运行（原运行可能已是终态，不能复用它的行）→ 走与正常运行相同的 {@link
-   * #drive} 收尾。已确认工具不重放靠两层：会话里已经有结果（模型看得到），以及 {@code ToolExecutor} 的逐调用拦截。
+   * <p>顺序：先规划（只读，逐项拒绝）→ 用**新 runId** 受理一次运行（原运行可能已是终态，不能复用它的行）→ 原子认领原运行 → 恢复授权、继承已确认进度 → 走与正常运行相同的
+   * {@link #drive} 收尾。已确认工具不重放靠两层：会话里已经有结果（模型看得到），以及 {@code ToolExecutor} 的逐调用拦截。
    *
    * @return 终态视图；任何前置拒绝返回 {@code REJECTED}（退出码 2）且不产生会话、运行或审计行
    */
@@ -441,10 +442,11 @@ public final class DefaultSingleRunService implements SingleRunService {
         plan.originalRecord() == null || plan.originalRecord().profileName() == null
             ? request.agentName()
             : plan.originalRecord().profileName();
-    Duration budget =
-        plan.remainingBudgetMs() > 0L
-            ? Duration.ofMillis(plan.remainingBudgetMs())
-            : request.timeout();
+    if (plan.remainingBudgetMs() <= 0L) {
+      // 0 是「预算已耗尽 / 无从得知」，绝不能用默认 60 秒把它重新补满（FR-009 / FR-018）。
+      return rejected(agentName, SingleRunError.RESUME_BUDGET_EXHAUSTED, "原运行的剩余预算已耗尽，不能恢复执行");
+    }
+    Duration budget = Duration.ofMillis(plan.remainingBudgetMs());
     CancellationToken cancellation =
         externalCancellation == null ? new CancellationToken() : externalCancellation;
     try (TraceContext.Scope trace = TraceContext.openRoot(TraceContext.CHANNEL_CLI_RUN)) {
@@ -477,14 +479,20 @@ public final class DefaultSingleRunService implements SingleRunService {
                     owner,
                     trace.traceId(),
                     budget,
-                    null));
+                    null),
+                null,
+                plan.originalGrant());
       } catch (SessionBusyException busy) {
         return rejected(agentName, SingleRunError.SESSION_BUSY, busy.getMessage());
       }
+      // 057：认领必须发生在继承进度与驱动之前。两个恢复都可能先完成只读 plan()，这里只允许一个拿到原运行。
+      if (!recordResumeHandoff(plan, runId)) {
+        failAcceptedResume(runId);
+        return rejected(
+            agentName, DefaultResumePreflight.REASON_NOT_RESUMABLE, "该运行已被另一次恢复接手，已有确定结论，不能再次恢复");
+      }
       // 057：先把已确认进度继承给新运行——重放拦截按「当前运行」判定，不继承就会把已完成的写入再执行一次。
       inheritProgress(plan.originalRunId(), runId);
-      // 057：把「恢复接手」记到原运行的快照链上，之后同一个 --resume 会被判为已有确定结论而拒绝（双恢复防重放）。
-      recordResumeHandoff(plan, runId);
       return drive(
           runId,
           plan.session(),
@@ -517,18 +525,31 @@ public final class DefaultSingleRunService implements SingleRunService {
   /**
    * 在原运行的快照链上记一条收尾快照，声明「已由 runId 接手恢复」。
    *
-   * <p>写失败只记日志：它保护的是「同一个中断任务不会被恢复两次」，而恢复本身必须继续——因此失败时宁可少一层保护，也不阻断用户。
+   * <p>认领失败（另一个恢复已接手、原运行已有确定结论或快照服务异常）时拒绝本次恢复；交接快照本身写失败不撤销内存认领， 恢复仍继续，以免磁盘问题阻断本进程内唯一一次恢复。
    */
-  private void recordResumeHandoff(
+  private boolean recordResumeHandoff(
       com.sableos.core.checkpoint.RunResumePlanner.Planned plan, String runId) {
     com.sableos.core.checkpoint.RunCheckpointService service = checkpointService;
     if (service == null) {
-      return;
+      return true;
     }
     try {
-      service.markResumed(plan.originalRunId(), runId);
+      return service.markResumed(plan.originalRunId(), runId);
     } catch (RuntimeException failure) {
-      LOG.warn("恢复交接快照写入失败（不阻断恢复）：originalRunId={}", safeDetail(plan.originalRunId()));
+      LOG.warn("恢复交接认领失败（按已拒绝处理）：originalRunId={}", safeDetail(plan.originalRunId()));
+      return false;
+    }
+  }
+
+  /** 第二个恢复在 accept 之后才输掉认领：把已经落库的新运行收敛为 FAILED，绝不留 ACCEPTED 孤儿。 */
+  private void failAcceptedResume(String runId) {
+    try {
+      RunRecord record = runCoordinator.find(runId).orElse(null);
+      if (record == null || !record.status().isTerminal()) {
+        runCoordinator.fail(runId, new IllegalStateException("重复恢复已由另一运行接手"));
+      }
+    } catch (RuntimeException failure) {
+      LOG.warn("重复恢复的已受理运行收敛失败：runId={}", safeDetail(runId));
     }
   }
 
