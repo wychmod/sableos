@@ -1,110 +1,91 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-labelledby="title">
-  <title id="title">SableOS 架构图：接入层 → 引擎层 → 能力层 → 基础层</title>
-  <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
-    </marker>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="1" stdDeviation="1.5" flood-color="#0f172a" flood-opacity="0.10"/>
-    </filter>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" role="img" aria-labelledby="title desc">
+  <title id="title">SableOS 架构：接入层 → 引擎层 → 能力层 → 基础层</title>
+  <desc id="desc">当前单机运行时。接入层是 CLI（chat / run / eval）、Web（REST、SSE、管理台）和定时调度。引擎层是 AgentService 与 ReActLoop，含上下文预算、审批、Hook、断点续执行和受控委派。能力层是 Provider、Memory、Tool 与 Notify。基础层是 SQLite 或 PostgreSQL，以及 .sableos/ 文件系统。知识库、人格库和三个 IM 渠道尚未建库。</desc>
+  <rect width="1200" height="700" fill="#FBF8F4"/>
+  <g font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif">
 
-  <rect width="1200" height="560" fill="#ffffff"/>
-  <g font-family="'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', ui-sans-serif, sans-serif">
-
-    <!-- 层标签 -->
-    <g fill="#475569" font-size="15" font-weight="600" text-anchor="middle">
-      <rect x="40" y="60" width="104" height="44" rx="10" fill="#f1f5f9" stroke="#e2e8f0"/>
-      <text x="92" y="88">接入层</text>
-      <rect x="40" y="188" width="104" height="44" rx="10" fill="#f1f5f9" stroke="#e2e8f0"/>
-      <text x="92" y="216">引擎层</text>
-      <rect x="40" y="324" width="104" height="44" rx="10" fill="#f1f5f9" stroke="#e2e8f0"/>
-      <text x="92" y="352">能力层</text>
-      <rect x="40" y="452" width="104" height="44" rx="10" fill="#f1f5f9" stroke="#e2e8f0"/>
-      <text x="92" y="480">基础层</text>
+    <g fill="#1E1915">
+      <rect x="28" y="52" width="108" height="36" rx="8"/>
+      <rect x="28" y="186" width="108" height="36" rx="8"/>
+      <rect x="28" y="348" width="108" height="36" rx="8"/>
+      <rect x="28" y="510" width="108" height="36" rx="8"/>
+    </g>
+    <g fill="#F6F2ED" font-size="14" font-weight="600" text-anchor="middle">
+      <text x="82" y="75">接入层</text>
+      <text x="82" y="209">引擎层</text>
+      <text x="82" y="371">能力层</text>
+      <text x="82" y="533">基础层</text>
     </g>
 
-    <!-- 接入层 -->
-    <g filter="url(#shadow)" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5">
-      <rect x="168" y="36" width="312" height="92" rx="10"/>
-      <rect x="508" y="36" width="312" height="92" rx="10"/>
-      <rect x="848" y="36" width="312" height="92" rx="10"/>
+    <g fill="#FFFFFF" stroke="#E4DCD1" stroke-width="1.25">
+      <rect x="160" y="28" width="324" height="92" rx="12"/>
+      <rect x="500" y="28" width="324" height="92" rx="12"/>
+      <rect x="840" y="28" width="324" height="92" rx="12"/>
+      <rect x="160" y="164" width="484" height="100" rx="12"/>
+      <rect x="160" y="316" width="242" height="108" rx="12"/>
+      <rect x="418" y="316" width="242" height="108" rx="12"/>
+      <rect x="676" y="316" width="242" height="108" rx="12"/>
+      <rect x="934" y="316" width="230" height="108" rx="12"/>
+      <rect x="160" y="476" width="492" height="104" rx="12"/>
+      <rect x="668" y="476" width="496" height="104" rx="12"/>
     </g>
-    <g text-anchor="middle" fill="#1e40af">
-      <text x="324" y="76" font-size="16" font-weight="600">CLI Channel</text>
-      <text x="664" y="76" font-size="16" font-weight="600">Web Service（REST API）</text>
-      <text x="1004" y="76" font-size="16" font-weight="600">AgentScheduler（cron 定时触发）</text>
-    </g>
-    <g text-anchor="middle" fill="#64748b" font-size="12.5">
-      <text x="324" y="102">本地交互与调试</text>
-      <text x="664" y="102">业务系统 REST 集成</text>
-      <text x="1004" y="102">到点自动触发</text>
-    </g>
-
-    <!-- 汇入引擎 -->
-    <g stroke="#94a3b8" stroke-width="2" fill="none">
-      <path d="M324,128 V150 M664,128 V150 M1004,128 V150 M324,150 H1004"/>
-      <line x1="384" y1="150" x2="384" y2="164" marker-end="url(#arrow)"/>
-    </g>
-
-    <!-- 引擎层 -->
-    <g filter="url(#shadow)">
-      <rect x="204" y="164" width="360" height="92" rx="10" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.5"/>
-      <rect x="644" y="164" width="480" height="92" rx="10" fill="#4f46e5" stroke="#4338ca" stroke-width="1.5"/>
-    </g>
-    <g text-anchor="middle">
-      <text x="384" y="204" font-size="16" font-weight="600" fill="#3730a3">AgentService（统一入口）</text>
-      <text x="384" y="230" font-size="12.5" fill="#64748b">三种触发源的统一入口</text>
-      <text x="884" y="204" font-size="16" font-weight="600" fill="#ffffff">ReActLoop（自实现）</text>
-      <text x="884" y="230" font-size="12.5" fill="#c7d2fe">PromptBuilder 组装上下文 · ToolExecutor 执行工具</text>
-    </g>
-    <line x1="564" y1="210" x2="644" y2="210" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
-
-    <!-- 调度三块能力 -->
-    <g stroke="#94a3b8" stroke-width="2" fill="none">
-      <path d="M884,256 V278 H1004"/>
-      <path d="M324,278 H884"/>
-      <line x1="324" y1="278" x2="324" y2="300" marker-end="url(#arrow)"/>
-      <line x1="664" y1="278" x2="664" y2="300" marker-end="url(#arrow)"/>
-      <line x1="1004" y1="278" x2="1004" y2="300" marker-end="url(#arrow)"/>
+    <rect x="660" y="164" width="504" height="100" rx="12" fill="#1E1915"/>
+    <g fill="#F2B441">
+      <rect x="176" y="46" width="3" height="56" rx="1.5"/>
+      <rect x="516" y="46" width="3" height="56" rx="1.5"/>
+      <rect x="856" y="46" width="3" height="56" rx="1.5"/>
+      <rect x="176" y="184" width="3" height="60" rx="1.5"/>
+      <rect x="176" y="338" width="3" height="64" rx="1.5"/>
+      <rect x="434" y="338" width="3" height="64" rx="1.5"/>
+      <rect x="692" y="338" width="3" height="64" rx="1.5"/>
+      <rect x="950" y="338" width="3" height="64" rx="1.5"/>
+      <rect x="176" y="498" width="3" height="60" rx="1.5"/>
+      <rect x="684" y="498" width="3" height="60" rx="1.5"/>
     </g>
 
-    <!-- 能力层 -->
-    <g filter="url(#shadow)" fill="#f0fdfa" stroke="#99f6e4" stroke-width="1.5">
-      <rect x="168" y="300" width="312" height="92" rx="10"/>
-      <rect x="508" y="300" width="312" height="92" rx="10"/>
-      <rect x="848" y="300" width="312" height="92" rx="10"/>
+    <g text-anchor="middle" fill="#221D1A" font-size="16" font-weight="600">
+      <text x="322" y="68">CLI</text>
+      <text x="662" y="68">Web Service</text>
+      <text x="1002" y="68">AgentScheduler</text>
+      <text x="402" y="206">AgentService</text>
+      <text x="281" y="358">ProviderService</text>
+      <text x="539" y="358">MemoryService</text>
+      <text x="797" y="358">Tool + Sandbox</text>
+      <text x="1049" y="358">Notify</text>
+      <text x="406" y="520">SQLite / PostgreSQL</text>
+      <text x="916" y="520">.sableos/ 文件系统</text>
     </g>
-    <g text-anchor="middle" fill="#0f766e">
-      <text x="324" y="340" font-size="16" font-weight="600">ProviderService（对接 LLM）</text>
-      <text x="664" y="340" font-size="16" font-weight="600">MemoryService（记忆）</text>
-      <text x="1004" y="340" font-size="16" font-weight="600">ToolRegistry + Sandbox</text>
+    <text x="912" y="206" font-size="16" font-weight="600" fill="#F6F2ED" text-anchor="middle">ReActLoop</text>
+
+    <g text-anchor="middle" fill="#5A5049" font-size="13">
+      <text x="322" y="94">chat · run · eval</text>
+      <text x="662" y="94">REST · SSE · 管理台</text>
+      <text x="1002" y="94">cron 定时触发</text>
+      <text x="402" y="232">chat、serve、定时汇入同一次运行</text>
+      <text x="281" y="384">显式映射 · 故障恢复</text>
+      <text x="281" y="404">费用按用量估算</text>
+      <text x="539" y="384">会话记忆 + 长期记忆</text>
+      <text x="539" y="404">候选审核 · 按需召回</text>
+      <text x="797" y="384">28 个内置工具 · MCP</text>
+      <text x="797" y="404">Skill 正文与包内资料</text>
+      <text x="1049" y="384">全局 webhook</text>
+      <text x="1049" y="404">发前过沙箱</text>
+      <text x="406" y="546">会话 · 审计 · 运行检查点</text>
+      <text x="406" y="566">Flyway 双轨，默认 SQLite</text>
+      <text x="916" y="546">Agent 目录 · Skill · 记忆</text>
+      <text x="916" y="566">一个目录定义一个 Agent</text>
     </g>
-    <g text-anchor="middle" fill="#64748b" font-size="12.5">
-      <text x="324" y="366">主流大模型与本地推理</text>
-      <text x="664" y="366">会话记忆 + 长期记忆</text>
-      <text x="1004" y="366">工具执行与白名单校验</text>
+    <g text-anchor="middle" fill="#C9BFB3" font-size="13">
+      <text x="912" y="232">上下文预算 · 审批与 Hook</text>
+      <text x="912" y="252">断点续执行 · 同 Agent 受控委派</text>
     </g>
 
-    <!-- 收敛到基础层 -->
-    <g stroke="#94a3b8" stroke-width="2" fill="none">
-      <path d="M324,392 V414 M664,392 V414 M1004,392 V414 M324,414 H1004"/>
-      <line x1="664" y1="414" x2="664" y2="428" marker-end="url(#arrow)"/>
+    <g fill="#F2B441" text-anchor="middle" font-size="18" font-weight="600">
+      <text x="600" y="146">↓</text>
+      <text x="600" y="294">↓</text>
+      <text x="600" y="454">↓</text>
     </g>
 
-    <!-- 基础层 -->
-    <g filter="url(#shadow)" fill="#fffbeb" stroke="#fde68a" stroke-width="1.5">
-      <rect x="168" y="428" width="440" height="92" rx="10"/>
-      <rect x="720" y="428" width="440" height="92" rx="10"/>
-    </g>
-    <g text-anchor="middle" fill="#b45309">
-      <text x="388" y="468" font-size="16" font-weight="600">SQLite（会话与审计落库）</text>
-      <text x="940" y="468" font-size="16" font-weight="600">.sableos/ 文件系统</text>
-    </g>
-    <g text-anchor="middle" fill="#64748b" font-size="12.5">
-      <text x="388" y="494">Session · tool_invocations · llm_calls</text>
-      <text x="940" y="494">Agent 目录 · 记忆 · 配置</text>
-    </g>
-
+    <text x="600" y="662" fill="#7A6E64" font-size="13" text-anchor="middle">知识库、人格库、飞书 / 企微 / 钉钉仍是目标模块，尚未建库，不画进当前运行时。</text>
   </g>
 </svg>

@@ -125,7 +125,7 @@ curl -s https://api.github.com/repos/<owner>/<repo>/environments/github-pages/de
 | `assets/logo.svg` | 主标识，深色底应用图标 | 512 × 512 |
 | `assets/logo-mark.svg` | 无底版，供深色界面 | 64 × 64 |
 | `assets/logo-mark-mono.svg` | 单色版，继承 `currentColor` | 64 × 64 |
-| `assets/favicon.svg` | favicon，两枚箭头加粗简化 | 64 × 64（16px 可辨） |
+| `assets/favicon.svg` | favicon，与主标识同一枚三 chevron，深色圆角底 | 64 × 64 |
 | `assets/logo-horizontal-dark.svg` | 横向组合 · 深底 | 640 × 160 |
 | `assets/logo-horizontal-light.svg` | 横向组合 · 浅底 | 640 × 160 |
 | `website/assets/img/og-cover.png` | 社交分享封面 | 1200 × 630 |
@@ -135,6 +135,8 @@ curl -s https://api.github.com/repos/<owner>/<repo>/environments/github-pages/de
 ```bash
 python design/assets/make-logo.py
 ```
+
+生成结果在 `design/assets/`。站点导航、文档首页和管理台用的是副本：`website/assets/img/`、`docs/images/logo.svg`，以及 `sableos-web` 里的 `public/favicon.svg` 和 `static/admin/favicon.svg`。改完几何后要一并复制，否则浏览器标签和顶栏仍是旧图。
 
 ## 设计变量
 
@@ -295,7 +297,7 @@ sableos/
 而 `public/` 是构建期产物目录的约定，本站点是**零构建纯静态**，没有这一步，所以已改为 docs 本地路径，
 让文档不再依赖 `website/` 的目录形状。
 
-当前状态：**12 处文件都已在 `docs/images/`**。`architecture.svg` 仍是早期冷灰蓝，和现行品牌色不一致。
+当前状态：**12 处文件都已在 `docs/images/`**。`architecture.svg` 用暖墨和燃金，画的是当前单机运行时（含 `run` / `eval`、检查点、委派和费用估算）。`docs-architecture-light.svg` 仍是《技术方案》第 2 章的分层原图，不在公开站点上替换。
 
 | 目标文件（`docs/images/` 下） | 内容 | 状态 |
 | --- | --- | --- |
@@ -312,6 +314,5 @@ sableos/
 | `docs-scheduler.svg` | 定时任务是第三种触发源，与 CLI / Web Service 同调 AgentService | ✅ 已入库 |
 | `docs-agent-lifecycle.svg` | 两条录入路径一段注册代码，免重启即上线 | ✅ 已入库 |
 
-绘制时建议直接复用 `tokens.css` 的 sable / ember 色值，避免与站点风格脱节 ——
-现有的 `docs/images/architecture.svg` 还是仓库早期的冷灰蓝配色，与现行品牌色不一致，
-可在补图时一并重绘。
+绘制时直接复用 `tokens.css` 的 sable / ember 色值，避免与站点风格脱节。
+`docs/images/architecture.svg` 已按这套色重绘，并与 README、站点架构节对齐。

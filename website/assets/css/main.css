@@ -312,6 +312,7 @@ pre {
 }
 
 .sd-brand__mark {
+  display: block;
   width: 30px;
   height: 30px;
   flex: none;

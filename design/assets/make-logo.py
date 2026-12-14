@@ -149,10 +149,14 @@ svg = svg_open(64, 64, "SableOS 标识（单色）", "单色版标识，颜色�
 svg += "  </defs>\n" + mark_group(paths3, stroke="currentColor") + "\n</svg>\n"
 write("logo-mark-mono.svg", svg)
 
-# 4) favicon：两枚 chevron 加粗，保证 16px 下仍可辨识
-paths_f, _ = build_geometry(2, sw=6.4, arm_dy=4.6, arm_dx=5.2, pitch_x=6.6, pitch_y=0.0, gap=4.6, bar_len=7.4)
-svg = svg_open(64, 64, "SableOS", "favicon：简化两枚箭头加收束短横。")
-svg += FORGE_GRAD + "\n  </defs>\n" + mark_group(paths_f, sw=6.4) + "\n</svg>\n"
+# 4) favicon：与主标识同一枚三 chevron，落在同比例深色圆角底上。
+#    浏览器标签、管理台和 README 因此是同一块应用图标，不再另画两枚横排箭头。
+svg = svg_open(64, 64, "SableOS", "favicon：与主标识同一枚三 chevron，深色圆角底。")
+svg += TILE_GRAD + "\n" + FORGE_GRAD + "\n  </defs>\n"
+svg += '  <rect width="64" height="64" rx="14" fill="url(#tile)"/>\n'
+svg += '  <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.07"/>\n'
+svg += '  <circle cx="32" cy="29.75" r="22.5" fill="url(#glow)"/>\n'
+svg += mark_group(paths3) + "\n</svg>\n"
 write("favicon.svg", svg)
 
 # 5) 横向组合（标识 + 字标），供 og:image / 社交卡片 / 白皮书封面

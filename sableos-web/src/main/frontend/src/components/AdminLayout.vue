@@ -150,7 +150,21 @@ onMounted(() => {
         </button>
 
         <RouterLink to="/" class="brand" :aria-label="t('SableOS 管理台首页')">
-          <span class="brand__mark" aria-hidden="true">S</span>
+          <svg class="brand__mark" viewBox="0 0 64 64" aria-hidden="true">
+            <defs>
+              <linearGradient id="sable-forge" x1="0.10" y1="0" x2="0.90" y2="1">
+                <stop offset="0" stop-color="#FADFA6" />
+                <stop offset="0.45" stop-color="#F2B441" />
+                <stop offset="1" stop-color="#CE8B12" />
+              </linearGradient>
+            </defs>
+            <g fill="none" stroke="url(#sable-forge)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18.10 23.75L22.90 28.00L18.10 32.25" stroke-opacity="0.42" />
+              <path d="M23.90 27.75L28.70 32.00L23.90 36.25" stroke-opacity="0.68" />
+              <path d="M29.70 31.75L34.50 36.00L29.70 40.25" />
+              <path d="M38.90 36.00H45.90" stroke-opacity="0.95" />
+            </g>
+          </svg>
           <span class="brand__name">SableOS</span>
           <span class="brand__divider" aria-hidden="true" />
           <span class="brand__product">{{ t('管理台') }}</span>
@@ -315,17 +329,10 @@ onMounted(() => {
 }
 
 .brand__mark {
-  display: grid;
+  display: block;
   width: 24px;
   height: 24px;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-sm);
-  color: var(--accent);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-  place-items: center;
+  flex: none;
 }
 
 .brand__name {

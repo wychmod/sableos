@@ -430,13 +430,13 @@
       'One facade for session and long-term memory. With an Agent context, Markdown is written to <code class="sd-inline-code">.sableos/agents/&lt;name&gt;/MEMORY.md</code>; otherwise it falls back to <code class="sd-inline-code">.sableos/memory/&lt;profile&gt;/MEMORY.md</code>. Backends are pluggable (Markdown / SQLite / self-hosted Mem0).',
     "core.c4.title": "Tool system",
     "core.c4.text":
-      'Fourteen built-in Tools plus three tiers of Plugin Tool integration; an MCP client connects external tools. File, shell, HTTP and notification calls pass <code class="sd-inline-code">Sandbox</code> whitelist checks, and every call lands in the <code class="sd-inline-code">tool_invocations</code> audit trail.',
+      'Twenty-eight built-in Tools, plus three tiers of Plugin Tool integration and an MCP client. File, shell, HTTP and notification calls pass <code class="sd-inline-code">Sandbox</code> whitelist checks, and every call lands in the <code class="sd-inline-code">tool_invocations</code> audit trail.',
     "core.c5.title": "Web Service",
     "core.c5.text":
-      "Every capability is exposed over REST. The core phase has 11 endpoints, plus Agent management, schedule v2, notify channels and the sandbox whitelist. Business systems integrate over HTTP in any language; /admin is served by the same process.",
+      "Capabilities are exposed over REST and SSE. Beyond core sessions and Agent management there are run streams, audit, approval, checkpoints, cost and delegation. /admin is the same process; Swagger UI is the full list.",
     "core.c6.title": "Three evolution tracks",
     "core.c6.text":
-      "Single-node runtime kernel → distributed foundation → cross-node Agent collaboration. Horizontal capabilities (multi-tenancy, SSO, full audit queries, observability) land alongside each phase.",
+      "Single-node runtime kernel → distributed foundation → cross-node Agent collaboration. Audit, tool governance and the admin console are already in the single-node kernel; multi-tenancy and SSO stay in later phases.",
 
     "feat.eyebrow": "Key features",
     "feat.title": "Nine product principles",
@@ -473,17 +473,33 @@
     "arch.eyebrow": "Architecture",
     "arch.title": "One message, processed in four layers",
     "arch.lead":
-      "The stack in one line: JDK 21 + Spring Boot 3.x + Spring AI Alibaba + a self-implemented ReAct loop + SQLite + Picocli.",
+      "The stack in one line: JDK 21 + Spring Boot 3.x + Spring AI Alibaba + a self-implemented ReAct loop + SQLite (optional PostgreSQL) + Picocli. The layers below are the runtime that exists today, not the modules that have no directory yet.",
     "arch.l1": "Access layer",
     "arch.l2": "Engine layer",
     "arch.l3": "Capability layer",
     "arch.l4": "Foundation layer",
+    "arch.chip.cli": "CLI · chat / run / eval",
     "arch.chip.scheduler": "AgentScheduler (cron triggers)",
-    "arch.chip.ws": "Web Service (REST API)",
+    "arch.chip.ws": "Web · REST, SSE, admin console",
     "arch.chip.agentService": "AgentService (unified entry)",
-    "arch.chip.reactLoop": "ReActLoop (self-implemented)",
-    "arch.chip.sqlite": "SQLite (Session / tool_invocations / llm_calls)",
+    "arch.chip.reactLoop": "ReActLoop · budget, approval, hooks",
+    "arch.chip.resume": "Checkpoint resume · same-Agent delegation",
+    "arch.chip.provider": "Provider · failure recovery, cost estimate",
+    "arch.chip.memory": "Memory · candidate review, on-demand recall",
+    "arch.chip.tool": "Tool + Sandbox + Skill",
+    "arch.chip.notify": "Notify · global webhooks",
+    "arch.chip.sqlite": "SQLite / PostgreSQL · sessions, audit, checkpoints",
     "arch.chip.fs": ".sableos/ filesystem",
+    "arch.nowTitle": "Already running in this kernel",
+    "arch.now.c1.title": "Single run and resume",
+    "arch.now.c1.text":
+      '<code class="sd-inline-code">sableos run</code> executes once without a prompt. <code class="sd-inline-code">--resume</code> continues confirmed progress under a new runId; <code class="sd-inline-code">json2</code> separates completed, partial and stopped early.',
+    "arch.now.c2.title": "Cost and fixed evals",
+    "arch.now.c2.text":
+      '<code class="sd-inline-code">--cost</code> estimates from token usage and writes only to stderr. <code class="sd-inline-code">sableos eval --suite</code> runs a fixed question set; <code class="sd-inline-code">--baseline</code> compares it with the previous report.',
+    "arch.now.c3.title": "Skills and controlled delegation",
+    "arch.now.c3.text":
+      "Read files inside a bound Skill package; --skill applies only to the current turn. Same-Agent read-only work orders can continue and return a conclusion, evidence and unverified items. Cross-Agent delegation stays off by default.",
     "arch.mavenTitle": "Project structure · Maven multi-module",
     "arch.tbl.caption":
       "Per chapter 10 of the Technical Solution: 14 modules targeted; v0.1.0 delivers 9 of them.",
@@ -493,16 +509,17 @@
     "arch.status.now": "Delivered",
     "arch.status.planned": "Planned",
     "arch.r.core":
-      "Core abstractions and interfaces: SableTool, Profile, ContextLoader, ReActLoop, PromptBuilder, ToolExecutor, AgentService, AgentScheduler",
+      "ReActLoop, ToolExecutor, AgentService, plus the run, checkpoint, delegation, cost and eval contracts",
     "arch.r.provider":
       "Provider service, Function Calling adapter, explicit provider-name-to-ChatModel mapping",
     "arch.r.memory": "Memory facade, long-term memory, save_memory / recall_memory tools",
     "arch.r.tool":
       "Built-in Tools, MCP client, ToolRegistry, Sandbox and notify adapters (3-in-1)",
-    "arch.r.storage": "Persistence: Session, tool-call and LLM-call audit records",
-    "arch.r.web": "Web server, six ApiControllers, OpenAPI docs",
-    "arch.r.cli": "CLI entry: Picocli, ConfigLoader",
-    "arch.r.channelCli": "CLI channel: interactive sableos chat",
+    "arch.r.storage":
+      "SQLite by default, PostgreSQL optional; sessions, audit and run checkpoints",
+    "arch.r.web": "REST, SSE and OpenAPI; the admin console shares the process",
+    "arch.r.cli": "Picocli: chat, serve, gateway, plus run and eval",
+    "arch.r.channelCli": "CLI chat, with Markdown rendered block by block in the terminal",
     "arch.r.boot":
       "Spring Boot launcher: main class, auto-configuration, dependency aggregation",
     "arch.r.persona": "Persona library: built-in presets plus custom persona CRUD",
@@ -514,7 +531,7 @@
     "arch.r.dingtalk": "DingTalk inbound channel (mirrors Feishu / WeCom)",
     "arch.note.title": "Modules decouple through interfaces",
     "arch.note.text":
-      "In the extension phase, a new channel or tool implementation adds a new module — core stays untouched.",
+      "In the extension phase, a new channel or tool implementation adds a new module — core stays untouched. Persona, knowledge and the Feishu, WeCom and DingTalk channels have no module yet, so KnowledgeService is not on the capability layer above.",
 
     "qs.eyebrow": "Quick start",
     "qs.title": "Four commands from zero to a conversational Agent",
@@ -555,16 +572,23 @@
     "qs.tree.c7": "# custom personas",
     "qs.tree.c8": "# fallback when there is no Agent context",
     "qs.tree.c8b": "# this Agent's long-term memory",
-    "qs.modesTitle": "Three run modes",
+    "qs.modesTitle": "Run commands",
     "qs.modes.thCmd": "Command",
     "qs.modes.thMode": "Mode",
     "qs.modes.thDesc": "Description",
     "qs.modes.r1.mode": "Interactive chat",
-    "qs.modes.r1.desc": "Local CLI interaction",
+    "qs.modes.r1.desc":
+      "Local CLI. --skill names bound Skills for this turn only",
     "qs.modes.r2.desc":
       "Starts the REST API service; scheduled jobs run persistently with it",
     "qs.modes.r3.mode": "Daemon",
     "qs.modes.r3.desc": "Mounts multiple channels at once",
+    "qs.modes.r4.mode": "Single run",
+    "qs.modes.r4.desc":
+      "One non-interactive execution. Supports --resume, --cost, and json2 / jsonl2",
+    "qs.modes.r5.mode": "Fixed eval",
+    "qs.modes.r5.desc":
+      "sableos eval --suite runs a fixed question set; --baseline compares with the previous report",
 
     "prin.eyebrow": "Design principles",
     "prin.title": "Seven non-negotiable constraints",
@@ -598,10 +622,10 @@
     "road.label.planned": "Planned",
     "road.label.vision": "Vision",
     "road.ph1.title": "Phase 1 · Single-node runtime kernel",
-    "road.ph1.i1": "All five core capabilities working end to end",
+    "road.ph1.i1": "The five core capabilities, plus approval, sandbox and the admin console",
     "road.ph1.i2": "Configuration-as-Agent, multiple Agents coexisting",
-    "road.ph1.i3": "REST API access, MCP integration",
-    "road.ph1.i4": "Single-node running and managing a fleet of Agents, production-usable",
+    "road.ph1.i3": "REST API, SSE, and MCP",
+    "road.ph1.i4": "Single run, checkpoint resume, cost estimates and fixed evals",
     "road.ph2.title": "Phase 2 · Distributed foundation",
     "road.ph2.i1": "Stateless nodes",
     "road.ph2.i2": "Externalized state, multi-replica deployment",
@@ -611,9 +635,9 @@
     "road.ph3.i2": "A2A protocol integration",
     "road.ph3.i3":
       "Cross-node discovery, delegation and reliable async collaboration for Agents across nodes",
-    "road.note.title": "Horizontal capabilities · landing alongside each phase",
+    "road.note.title": "Still ahead, and already in the kernel",
     "road.note.text":
-      "Multi-tenancy, SSO, full audit queries, tool governance and observability.",
+      "Multi-tenancy, SSO, the persona library, the knowledge base and the three IM channels stay in later phases. Audit queries, tool governance, the admin console and Actuator / Prometheus are already in the single-node kernel.",
 
     "eco.eyebrow": "Ecosystem & standards",
     "eco.title": "Interoperate with the ecosystem — don't invent protocols",
