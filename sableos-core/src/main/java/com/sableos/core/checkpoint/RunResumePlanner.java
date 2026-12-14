@@ -1,5 +1,6 @@
 package com.sableos.core.checkpoint;
 
+import com.sableos.core.checkpoint.verify.ResumeVerdict;
 import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.run.RunStore;
@@ -118,7 +119,8 @@ public final class RunResumePlanner {
         session,
         resumeBudgetMs(context.payload(), record),
         decision.pendingVerificationCount(),
-        context.payload().messagesTruncated());
+        context.payload().messagesTruncated(),
+        decision.verdict());
   }
 
   /**
@@ -205,6 +207,7 @@ public final class RunResumePlanner {
    * @param remainingBudgetMs 剩余活跃预算（0 表示无从得知，调用方按默认预算处理）
    * @param pendingVerificationCount 待核对项数
    * @param historyTruncated 历史尾部是否被截断
+   * @param verdict 058 的完整核对结论（含逐项明细、已核实调用与缺结果调用）；057 的默认校验为 null
    */
   @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
       value = {"EI_EXPOSE_REP", "EI_EXPOSE_REP2"},
@@ -217,8 +220,39 @@ public final class RunResumePlanner {
       Session session,
       long remainingBudgetMs,
       int pendingVerificationCount,
-      boolean historyTruncated)
+      boolean historyTruncated,
+      ResumeVerdict verdict)
       implements Result {
+
+    /** 057 兼容构造：没有 058 的核对结论。 */
+    public Planned(
+        String originalRunId,
+        RunRecord originalRecord,
+        Session session,
+        long remainingBudgetMs,
+        int pendingVerificationCount,
+        boolean historyTruncated) {
+      this(
+          originalRunId,
+          originalRecord,
+          session,
+          remainingBudgetMs,
+          pendingVerificationCount,
+          historyTruncated,
+          null);
+    }
+
+    /**
+     * 恢复时需要向模型补中断说明的调用标识（058）。
+     *
+     * <p>取核对结论里「缺结果」的集合；没有核对结论时退化为快照里的待执行调用——两者都不补造成功结果，只给固定说明。
+     */
+    public java.util.Set<String> unconfirmedToolCallIds() {
+      if (verdict instanceof ResumeVerdict.Pass pass) {
+        return pass.unconfirmedToolCallIds();
+      }
+      return java.util.Set.of();
+    }
 
     /** 原运行是否仍处于可被再次恢复的状态（终态或未终止都不影响，规划阶段已由对上账）。 */
     public boolean originalTerminal() {

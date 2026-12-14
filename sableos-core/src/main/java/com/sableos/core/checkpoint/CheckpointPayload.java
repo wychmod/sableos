@@ -26,6 +26,7 @@ import java.util.List;
  * @param workspaceId 025 活动任务工作区标识（可空）
  * @param approvalBinding 审批前中断时的绑定摘要（可空）
  * @param truncated {@code confirmedResults} 是否被裁剪
+ * @param configFingerprint 058：快照时刻 Agent 与模型配置的规范化指纹（可空——旧快照没有这一列）
  */
 @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
     value = "EI_EXPOSE_REP",
@@ -46,10 +47,11 @@ public record CheckpointPayload(
     long remainingActiveBudgetMs,
     String workspaceId,
     ApprovalBindingSummary approvalBinding,
-    boolean truncated) {
+    boolean truncated,
+    String configFingerprint) {
 
-  /** 当前载荷结构版本。 */
-  public static final int CURRENT_SCHEMA_VERSION = 1;
+  /** 当前载荷结构版本（058 追加 {@code configFingerprint}）。 */
+  public static final int CURRENT_SCHEMA_VERSION = 2;
 
   /** {@code confirmedResults} 的条数上限：超出时只保留最近若干条并置 {@code truncated=true}。 */
   public static final int MAX_CONFIRMED_RESULTS = 20;
@@ -70,6 +72,44 @@ public record CheckpointPayload(
     confirmedResults = (confirmedResults == null) ? List.of() : List.copyOf(confirmedResults);
     toolActions = (toolActions == null) ? List.of() : List.copyOf(toolActions);
     remainingActiveBudgetMs = Math.max(0L, remainingActiveBudgetMs);
+  }
+
+  /**
+   * 058 之前的 14 参形态（无配置指纹）。
+   *
+   * <p>保留它让既有构造点与测试夹具零改动：指纹为 null 表示「快照没有记录过配置」，核对侧按「无从比较」处理而不是判为变化。
+   */
+  public CheckpointPayload(
+      int schemaVersion,
+      OriginalTask originalTask,
+      int messageCount,
+      int lastMessageIndex,
+      String messagesJson,
+      boolean messagesTruncated,
+      List<TodoSnapshot> todos,
+      List<PendingToolCall> pendingToolCalls,
+      List<ConfirmedResult> confirmedResults,
+      List<ToolActionState> toolActions,
+      long remainingActiveBudgetMs,
+      String workspaceId,
+      ApprovalBindingSummary approvalBinding,
+      boolean truncated) {
+    this(
+        schemaVersion,
+        originalTask,
+        messageCount,
+        lastMessageIndex,
+        messagesJson,
+        messagesTruncated,
+        todos,
+        pendingToolCalls,
+        confirmedResults,
+        toolActions,
+        remainingActiveBudgetMs,
+        workspaceId,
+        approvalBinding,
+        truncated,
+        null);
   }
 
   /**

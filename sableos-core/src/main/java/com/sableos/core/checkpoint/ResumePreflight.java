@@ -1,11 +1,12 @@
 package com.sableos.core.checkpoint;
 
+import com.sableos.core.checkpoint.verify.ResumeVerdict;
+
 /**
- * 恢复前的现场校验端口（057 FR-007；058 的真正实现在此换掉默认值）。
+ * 恢复前的现场校验端口（057 FR-007；058 用真实核对实现）。
  *
- * <p><b>为什么本 feature 只给默认实现</b>：058 负责校验快照版本、会话归属、当前权限、Agent 与模型配置、工作目录、Git 提交与文件指纹、
- * 子任务状态，并结合工具审计核对写入 / 通知 / 外部调用。这些判定需要 058 的现场信息，本 feature 拿不到；把「默认全部通过」写死在这里、 让 058
- * 用同签名替换，恢复链路今天就是完整可跑的，而核对强度可以独立演进。
+ * <p><b>057 只给默认实现</b>：只回答「能不能恢复」，现场判定留给 058。058 用同签名实现覆盖默认值，并额外带出逐项明细与 可复核的在外操作——因此 {@link
+ * Decision} 增加一个可空的 {@link ResumeVerdict}，既有四参构造保持兼容。
  *
  * <p>实现必须是**只读且快速**的：它在恢复受理之前同步执行，任何 IO 失败都应当返回 {@link Decision#blocked} 而不是抛异常——
  * 恢复被拦下是安全结论，恢复因为异常崩掉则不可诊断。
@@ -27,12 +28,29 @@ public interface ResumePreflight {
    * @param reasonCode 未通过时的稳定原因码（通过时为 null）
    * @param detail 未通过时的人类可读说明（通过时为 null）
    * @param pendingVerificationCount 需要人工核对的在外操作数（通过时也如实给出，供界面展示）
+   * @param verdict 058 的完整核对结论（含逐项明细、已核实调用与缺结果调用）；057 的默认实现为 null
    */
-  record Decision(boolean passed, String reasonCode, String detail, int pendingVerificationCount) {
+  record Decision(
+      boolean passed,
+      String reasonCode,
+      String detail,
+      int pendingVerificationCount,
+      ResumeVerdict verdict) {
+
+    /** 057 兼容构造：只有四段结论，没有逐项核对明细。 */
+    public Decision(
+        boolean passed, String reasonCode, String detail, int pendingVerificationCount) {
+      this(passed, reasonCode, detail, pendingVerificationCount, null);
+    }
 
     /** 通过：默认实现的返回值，也用于「尚无核对实现」的部署。 */
     public static Decision pass(int pendingVerificationCount) {
-      return new Decision(true, null, null, pendingVerificationCount);
+      return new Decision(true, null, null, pendingVerificationCount, null);
+    }
+
+    /** 通过，并带出 058 的完整核对结论。 */
+    public static Decision pass(ResumeVerdict.Pass verdict) {
+      return new Decision(true, null, null, verdict.pendingVerificationCount(), verdict);
     }
 
     /**
@@ -44,7 +62,17 @@ public interface ResumePreflight {
      * @return 未通过的结论
      */
     public static Decision blocked(String reasonCode, String detail, int pendingVerificationCount) {
-      return new Decision(false, reasonCode, detail, pendingVerificationCount);
+      return new Decision(false, reasonCode, detail, pendingVerificationCount, null);
+    }
+
+    /** 拦截，并带出 058 的完整核对结论（明细里含影响范围与核对方法）。 */
+    public static Decision blocked(ResumeVerdict.Blocked verdict) {
+      return new Decision(
+          false,
+          verdict.reasonCode(),
+          verdict.composedDetail(),
+          verdict.pendingVerificationCount(),
+          verdict);
     }
   }
 }

@@ -78,15 +78,83 @@ public class CheckpointConfiguration {
   }
 
   /**
-   * 恢复前的现场校验 SPI。
+   * 058：恢复前的现场核对（逐项检查 + 首个拦截短路）。
    *
-   * <p>057 只提供默认实现（「有快照且载荷可解析即放行」）；058 会提供带现场核对的实现覆盖它。用 {@code @ConditionalOnMissingBean} 是为了让 058
-   * 的直接定义生效，而不是出现两个同类型 Bean 让按类型注入失败。
+   * <p>只有核对所需的**全部**事实来源都在时才启用真实核对：缺任何一个读取口都会让对应检查项退化为「跳过」，那时「核对通过」就不再等于
+   * 「核对过」，恢复入口会误以为现场已被确认。因此依赖不全时整体回落到 057 的 {@link DefaultResumePreflight}，由它只判「能不能恢复」。
+   *
+   * <p>依赖全部用 {@link ObjectProvider} 取：storage / web 的轻量切片上下文里大部分读取口不存在，而本配置仍要能加载。
+   *
+   * @param verifierProvider 若上层另有核对器实现，优先使用它
    */
   @Bean
-  @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(ResumePreflight.class)
-  public ResumePreflight resumePreflight() {
-    return new DefaultResumePreflight();
+  public ResumePreflight resumePreflight(
+      ObjectProvider<com.sableos.core.checkpoint.verify.ResumeVerifier> verifierProvider,
+      ObjectProvider<RunStore> runStoreProvider,
+      ObjectProvider<SessionManager> sessionManagerProvider,
+      ObjectProvider<com.sableos.core.profile.ProfileRegistry> profileRegistryProvider,
+      ObjectProvider<com.sableos.core.filechange.TaskWorkspaceStore> workspaceStoreProvider,
+      ObjectProvider<com.sableos.core.filechange.FileChangeStore> fileChangeStoreProvider,
+      ObjectProvider<com.sableos.core.delegation.WorkOrderStore> workOrderStoreProvider,
+      ObjectProvider<SessionTodoStore> todoStoreProvider,
+      ObjectProvider<com.sableos.core.tool.ToolAuthorizationService> authorizationProvider,
+      ObjectProvider<com.sableos.core.filechange.ReadVersionProbe> probeProvider,
+      ObjectProvider<com.sableos.tool.sandbox.Sandbox> sandboxProvider) {
+    com.sableos.core.checkpoint.verify.ResumeVerifier verifier = verifierProvider.getIfAvailable();
+    if (verifier == null) {
+      verifier =
+          buildVerifier(
+              runStoreProvider.getIfAvailable(),
+              sessionManagerProvider.getIfAvailable(),
+              profileRegistryProvider.getIfAvailable(),
+              workspaceStoreProvider.getIfAvailable(),
+              fileChangeStoreProvider.getIfAvailable(),
+              workOrderStoreProvider.getIfAvailable(),
+              todoStoreProvider.getIfAvailable(),
+              authorizationProvider.getIfAvailable(),
+              probeProvider.getIfAvailable(),
+              sandboxProvider.getIfAvailable());
+    }
+    return verifier == null
+        ? new DefaultResumePreflight()
+        : new com.sableos.core.checkpoint.VerifyingResumePreflight(verifier);
+  }
+
+  /** 依赖齐全时组装生产核对器；任一读取口缺席返回 null（调用方回落到 057 的默认校验）。 */
+  private static com.sableos.core.checkpoint.verify.ResumeVerifier buildVerifier(
+      RunStore runStore,
+      SessionManager sessionManager,
+      com.sableos.core.profile.ProfileRegistry profileRegistry,
+      com.sableos.core.filechange.TaskWorkspaceStore workspaceStore,
+      com.sableos.core.filechange.FileChangeStore fileChangeStore,
+      com.sableos.core.delegation.WorkOrderStore workOrderStore,
+      SessionTodoStore todoStore,
+      com.sableos.core.tool.ToolAuthorizationService authorizationService,
+      com.sableos.core.filechange.ReadVersionProbe probe,
+      com.sableos.tool.sandbox.Sandbox sandbox) {
+    if (runStore == null
+        || sessionManager == null
+        || profileRegistry == null
+        || workspaceStore == null
+        || fileChangeStore == null
+        || workOrderStore == null
+        || todoStore == null
+        || authorizationService == null
+        || probe == null) {
+      return null;
+    }
+    return com.sableos.core.checkpoint.verify.DefaultResumeVerifier.standard(
+        new com.sableos.core.checkpoint.verify.DefaultResumeFactsCollector(
+            runStore,
+            sessionManager,
+            profileRegistry,
+            workspaceStore,
+            fileChangeStore,
+            workOrderStore,
+            todoStore),
+        new com.sableos.core.checkpoint.verify.PermissionChecker(
+            authorizationService, new SandboxResumeTargetGuard(sandbox)),
+        new com.sableos.core.checkpoint.verify.ToolActionChecker(probe));
   }
 
   /** 057：恢复编排器（只读规划 + 预算继承 + 历史尾部合并）。 */

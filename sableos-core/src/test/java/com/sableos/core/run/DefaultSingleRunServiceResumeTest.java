@@ -144,7 +144,8 @@ class DefaultSingleRunServiceResumeTest {
             new CancellationToken(),
             (type, payload) -> null);
     when(coordinator.context(RUN_ID)).thenReturn(context);
-    when(agentService.resumeFromCheckpoint(session, RUN_ID)).thenReturn("已恢复并完成");
+    when(agentService.resumeFromCheckpoint(session, RUN_ID, java.util.Set.of()))
+        .thenReturn("已恢复并完成");
     when(coordinator.find(RUN_ID)).thenReturn(Optional.of(completedRecord()));
     when(coordinator.terminalSnapshot(any(RunRecord.class)))
         .thenReturn(
@@ -173,7 +174,7 @@ class DefaultSingleRunServiceResumeTest {
     assertThat(captured[0].entryPoint()).isEqualTo(DefaultSingleRunService.RESUME_ENTRY_POINT);
     // 恢复必须走续跑链路，绝不能重新 process 一条新消息。
     verify(agentService, never()).process(any(), any());
-    verify(agentService).resumeFromCheckpoint(session, RUN_ID);
+    verify(agentService).resumeFromCheckpoint(session, RUN_ID, java.util.Set.of());
     // 原运行的快照链上要留下「已被谁接手」的记录，防同一任务被恢复两次。
     verify(checkpoints).markResumed(ORIGINAL_RUN_ID, RUN_ID);
   }
@@ -223,7 +224,7 @@ class DefaultSingleRunServiceResumeTest {
     assertThat(output.status()).isEqualTo("COMPLETED");
     // 「继续」是一次普通新任务：绝不查快照、绝不走续跑链路。
     verify(planner, never()).plan(any());
-    verify(agentService, never()).resumeFromCheckpoint(any(), any());
+    verify(agentService, never()).resumeFromCheckpoint(any(), any(), any());
     verify(agentService).process(session, "继续");
   }
 

@@ -293,10 +293,27 @@ public final class AgentService {
    * @throws IllegalArgumentException 会话声明的 Agent 未在注册表登记
    */
   public String resumeFromCheckpoint(Session session, String runId) {
+    return resumeFromCheckpoint(session, runId, java.util.Set.of());
+  }
+
+  /**
+   * 058：从断点快照续跑，并按核对结论给缺结果的调用补中断说明。
+   *
+   * <p>说明只写进<b>模型可见副本</b>：标识挂在本次 {@link RunContext} 上，由 {@code PromptBuilder} 在组装提示时按标识现算；
+   * 会话历史与审计原文一字不动，重复恢复也不会重复补写，更不会因此执行任何工具。
+   *
+   * @param session 已并入历史尾部的会话
+   * @param runId 本次恢复运行标识
+   * @param noticeToolCallIds 需要补中断说明的调用标识（空集 = 不补）
+   * @return 最终答复文本
+   */
+  public String resumeFromCheckpoint(
+      Session session, String runId, java.util.Set<String> noticeToolCallIds) {
     RunContext context = RunContext.current();
     if (context == null) {
       throw new IllegalArgumentException("恢复运行缺少运行上下文");
     }
+    context.resumeNoticeToolCallIds(noticeToolCallIds);
     boolean queued = runCoordinator != null;
     try {
       Profile profile = profileRegistry.get(session.profileName());

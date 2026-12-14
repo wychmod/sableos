@@ -78,6 +78,9 @@ public final class PromptBuilder {
   /** 044：需要核验版本的工具名。 */
   private static final String READ_FILE_TOOL = "read_file";
 
+  /** 058：恢复时给缺失结果的工具调用补的固定中断说明（只在模型可见副本里出现，绝不落库）。 */
+  static final String RESUME_INTERRUPTED_NOTICE = "上次调用中断，结果未确认，请先核对";
+
   private final ContextLoader contextLoader;
   private final ToolCatalog toolCatalog;
   private final MemoryProvider memoryProvider;
@@ -1231,6 +1234,11 @@ public final class PromptBuilder {
     SessionMessage assistant = messages.get(0);
     List<SessionMessage> toolMessages = messages.subList(1, messages.size());
     if (!pairingComplete(assistant, toolMessages)) {
+      // 058：只有「缺结果且这些标识已由核对结论点名」时才补中断说明；其余不完整情况保持 020 的兼容降级。
+      List<ChatMessage> resumed = resumedPairing(unit, contentParts);
+      if (resumed != null) {
+        return resumed;
+      }
       return List.of(ChatMessage.assistant(compatText(renderedParts), List.of()));
     }
     List<ChatMessage> result = new ArrayList<>(messages.size());
@@ -1240,6 +1248,68 @@ public final class PromptBuilder {
       // 结构化消息必须携带压缩后的内容（contentParts 与 unit.messages() 下标对齐）。
       result.add(
           ChatMessage.toolResult(tool.toolCallId(), tool.toolName(), contentParts.get(index + 1)));
+    }
+    return List.copyOf(result);
+  }
+
+  /**
+   * 058：给「结果缺失」的工具调用补一条固定中断说明，构造仍可原生配对的消息。
+   *
+   * <p><b>只改模型可见副本</b>：合成消息只进入本次请求的 {@code messages}，{@code sessions.messages_json} 与 {@code
+   * tool_invocations.result_json} 一字不动；说明按调用标识在每次组装时现算，重复恢复不会累积，也不会因此触发任何工具执行。
+   *
+   * <p>只有同时满足下列条件才补：缺失的调用标识全部被 058 的核对结论点名；已有结果的调用与请求一一对应、ID 不重复； 每条工具结果都带非空 ID 与工具名。任何一条不满足就返回
+   * {@code null}，交回 020 的兼容降级——绝不伪造配对。
+   *
+   * @param unit 当前历史单元（{@code TOOL_PAIR_GROUP}）
+   * @param contentParts 与 {@code unit.messages()} 下标对齐的结构化正文
+   * @return 原生消息列表；不适用时为 {@code null}
+   */
+  private static List<ChatMessage> resumedPairing(HistoryUnit unit, List<String> contentParts) {
+    RunContext context = RunContext.current();
+    java.util.Set<String> noticeIds =
+        context == null ? java.util.Set.of() : context.resumeNoticeToolCallIds();
+    if (noticeIds.isEmpty()) {
+      return null;
+    }
+    List<SessionMessage> messages = unit.messages();
+    SessionMessage assistant = messages.get(0);
+    if (assistant.toolCalls().isEmpty()) {
+      return null;
+    }
+    java.util.Map<String, Integer> messageIndexByCallId = new java.util.HashMap<>();
+    for (int index = 1; index < messages.size(); index++) {
+      SessionMessage tool = messages.get(index);
+      if (tool.toolCallId() == null
+          || tool.toolCallId().isBlank()
+          || tool.toolName() == null
+          || tool.toolName().isBlank()
+          || messageIndexByCallId.put(tool.toolCallId(), index) != null) {
+        // 既有结果自身不可靠：不补写，交给兼容降级。
+        return null;
+      }
+    }
+    boolean anyMissing = false;
+    for (ToolCallRequest call : assistant.toolCalls()) {
+      if (call.id() == null || call.id().isBlank()) {
+        return null;
+      }
+      if (!messageIndexByCallId.containsKey(call.id())) {
+        if (!noticeIds.contains(call.id())) {
+          return null;
+        }
+        anyMissing = true;
+      }
+    }
+    if (!anyMissing) {
+      return null;
+    }
+    List<ChatMessage> result = new ArrayList<>(assistant.toolCalls().size() + 1);
+    result.add(ChatMessage.assistant(assistant.content(), assistant.toolCalls()));
+    for (ToolCallRequest call : assistant.toolCalls()) {
+      Integer index = messageIndexByCallId.get(call.id());
+      String content = index == null ? RESUME_INTERRUPTED_NOTICE : contentParts.get(index);
+      result.add(ChatMessage.toolResult(call.id(), call.name(), content));
     }
     return List.copyOf(result);
   }

@@ -279,57 +279,12 @@ public final class DefaultSingleRunService implements SingleRunService {
     if (request.resume()) {
       return executeResume(request, externalCancellation, eventListener);
     }
-    Instant now = clock.instant();
-    SingleRunError stageA = request.stageOneInputError();
-    if (stageA != null) {
-      return SingleRunOutput.rejected(request.agentName(), stageA, now);
+    Prepared prepared = prepare(request);
+    if (prepared.rejection() != null) {
+      return prepared.rejection();
     }
-    Profile profile = profileRegistry.get(request.agentName());
-    if (profile == null) {
-      return rejected(
-          request.agentName(),
-          SingleRunError.AGENT_NOT_FOUND,
-          "Agent not found: " + safeDetail(request.agentName()));
-    }
-    Session existing = null;
-    if (request.sessionId() != null && !request.sessionId().isBlank()) {
-      Optional<Session> found = sessionManager.get(request.sessionId());
-      if (found.isEmpty()) {
-        return rejected(
-            request.agentName(),
-            SingleRunError.SESSION_NOT_FOUND,
-            "Session not found: " + safeDetail(request.sessionId()));
-      }
-      existing = found.get();
-      if (!request.agentName().equals(existing.profileName())) {
-        return rejected(
-            request.agentName(),
-            SingleRunError.SESSION_AGENT_MISMATCH,
-            "Session belongs to a different agent: " + safeDetail(request.sessionId()));
-      }
-    }
-
-    // 051：点名 Skill 的绑定校验必须早于会话创建与运行受理——失败时零会话、零运行、零审计、零模型调用。
-    // 放在会话校验之后：会话不存在 / Agent 不匹配是更前置的事实，先报它们才不会把两件事混成「Skill 未绑定」。
-    // 语法校验已在 stageOneInputError 完成，这里只做需要读盘的绑定判定。
-    SkillSelection.Result skillSelection =
-        SkillSelection.checkBindings(contextLoader, request.agentName(), request.skills());
-    if (skillSelection.failed()) {
-      return rejected(request.agentName(), skillSelection.errorCode(), skillSelection.error());
-    }
-    List<String> selectedSkills = skillSelection.skills();
-
-    Session session =
-        existing != null
-            ? existing
-            : sessionManager.openOwned(
-                TraceContext.CHANNEL_CLI_RUN,
-                request.operatorId(),
-                request.agentName(),
-                SessionManager.OpenIntent.NEW,
-                OPERATOR_PREFIX + request.operatorId(),
-                SessionVisibility.UNPROTECTED);
-
+    Session session = prepared.session();
+    List<String> selectedSkills = prepared.selectedSkills();
     CancellationToken cancellation =
         externalCancellation == null ? new CancellationToken() : externalCancellation;
     try (TraceContext.Scope trace = TraceContext.openRoot(TraceContext.CHANNEL_CLI_RUN)) {
@@ -351,9 +306,89 @@ public final class DefaultSingleRunService implements SingleRunService {
         return rejected(request.agentName(), SingleRunError.SESSION_BUSY, busy.getMessage());
       }
       return drive(
-          runId, session, request, selectedSkills, cancellation, eventListener, trace.traceId());
+          runId,
+          session,
+          request,
+          selectedSkills,
+          java.util.Set.of(),
+          cancellation,
+          eventListener,
+          trace.traceId());
     }
   }
+
+  /**
+   * 受理之前的全部只读准备：阶段 A 校验、Agent 存在、会话归属与 051 的 Skill 绑定。
+   *
+   * <p>抽出来是为了让 {@link #execute} 保持「受理 + 驱动」的主线；这里任何一步失败都返回拒绝视图，**不产生**会话、运行或审计行。
+   *
+   * @param request 单次执行请求
+   * @return 会话与点名 Skill，或原样返回的拒绝
+   */
+  private Prepared prepare(SingleRunRequest request) {
+    Instant now = clock.instant();
+    SingleRunError stageA = request.stageOneInputError();
+    if (stageA != null) {
+      return new Prepared(
+          null, List.of(), SingleRunOutput.rejected(request.agentName(), stageA, now));
+    }
+    Profile profile = profileRegistry.get(request.agentName());
+    if (profile == null) {
+      return rejectedPrepared(
+          request.agentName(),
+          SingleRunError.AGENT_NOT_FOUND,
+          "Agent not found: " + safeDetail(request.agentName()));
+    }
+    Session existing = null;
+    if (request.sessionId() != null && !request.sessionId().isBlank()) {
+      Optional<Session> found = sessionManager.get(request.sessionId());
+      if (found.isEmpty()) {
+        return rejectedPrepared(
+            request.agentName(),
+            SingleRunError.SESSION_NOT_FOUND,
+            "Session not found: " + safeDetail(request.sessionId()));
+      }
+      existing = found.get();
+      if (!request.agentName().equals(existing.profileName())) {
+        return rejectedPrepared(
+            request.agentName(),
+            SingleRunError.SESSION_AGENT_MISMATCH,
+            "Session belongs to a different agent: " + safeDetail(request.sessionId()));
+      }
+    }
+
+    // 051：点名 Skill 的绑定校验必须早于会话创建与运行受理——失败时零会话、零运行、零审计、零模型调用。
+    // 放在会话校验之后：会话不存在 / Agent 不匹配是更前置的事实，先报它们才不会把两件事混成「Skill 未绑定」。
+    // 语法校验已在 stageOneInputError 完成，这里只做需要读盘的绑定判定。
+    SkillSelection.Result skillSelection =
+        SkillSelection.checkBindings(contextLoader, request.agentName(), request.skills());
+    if (skillSelection.failed()) {
+      return rejectedPrepared(
+          request.agentName(), skillSelection.errorCode(), skillSelection.error());
+    }
+    List<String> selectedSkills = skillSelection.skills();
+
+    Session session =
+        existing != null
+            ? existing
+            : sessionManager.openOwned(
+                TraceContext.CHANNEL_CLI_RUN,
+                request.operatorId(),
+                request.agentName(),
+                SessionManager.OpenIntent.NEW,
+                OPERATOR_PREFIX + request.operatorId(),
+                SessionVisibility.UNPROTECTED);
+    return new Prepared(session, selectedSkills, null);
+  }
+
+  /** 准备阶段的拒绝：包成 {@link Prepared}，让 {@link #prepare} 只有一个返回形状。 */
+  private Prepared rejectedPrepared(String agent, String code, String message) {
+    return new Prepared(null, List.of(), rejected(agent, code, message));
+  }
+
+  /** 受理之前的准备结果：会话与点名 Skill，或一个原样返回的拒绝视图。 */
+  private record Prepared(
+      Session session, List<String> selectedSkills, SingleRunOutput rejection) {}
 
   /**
    * 057：恢复分支。
@@ -428,7 +463,14 @@ public final class DefaultSingleRunService implements SingleRunService {
       // 057：把「恢复接手」记到原运行的快照链上，之后同一个 --resume 会被判为已有确定结论而拒绝（双恢复防重放）。
       recordResumeHandoff(plan, runId);
       return drive(
-          runId, plan.session(), resumed, List.of(), cancellation, eventListener, trace.traceId());
+          runId,
+          plan.session(),
+          resumed,
+          List.of(),
+          plan.unconfirmedToolCallIds(),
+          cancellation,
+          eventListener,
+          trace.traceId());
     }
   }
 
@@ -472,6 +514,7 @@ public final class DefaultSingleRunService implements SingleRunService {
       Session session,
       SingleRunRequest request,
       List<String> selectedSkills,
+      java.util.Set<String> resumeNoticeIds,
       CancellationToken cancellation,
       Consumer<RunEvent> eventListener,
       String traceId) {
@@ -493,7 +536,7 @@ public final class DefaultSingleRunService implements SingleRunService {
           markSelectedSkills(selectedSkills);
           reply =
               request.resume()
-                  ? agentService.resumeFromCheckpoint(session, runId)
+                  ? agentService.resumeFromCheckpoint(session, runId, resumeNoticeIds)
                   : agentService.process(session, request.message());
         }
       } catch (RuntimeException failure) {

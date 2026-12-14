@@ -93,7 +93,8 @@ public final class CheckpointPayloadCodec {
         raw.remainingActiveBudgetMs(),
         raw.workspaceId(),
         raw.approvalBinding(),
-        raw.truncated());
+        raw.truncated(),
+        raw.configFingerprint());
   }
 
   private static String safe(String value) {

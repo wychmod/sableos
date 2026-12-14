@@ -405,6 +405,12 @@ public final class PreflightServiceImpl implements PreflightService {
       persist();
     }
 
+    @SuppressFBWarnings(
+        value = "CRLF_INJECTION_LOGS",
+        justification =
+            "确认误报：进入日志模板的两个动态值都已被净化——runId 走 safe(...)（字面量 replaceAll(\"[\r\n]\", \"_\")），"
+                + "异常摘要走 sanitizer.sanitizeForLog(...)（脱敏后再做同一字面量净化）。"
+                + "撤销条件：改为把未净化的字符串（例如异常对象里的原始 message）直接拼进日志。")
     private void persist() {
       try {
         // 工具闸口已按契约完成脱敏与 32 KiB 截断：这里原样落库，保证报告正文与测试接收器正文一致。
