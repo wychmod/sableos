@@ -171,6 +171,14 @@ public class CliChannel {
           out.println("视图切换为 " + next.name().toLowerCase(Locale.ROOT));
         });
 
+    // 051：点名 Skill 的绑定校验必须先于任何会话创建（`--session` 只读探测，不新建）。
+    SkillSelectionResult skillSelection = resolveInitialSkills(effective, out);
+    if (skillSelection.failed()) {
+      out.println(skillSelection.error());
+      return;
+    }
+    SkillTurnState skills = new SkillTurnState(skillSelection.skills());
+
     Session session = openInitialSession(effective, input, out);
     if (session == null) {
       return;
@@ -183,6 +191,7 @@ public class CliChannel {
         return;
       }
       if (line.isBlank()) {
+        // 空行不触发运行，因此也不消费 --skill：它留给下一条真实输入（规格的 Edge Case）。
         continue;
       }
       String trimmed = line.trim();
@@ -194,7 +203,77 @@ public class CliChannel {
         session = next;
         continue;
       }
-      runTurn(session, line, renderer, out);
+      runTurn(session, line, skills.consume(), renderer, out);
+    }
+  }
+
+  /**
+   * 051：启动前的 Skill 绑定校验。
+   *
+   * <p>目标 Agent 的取法：{@code --session} 用只读 {@code SessionManager.get} 取该会话所属 Agent（不存在即报「会话不存在」， 与后续
+   * {@code openConversation} 的口径一致，且不会新建）；否则取 {@code --profile}。校验失败时**不创建任何会话**。
+   */
+  private SkillSelectionResult resolveInitialSkills(CliChatOptions options, PrintStream out) {
+    if (options.skills().isEmpty()) {
+      return SkillSelectionResult.ok(List.of());
+    }
+    String agentName = options.profileName();
+    if (options.sessionId() != null) {
+      Optional<Session> existing = sessionManager.get(options.sessionId());
+      if (existing.isEmpty()) {
+        return SkillSelectionResult.failed("会话不存在: " + safeDetail(options.sessionId()));
+      }
+      agentName = existing.get().profileName();
+    }
+    com.sableos.core.skill.SkillSelection.Result checked =
+        com.sableos.core.skill.SkillSelection.checkBindings(
+            dependencies.contextLoader(), agentName, options.skills());
+    if (checked.failed()) {
+      return SkillSelectionResult.failed(safeDetail(checked.error()));
+    }
+    out.printf("本轮点名 Skill：%s（仅对启动后的第一轮输入生效）%n", String.join(", ", checked.skills()));
+    return SkillSelectionResult.ok(checked.skills());
+  }
+
+  private static String safeDetail(String value) {
+    return value == null ? "" : value.replaceAll("[\r\n]", "_");
+  }
+
+  /**
+   * 051：启动参数里点名集合的**本轮**载体。
+   *
+   * <p>刻意用局部对象而不是字段 / {@code ThreadLocal}：`sableos chat` 一次进程只有一个对话循环，`consume()` 在第一次
+   * 真实输入时取走并清空，之后的轮次自然拿到空列表——「只对当前任务有效」由结构保证，而不是靠每个分支记得清理。
+   */
+  private static final class SkillTurnState {
+
+    private List<String> pending;
+
+    private SkillTurnState(List<String> pending) {
+      this.pending = pending == null ? List.of() : List.copyOf(pending);
+    }
+
+    /** 取走本轮点名集合；第二次及以后调用返回空列表。 */
+    private List<String> consume() {
+      List<String> current = pending;
+      pending = List.of();
+      return current;
+    }
+  }
+
+  /** 启动前校验收敛结果（失败时已带好人类可读消息）。 */
+  private record SkillSelectionResult(List<String> skills, String error) {
+
+    private static SkillSelectionResult ok(List<String> skills) {
+      return new SkillSelectionResult(skills, null);
+    }
+
+    private static SkillSelectionResult failed(String error) {
+      return new SkillSelectionResult(List.of(), error);
+    }
+
+    private boolean failed() {
+      return error != null;
     }
   }
 
@@ -379,11 +458,31 @@ public class CliChannel {
             0L);
   }
 
+  /** 026 既有入口：本轮不点名任何 Skill。 */
   private void runTurn(
       Session session, String message, RunEventRenderer renderer, PrintStream out) {
+    runTurn(session, message, List.of(), renderer, out);
+  }
+
+  /**
+   * 051：带本轮点名集合的一轮对话。
+   *
+   * <p>点名集合只写在本轮 {@link RunContext} 上，运行结束随作用域失效；{@code Session} 与持久化历史一字不动。 没有运行协调器（无法承载本轮上下文）时
+   * fail-closed 拒绝，绝不「静默忽略点名」——那会让用户以为 Skill 生效了。
+   */
+  private void runTurn(
+      Session session,
+      String message,
+      List<String> skills,
+      RunEventRenderer renderer,
+      PrintStream out) {
     RunCoordinator coordinator = dependencies.runCoordinator();
     RunEventBus bus = dependencies.runEventBus();
     if (coordinator == null || bus == null) {
+      if (skills != null && !skills.isEmpty()) {
+        out.println("当前环境无法承载本轮 Skill 点名（缺少运行协调器），本轮未发送。");
+        return;
+      }
       String reply = agentService.process(session, message);
       if (reply != null && !reply.isEmpty()) {
         out.println(reply);
@@ -411,6 +510,10 @@ public class CliChannel {
     try (AutoCloseable ignored = bus.subscribe(runId, new RendererSubscriber(renderer))) {
       coordinator.publishAccepted(runId);
       try (RunContext.Scope scope = RunContext.open(coordinator.context(runId))) {
+        // 051：点名挂到本次运行的上下文上（运行结束即失效，下一轮自然回到自动选择）。
+        if (skills != null && !skills.isEmpty()) {
+          RunContext.current().selectedSkills(skills);
+        }
         agentService.process(session, message);
       }
       completeIfStillActive(coordinator, runId);

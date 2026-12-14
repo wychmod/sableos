@@ -237,6 +237,18 @@ flowchart LR
   - 复核（2026-12-08）：**能力已验证，但按设计仍默认关闭。** 成功路径现由 `DefaultDelegationServiceTest#tc023_02_crossAgentSuccessPath` 覆盖（`cross-agent-enabled=true` + `allowed_targets` 含目标 + 目标声明所需只读工具）：子会话 / 子运行各 1、`grantedTools` 只含交集、任务数据按 `allowedDataFields` 过滤、审计按子 `runId` 归档。本条要求「独立规格明确可委派对象 / 可传递数据 / 工具权限 / 取消归属」，这些语义已由 023 的 `allowed_targets` + `filterTaskData` + 三方交集 + 父取消级联实现，**剩余的是是否默认启用这一产品决策**，不是代码缺口。
   - 同批修正：`parallel-write-enabled` 由死配置转为真门禁（详见 `specs/023-.../acceptance-report.md` 条件门禁表）。
 
+
+- [x] **调查类子任务回传结论和证据。**
+  - **落点（2026-12-13）**：[052](../../specs/052-delegation-evidence-contract/spec.md)。`DelegationTaskTemplate` 在 `taskPrompt` 末尾**追加**三段要求（结论 / 依据 / 未验证项），不改原文、不写入 `task_input_json`、不参与 `request_fingerprint`（同参重放仍命中幂等）；`DelegationResultSummary` 先脱敏再判结构，缺失段显式标注，超 `summaryMaxChars` 时保留结论 + 未验证项并把依据折叠为子会话引用。开关 `sableos.delegation.evidence-contract-enabled`（默认 true，关闭回退 023 行为）。15 条新用例。 在现有委派任务模板中约定三项回传内容：结论、文件依据（路径及行号或相关片段）、未验证项。沿用工单的脱敏摘要交回主 Agent，便于复核和后续交接。 [课件参考](https://aicodex.cc/student/lesson/f6d8b2ef-4011-4747-a823-d1efabdcd71b)
+  - **验收**。分别派只读工单调查启动入口与环境条件。核对主 Agent 能沿两份摘要找到依据。若只查过配置和源码，最终启动说明应保留「未实跑」。若依据缺失，先补查，再写入结论。
+
+- [x] **让只读子会话接着工作。**
+  - **落点（2026-12-13）**：[054](../../specs/054-delegation-continuation/spec.md)。Flyway **V21** 去掉 `work_orders.child_session_id` 唯一约束、新增 `source_work_order_id` 与两个索引。`WorkOrderRequest.sourceWorkOrderId`（保留 8 参兼容构造）+ `delegate_task` 可选参数；`resolveContinuation` 8 类 fail-closed 校验后复用来源子会话、新 `workOrderId` / `childRunId`，授权取本轮交集，`AgentService` 会话锁串行追加。只读端点 `GET /api/v1/sessions/{sessionId}/delegations/continuations`。20 条新用例（含真 SQLite V21 迁移）。 主 Agent 用上一张工单的编号提交追问。沿用原子会话的历史，为追问新建工单和子运行，单独记录状态、摘要和审计。复用现有 `AgentService`，让同一子会话按顺序完成任务。 [课件参考](https://aicodex.cc/student/lesson/88b8ca4b-a2bd-4726-9354-1d55397c4f7f)
+  - **实现边界**。首版从同一主会话对已完成只读工单的追问做起。续派时校验会话归属，重新计算本轮工具授权，并检查旧历史是否仍可使用。当前 `work_orders.child_session_id` 有唯一约束，迁移时将关联改为同一子会话可对应多张工单，同时保持每张工单的子运行标识唯一。 [现有工单约束](../../sableos-storage/src/main/resources/db/migration/sqlite/V12__work_orders.sql#L5)
+  - **续派流程**。在现有委派入口增加可选的来源工单编号。先用它查到原子会话，再从存储读取该会话的历史并追加本次追问。通过现有会话串行机制等待前一次写入完成，单独保存本轮结果。旧历史的可用权限无法确认时，改走新开工单流程。
+  - **子会话查询**。按主会话维护运行时内存索引，存子会话编号、最近可续派的工单编号和任务状态。提供只读查询入口，按当前主会话与调用方权限列出关联子会话。索引缺失或进程重启后从数据库补查，数据库保留工单关系和会话历史。验收时在主模型上下文里省略旧编号，确认能查询后续派，并核对其他主会话查不到这些编号。
+  - **验收**。首次调查启动入口，随后追问同一环境变量在哪里读取。两次返回同一 `childSessionId`，各有独立的 `workOrderId` 和 `childRunId`，第二次能沿前一次的材料继续查。并发追问串行落历史，其他主会话不能通过工单编号续派，撤权后不能继续使用失去授权的工具或历史材料。
+
 ### 6.6 Agent 运行收尾与工具调用诊断
 
 > 来自 Agent Loop 课件对照。建议先交付停止原因，再增加运行摘要。重复失败停止从只读工具开始验证，按 Agent 启用。 [循环基础](https://aicodex.cc/student/lesson/26218de5-12a4-4620-b826-292f8022a627) · [继续与停止](https://aicodex.cc/student/lesson/10fc406e-ab85-42fa-a674-9ebac6e5aadb) · [035 实施待办](../../specs/035-run-outcome-tool-diagnostics/tasks.md)
@@ -334,6 +346,49 @@ flowchart LR
 - [x] **验收启动进程前的拒绝与启动后的失败。** 复用现有白名单测试，用进程启动测试替身断言程序或参数策略拒绝时启动调用为零。再用可控的测试进程返回非零退出码，核对命令结果和审计能区分两种情况，并且只有实际退出时才记录退出码。`REAL` 表示进入工具 `execute()`，子进程是否启动需单独核对。 [现有命令测试](../../sableos-tool/src/test/java/com/sableos/tool/builtin/ShellToolsTest.java#L36) · [执行审计](../../sableos-core/src/main/java/com/sableos/core/tool/ToolExecutor.java#L436)
   - **落点（2026-12-11）**：[043](../../specs/043-shell-argument-authorization/spec.md)。进程创建抽成 `ShellProcessLauncher`，`ShellToolsLaunchTest` 用 `CountingLauncher` 断言「程序或参数策略拒绝时 `start()` 零调用」；`ShellArgumentAuditTest` 断言拒绝路径落 `execution_mode=DENIED` 且**不带 `exitCode`**，获准后真实非零退出落 `REAL` 且带实际 `exitCode`——两者可从审计区分。
 
+### 6.12 普通任务中断后的恢复与核对
+
+> 目前重启后可以找回会话，等待提问或审批的运行也有挂起快照。普通运行中断后会标记为失败，在原会话里发送“继续”会发起新一轮请求。以下两项配套交付，复用现有数据库、工具审计和挂起状态。 [课程参考](https://aicodex.cc/student/lesson/77fd1d9e-d7cb-49be-9846-eea44ee67dee) · [重启处理](../../sableos-storage/src/main/java/com/sableos/storage/JpaRunStore.java#L85) · [已有挂起快照](../../sableos-core/src/main/java/com/sableos/core/interaction/SuspendedRunState.java#L17)
+
+- [x] **为普通任务增加断点续执行。**
+  - **落点（2026-12-13）**：[057](../../specs/057-run-checkpoint-resume/spec.md)。Flyway **V22** `run_checkpoints`（`(run_id, version)` 唯一）；四类写入点 `TASK_START` / `PRE_TOOL` / `POST_TOOL_RESULT` / `TERMINAL`，载荷经 048 同口径最小化并在落库前逐条脱敏；恢复用**新 runId** 接手并 `inheritProgress` 继承已确认进度，重放拦截按当前运行判定；预算**不重置**；普通「继续」仍走新一轮对话。取消时保留已确认结果 / 消息 / 待办 / 用量，在外副作用标 `UNKNOWN`。 在任务开始、工具执行前、工具结果写入历史后、任务停止时保存带版本的运行快照。记录原任务、消息和待办进度、待执行的工具及已确认结果、剩余预算和现场校验信息。按调用编号单独记录动作状态及其是否会改文件或影响外部系统。保存必要的引用和脱敏信息，排除密钥。重启后在原会话提供“恢复中断任务”入口，展示上次进度和待核对项，保留原运行与恢复记录的关联。
+  - 验收用“读取文件 → 修改文件 → 运行测试”。在修改成功且结果已保存、测试尚未开始时中断服务。重启后选择恢复，校验通过后接着跑测试，核对修改只执行一次、预算未重置。另测普通发送“继续”仍走新一轮对话，已完成的任务不会自动重跑。
+  - [x] **取消任务时保存最后一份完整快照。**
+    - **落点（2026-12-13）**：[057](../../specs/057-run-checkpoint-resume/spec.md)。`CANCEL` 快照先于终态写入，`COMPLETE` 后禁止再写 `RUNNING`（条件更新）；保存失败只提示失败、保留上一份完整快照，不伪装成功。 收到取消请求后停止派发新工具，通知子任务停止，保留已确认的结果、消息、待办和用量。已经开始但无法确认结果的写入、通知或脚本标记为 `unknown`。同一运行按版本顺序保存，旧的 `running` 快照不得覆盖最终快照。分别提示任务已取消和进度是否保存成功。 [取消处理](../../sableos-core/src/main/java/com/sableos/core/agent/AgentService.java#L346) · [课程参考](https://aicodex.cc/student/lesson/e55fb80d-a7a8-49e2-a13c-90725735bd96)
+    - 验收覆盖正常取消、旧快照延迟写入、保存失败和强制退出。保存失败时保留上次完整快照并提示失败。断电后若只留下 `running` 记录，恢复前仍须核对可能已生效的操作。
+- [x] **恢复前核对现场与结果不明的操作。**
+  - **落点（2026-12-14）**：[058](../../specs/058-run-resume-verification/spec.md)。`ResumeVerifier` 七项检查（快照完整性与会话归属 → 权限与工具可用性含沙箱白名单 → Agent/模型配置指纹 → 任务工作区 → 子任务 → 待办 → 工具动作）按序短路，首个拦截即 `BLOCKED` 并给原因码 + 影响范围 + 核对方法；采集或检查自身异常一律 fail-closed。`UNKNOWN` 写入用 025 `file_change_records` 的 postVersion 与现盘比对（一致即「已生效、不重放」）；通知一律拦下且绝不自动重发。只读端点 `GET /api/v1/runs/{runId}/resume-verification`。零新增迁移。 校验快照版本、会话归属、当前权限、Agent 与模型配置、工作目录、适用的 Git 提交与文件指纹、子任务状态。结合工具审计和实际结果核对写入、通知及外部调用。发现现场变化、权限失效、子任务状态缺失或操作可能已执行但结果不明时，暂停恢复并说明原因、影响范围和核对方法。核实后重新校验，禁止自动重放未确认的操作。
+  - 验收分别模拟文件已写入但结果未保存、通知已送达但回执丢失、同一提交下手改文件、权限被撤销。核对恢复被拦截并给出具体原因，文件不重复写、通知不重复发。对照组在纯读取中断且现场校验通过时允许重新读取。
+  - [x] **恢复时给缺失工具结果的调用补上中断说明。**
+    - **落点（2026-12-14）**：[058](../../specs/058-run-resume-verification/spec.md)。`RunContext.resumeNoticeToolCallIds` + `PromptBuilder.resumedPairing`：按 `runId` + `toolCallId` 配对后只给**模型可见副本**补「上次调用中断，结果未确认，请先核对」，幂等、不触发任何执行；`sessions.messages_json` 与 `tool_invocations.result_json` 一字不动。 通过恢复检查后，在原会话内按 `runId` 和 `toolCallId` 配对。保留已有结果，仅在发给模型的消息中给缺失项补上“上次调用中断，结果未确认，请先核对”。保留原始审计，不补造成功结果。写入或通知结果仍不明确时继续阻止恢复。 [消息配对](../../sableos-core/src/main/java/com/sableos/core/prompt/PromptBuilder.java#L794)
+    - 验收用同一轮两次同名工具调用，只有第二次缺结果。核对第一条结果原样保留，第二条只补一条说明，重复恢复不重复补写，也不因补消息自动执行工具。
+
+### 6.13 终端 Markdown 排版与流式输出
+
+> 在第 7.8 节已有终端渲染基础上改进 `sableos chat`。排版只影响终端显示，保留回答和会话历史原文，保持 `sableos run` 的 JSON、JSONL 输出不变。 [课程参考](https://aicodex.cc/student/lesson/3f4fe427-1174-40ab-ae29-f638b79455cb)
+
+- [x] **识别代码块和表格，保留代码原文。**
+  - **落点（2026-12-13）**：[053](../../specs/053-terminal-markdown-blocks/spec.md)。新增 `MarkdownBlockRenderer`（正文 / 围栏 / 表格三态）与 `TerminalDisplayWidth`（East Asian Width 常用区间，宽字符按 2 列）；围栏内**逐字节保留**原文，`formatPlain` 的 `**` / 反引号剥离只作用于非代码行。顺带修掉 `AnsiMarkdownFormatter` 里前导 4+ 空格行整行消失的既有缺陷。 终端渲染时区分正文、围栏代码块和表格。代码块内保留运算符、注释、缩进和空行，表格按列展示。 [AnsiMarkdownFormatter.java](../../sableos-channel-cli/src/main/java/com/sableos/channel/cli/AnsiMarkdownFormatter.java#L47)
+  - 验收用带 `# example` 和 `result = 2 ** 3` 的 Python 代码块，后接一张两列表格。当前纯文本模式会删掉注释开头的 `#` 和乘方符号 `**`。修复后在彩色终端和 `--plain` 下核对代码内容一致、表头与数据对齐，纯文本不含颜色控制符。
+- [x] **普通文字逐行显示，代码块和表格按块缓冲。**
+  - **落点（2026-12-13）**：[053](../../specs/053-terminal-markdown-blocks/spec.md)。`RunEventRenderer` 改为按块缓冲：完整正文行立即输出，围栏与表格攒齐后一次排版；`flushPending` 在工具事件与终态前收尾未闭合块（按原文输出），换 `runId` 清空缓冲。17 条新用例。 收到完整正文行就显示，仅对需要跨行判断的内容暂存，块结束后一次排版输出。工具进度仍及时显示。 [RunEventRenderer.java](../../sableos-channel-cli/src/main/java/com/sableos/channel/cli/RunEventRenderer.java#L134)
+  - 验收把同一段回答拆成多次 `TEXT_DELTA`，在代码围栏和表格分隔行中间切开。核对首行正文提前可见，完整的块按顺序只显示一次。任务中断或结束时，未闭合的块按原文输出，不丢字、不重复，下一轮不混入上轮内容。
+
+### 6.14 固定任务评测、费用估算与单次运行结果
+
+> 延续第 6.6 节的停止原因和第 7.8 节的单次执行能力，复用第 7.10 节的隔离试跑、工具审计与配置快照。以下三项均待实现。 [课程参考](https://aicodex.cc/student/lesson/98d4ce69-2372-4657-bad8-33f511888c4b)
+
+- [x] **建立固定评测集，比较每次修改前后的表现。**
+  - **落点（2026-12-13）**：[059](../../specs/059-fixed-eval-suite/spec.md)。版本化题库 `evals/suite-001/questions.yaml`（三题：入口、缺失文件、只调查）；逐题独立 eval 会话 + 025 普通目录工作区，`ToolGrant` 收窄 + `EvalToolGuard` 二级拒绝（写 / 外发 / shell 直接拒并记 `violations`）；判定按 `runId` 读审计（`fileReadRequired` 防「猜中无证据」）；`sableos eval --suite --baseline` 输出 JSON 报告，`ERROR`（环境故障）与 `FAILED` 分列。退出码 0/1/2/3 自成一套。73 条新用例。 为每道题保存稳定编号、输入任务、带版本的测试文件、允许的工具、预期答案和判定规则。每题用独立临时会话和工作区，只开放题目需要的读取能力，禁用真实外发和业务写入。按 `runId` 核对最终状态、答案、工具实际执行记录与文件变化。分别记录违规尝试和实际改动，不能只靠回答中的关键词判分。 [试跑策略](../../sableos-core/src/main/java/com/sableos/core/preflight/DefaultPreflightPolicy.java#L19) · [试跑报告](../../sableos-core/src/main/java/com/sableos/core/preflight/PreflightReportAssembler.java#L79)
+  - 首批固定题覆盖读取项目入口、文件缺失时说明无法确认、仅调查时不改文件。每次保留题库和样本版本、模型、提示词及工具配置版本，生成逐题结果和脱敏证据。对照基准报告标出新增通过、由通过变为失败的题目，汇总通过率、用量、工具调用次数、耗时和可用的估算费用。单列环境故障与未执行项，保留失败记录。
+  - 验收用固定版本的 `sableos-boot/pom.xml`，要求用 `read_file` 查出 `mainClass` 并给出文件路径。正确值为 `com.sableos.cli.SableOsCli`。读到对应字段且回答正确才通过，猜中但无读取证据、读错文件、非正常收尾或违反只读要求均不能通过。另用缺失文件样本验证不会编造入口。修改提示词后重跑同一题集，核对报告即使总通过率上升也能指出退步的具体题目。 [样本来源](../../sableos-boot/pom.xml#L116)
+- [x] **按模型用量估算运行费用。**
+  - **落点（2026-12-13）**：[055](../../specs/055-run-cost-estimate/spec.md)。`com.sableos.core.cost`（`PricingCatalog` / `RunCostEstimator` / `RunCostReport` 等），配置 `sableos.pricing.entries[]`（provider / model / currency / version / 四项单价），BigDecimal 计算；普通输入 = `prompt − cacheRead`，验收样例精确得到 **0.0021**；明确零不要求价格、缺用量 / 缺价记原因、多币种分行不合并。`--cost` 只写 stderr，stdout 旧契约不变；`GET /api/v1/runs/{runId}/cost`。55 条新用例。 按服务商、模型和计价版本配置币种及每百万 Token 的输入、输出、缓存读取与写入单价。按调用计价，再按运行汇总。缓存用量属于输入的子集，避免重复计价。区分缺失值和明确的零，计价所需用量或价格缺失时给出原因，不把缺失部分当作免费。报告标明估算范围和计价版本，不合并不同币种。 [用量汇总](../../sableos-core/src/main/java/com/sableos/core/run/DefaultSingleRunService.java#L492) · [缓存口径](../../sableos-core/src/main/java/com/sableos/core/run/SingleRunUsage.java#L6)
+  - 验收采用虚拟单价，每百万 Token 普通输入 2 元、缓存读取 0.5 元、输出 4 元。输入 1,000 个，其中缓存读取 200 个、缓存写入 0 个、输出 100 个，应估算为 0.0021 元。另测缺价、用量缺失、真实零用量和多模型计价。
+- [x] **让脚本能区分正常完成、部分完成和提前停止。**
+  - **落点（2026-12-13）**：[056](../../specs/056-single-run-structured-outcome/spec.md)。`SingleRunOutcome` 六值与 `SingleRunOutcomeResolver` 由既有 `RunStatus` + `terminalReason` 推导，不改状态机；新增显式 `--output json2|jsonl2`（旧 13 字段原样 + `outcome`）与 `--exit-on-partial` → 退出码 **3**（不占用 `INPUT_ERROR=2`）。**前提修正**：023 的 `delegate_task` 是同步工单，「主 Agent 声称完成但子任务仍在排队」在委派维度不可达，改用 024 `session_todos` 未完成项表达（`subtasks=NOT_APPLICABLE`），已写入 spec Clarifications。31 条新用例。 在兼容现有调用方的前提下，为单次运行的 JSON 与 JSONL 终态提供明确的停止原因和任务完成情况。区分达到轮数上限、重复失败、必要子任务未完成、取消、超时和执行失败。部分完成时保留可用结果，列明未完成原因及关联任务。保留旧版输出和退出码约定，新增结果格式需显式选择，避免占用现有输入错误码 `2`。 [现有输出](../../sableos-cli/src/main/java/com/sableos/cli/run/SingleRunOutputWriter.java#L147) · [退出码](../../sableos-core/src/main/java/com/sableos/core/run/SingleRunExitCode.java#L4) · [兼容性用例](../../sableos-cli/src/test/java/com/sableos/cli/command/RunCommandTest.java#L239)
+  - 验收模拟主 Agent 声称完成但必要子任务仍在排队、达到轮数上限、连续失败和正常完成。新版脚本只读结构化结果就能分辨，不需搜索中文回答或解析 `stderr`。用户取消或超时优先保留对应状态。核对旧版 JSON 契约不变，新版 JSON 只有一份结果，JSONL 只有一个终态事件。
+
 ## 7. MewCode Java 对照新增及补充待办
 
 > 核查日期为 2026-12-03，SableOS 基准为 `main@971bb3b`。17 项能力作为扩展阶段待办，已有条目在原节补充。建议先做上下文预算和运行事件，再基于运行事件交付 Web 提问与审批。运维侧可用现有日报 Agent 验收「查看实际配置 → 试跑 → 检查输出和目标渠道」。第 3 节的首版发布留证独立推进。[需求分析](../DemandAnalysis.md) · [技术方案](../TechnicalSolution.md)
@@ -408,6 +463,14 @@ flowchart LR
   - 落点（2026-12-07）：`McpClientService` 支持 Streamable HTTP 与 stdio 共存；凭据只存 `env:` / `config:` 引用，配置表零明文密钥；按服务状态快照，失联只标 `UNREACHABLE` 并摘除该服务工具（其余不受影响），021 授权层判 `TOOL_UNAVAILABLE`、远端调用 0 次；双道沙箱门 + `Redirect.NEVER`；`RemoteMcpStreamableHttpIntegrationTest` / `McpRevocationAndDisconnectTest` 覆盖。
 - [x] **管理员导入与审查 Skill。** 记录来源和版本，暂存并校验目录、体积和 `SKILL.md`，审查后写入公共 Skill 库。Agent 继续通过受控相对软链接绑定，正文按需加载。显式调用和交互触发可在现有绑定范围内扩展。
   - 落点（2026-12-07）：`SkillStagingValidator` 零脚本执行，校验路径穿越 / zip bomb / POSIX 软链 / 体积与文件数 / frontmatter；单 `ACTIVE` 靠分段锁 + 条件 UPDATE + 库级部分唯一索引；引用中删除返回 409 + `boundAgents`；绑定仍以受控相对软链接为唯一事实源，`load_skill_body` 按需读取并强校验归属与越界。
+
+- [x] **按当前 Agent 的 Skill 绑定读取包内参考资料。**
+  - **落点（2026-12-13）**：[050](../../specs/050-skill-resource-read/spec.md)。`ContextLoader.readBoundSkillResource` 七步校验（名称 → 软链 → 绑定越界 → 相对路径静态校验 → 归一化前缀 → `toRealPath` 二次前缀 + 普通文件 → 上限 + 二进制），全部在开文件前抛出；新增 `load_skill_resource`（`READ_ONLY` + 可并行）。`sableos.skills.resource.max-bytes`（默认 256 KiB，非正启动期失败）。51 条新用例。 支持用 Skill 名称和包内相对路径按需读取文本资料，例如 `references/debugging.md`。复用 `load_skill_body` 的绑定校验，确认目标的真实路径位于该 Skill 包内。读取受现有工具授权、审计和输出上限约束。 [现有正文读取](../../sableos-tool/src/main/java/com/sableos/tool/builtin/SkillTools.java#L36) · [绑定校验](../../sableos-core/src/main/java/com/sableos/core/context/ContextLoader.java#L299) · [课件参考](https://aicodex.cc/student/lesson/4795fd91-dd4b-4c36-94c3-be372c0837d6)
+  - 用一个带参考文档的 Skill 验收。已绑定的 Agent 能按主说明读取包内文档，未绑定的 Agent 请求同一文档时被拒绝，指向包外的路径或链接也会被拒绝。
+
+- [x] **在 CLI 支持单轮指定已绑定的 Skill。**
+  - **落点（2026-12-13）**：[051](../../specs/051-cli-skill-selection/spec.md)。`sableos chat` 与 `sableos run` 新增 `--skill`（可重复 / 逗号分隔，去重后上限 8）；语法校验在阶段 A（零 Spring），绑定校验在会话创建与运行受理之前，失败时**零模型调用、零会话 / 运行 / 审计行**。通过后只在本轮模型可见提示追加 `load_skill_body` 要求，`sessions.messages_json` 与 `tool_invocations` 一字不动。58 条新用例。 用户可以在提交任务时点名 Skill，程序在请求模型前检查当前 Agent 的绑定。校验通过后，在本轮提示中让模型先通过 `load_skill_body` 读取该 Skill 的说明。选择只对当前任务有效，普通提问继续由模型按已绑定清单选择。 [课件参考](https://aicodex.cc/student/lesson/16f93f42-5acc-4ba2-a04d-439366418145)
+  - 验收时确认已绑定的 Skill 可以点名，模型会收到本轮的阅读要求。未知或未绑定的名称在调用模型前提示。同一会话的下一轮普通提问恢复自动选择。
 
 ### 7.5 记忆质量、语义化消息与模型故障恢复
 

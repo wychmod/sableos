@@ -1,11 +1,14 @@
 package com.sableos.web.api;
 
+import com.sableos.core.delegation.DelegationContinuationIndex;
 import com.sableos.core.delegation.DelegationService;
 import com.sableos.core.delegation.WorkOrder;
 import com.sableos.core.delegation.WorkOrderAuditView;
 import com.sableos.core.run.RunAuditReader;
 import com.sableos.core.run.RunRecord;
 import com.sableos.core.security.PrincipalContext;
+import com.sableos.web.api.dto.ContinuationListView;
+import com.sableos.web.api.dto.ContinuationViewDto;
 import com.sableos.web.api.dto.LlmCallAuditView;
 import com.sableos.web.api.dto.ToolInvocationAuditView;
 import com.sableos.web.api.dto.WorkOrderAuditResponseView;
@@ -35,8 +38,37 @@ public class WorkOrderApiController {
 
   private final DelegationService delegationService;
 
+  /** 054：续派候选只读查询；未装配时该端点返回空列表（不伪造可续派）。 */
+  private final DelegationContinuationIndex continuationIndex;
+
+  /** 023 既有单参形态（测试与未装配续派索引的切片）。 */
   public WorkOrderApiController(DelegationService delegationService) {
+    this(delegationService, null);
+  }
+
+  /** 054：生产装配（续派索引与委派服务共享同一实例，均为可选能力的只读查询）。 */
+  @org.springframework.beans.factory.annotation.Autowired
+  public WorkOrderApiController(
+      DelegationService delegationService, DelegationContinuationIndex continuationIndex) {
     this.delegationService = delegationService;
+    this.continuationIndex = continuationIndex;
+  }
+
+  /**
+   * 054：按父会话列出可续派的子会话（已完成的只读工单）。
+   *
+   * <p>鉴权语义沿用 023：服务层 {@code AccessAuthorizer} 判定未认证 401、越权 403；父会话不存在按空列表返回（不泄露存在性）。
+   */
+  @GetMapping("/api/v1/sessions/{sessionId}/delegations/continuations")
+  public ApiResponse<ContinuationListView> listContinuations(@PathVariable String sessionId) {
+    if (continuationIndex == null) {
+      return ApiResponse.ok(new ContinuationListView(sessionId, 0, List.of()));
+    }
+    List<ContinuationViewDto> items =
+        continuationIndex.listContinuationCandidates(PrincipalContext.current(), sessionId).stream()
+            .map(ContinuationViewDto::from)
+            .toList();
+    return ApiResponse.ok(new ContinuationListView(sessionId, items.size(), items));
   }
 
   /** 按父运行列出全部子工单。 */

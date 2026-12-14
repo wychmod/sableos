@@ -18,6 +18,8 @@ import com.sableos.core.security.SensitiveDataSanitizer;
 import com.sableos.core.security.SessionVisibility;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
+import com.sableos.core.task.SessionTodoItem;
+import com.sableos.core.task.SessionTodoStore;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -25,6 +27,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 class DefaultSingleRunServiceTest {
@@ -346,8 +349,197 @@ class DefaultSingleRunServiceTest {
     assertThat(cancelled.error().code()).isEqualTo(SingleRunError.RUN_CANCELLED);
   }
 
+  /** 056：带清单存储的装配，用于验证 v2 结果详情与 JSONL payload 分支。 */
+  private DefaultSingleRunService serviceWithTodos(SessionTodoStore store) {
+    return new DefaultSingleRunService(
+        profiles,
+        sessions,
+        agentService,
+        coordinator,
+        bus,
+        auditReader,
+        null,
+        new SensitiveDataSanitizer(List.of()),
+        Clock.fixed(NOW, ZoneOffset.UTC),
+        null,
+        false,
+        null,
+        store);
+  }
+
+  @Test
+  @DisplayName("056：旧 json 的 RUN_TERMINAL payload 不含 outcome 键")
+  void jsonV1TerminalPayloadHasNoOutcome() {
+    when(agentService.process(session, "hello")).thenReturn("world");
+    when(coordinator.find(RUN_ID))
+        .thenReturn(java.util.Optional.of(record(RunStatus.COMPLETED, "COMPLETED", null)));
+    when(coordinator.terminalSnapshot(any(RunRecord.class)))
+        .thenReturn(
+            new RunEvent(
+                "evt",
+                RUN_ID,
+                SESSION_ID,
+                "trace",
+                2,
+                RunEventType.RUN_TERMINAL,
+                NOW,
+                java.util.Map.of("status", "COMPLETED")));
+    List<RunEvent> events = new ArrayList<>();
+
+    SingleRunOutput output =
+        service.execute(
+            request("hello", null, "agent", SingleRunOutputFormat.JSONL, false),
+            new CancellationToken(),
+            events::add);
+
+    assertThat(output.outcome()).isNull();
+    assertThat(output.exitCode()).isZero();
+    assertThat(events).hasSize(1);
+    assertThat(events.get(0).payload()).doesNotContainKey("outcome");
+  }
+
+  @Test
+  @DisplayName("056：json2 的 RUN_TERMINAL payload 追加 outcome；PARTIAL 默认仍退出 0")
+  void jsonV2TerminalPayloadCarriesOutcomeAndStaysExitZero() {
+    SessionTodoStore store = mock(SessionTodoStore.class);
+    when(store.get(SESSION_ID)).thenReturn(List.of());
+    when(agentService.process(session, "hello")).thenReturn("已达上限");
+    when(coordinator.find(RUN_ID))
+        .thenReturn(java.util.Optional.of(record(RunStatus.COMPLETED, "MAX_ITERATIONS", null)));
+    when(coordinator.terminalSnapshot(any(RunRecord.class)))
+        .thenReturn(
+            new RunEvent(
+                "evt",
+                RUN_ID,
+                SESSION_ID,
+                "trace",
+                2,
+                RunEventType.RUN_TERMINAL,
+                NOW,
+                java.util.Map.of("status", "COMPLETED")));
+    List<RunEvent> events = new ArrayList<>();
+
+    SingleRunOutput output =
+        serviceWithTodos(store)
+            .execute(
+                request("hello", null, "agent", SingleRunOutputFormat.JSONL_V2, false),
+                new CancellationToken(),
+                events::add);
+
+    assertThat(output.outcome().outcome()).isEqualTo(SingleRunOutcome.PARTIAL);
+    assertThat(output.outcome().stopReason()).isEqualTo("MAX_ITERATIONS");
+    assertThat(output.exitCode()).isZero();
+    assertThat(events).hasSize(1);
+    assertThat(events.get(0).payload()).containsKey("outcome");
+    assertThat(events.get(0).payload().get("outcome")).isEqualTo(output.outcome());
+  }
+
+  @Test
+  @DisplayName("056：json2 + --exit-on-partial 把 PARTIAL 映射为退出码 3，与 JSON 字段同源")
+  void exitOnPartialMapsPartialToThree() {
+    SessionTodoStore store = mock(SessionTodoStore.class);
+    when(store.get(SESSION_ID)).thenReturn(List.of());
+    when(agentService.process(session, "hello")).thenReturn("已连续失败");
+    when(coordinator.find(RUN_ID))
+        .thenReturn(java.util.Optional.of(record(RunStatus.COMPLETED, "REPEATED_FAILURE", null)));
+
+    SingleRunOutput output =
+        serviceWithTodos(store)
+            .execute(
+                request("hello", null, "agent", SingleRunOutputFormat.JSON_V2, true),
+                new CancellationToken(),
+                null);
+
+    assertThat(output.outcome().outcome()).isEqualTo(SingleRunOutcome.PARTIAL);
+    assertThat(output.exitCode()).isEqualTo(SingleRunExitCode.PARTIAL.code()).isEqualTo(3);
+  }
+
+  @Test
+  @DisplayName("056：旧格式 + exitOnPartial 在服务层同样被拒绝（退出码 2，零受理）")
+  void legacyFormatWithExitOnPartialIsRejected() {
+    SingleRunOutput output =
+        service.execute(
+            new SingleRunRequest(
+                "agent",
+                "hello",
+                SingleRunOutputFormat.JSON,
+                Duration.ofSeconds(60),
+                null,
+                "alice",
+                null,
+                Boolean.TRUE),
+            new CancellationToken(),
+            null);
+
+    assertThat(output.status()).isEqualTo("REJECTED");
+    assertThat(output.exitCode()).isEqualTo(SingleRunExitCode.INPUT_ERROR.code());
+    assertThat(output.outcome().outcome()).isEqualTo(SingleRunOutcome.REJECTED);
+    verify(agentService, never()).process(any(), any());
+    verify(coordinator, never()).accept(any());
+  }
+
+  @Test
+  @DisplayName("056：取消时未完成待办不改变 outcome，也不读清单")
+  void cancelledKeepsOutcomeAndSkipsTodos() {
+    SessionTodoStore store = mock(SessionTodoStore.class);
+    when(agentService.process(any(), any())).thenReturn("");
+    when(coordinator.find(RUN_ID))
+        .thenReturn(java.util.Optional.of(record(RunStatus.CANCELLED, "USER_CANCELLED", null)));
+
+    SingleRunOutput output =
+        serviceWithTodos(store)
+            .execute(
+                request("hello", null, "agent", SingleRunOutputFormat.JSON_V2, false),
+                new CancellationToken(),
+                null);
+
+    assertThat(output.outcome().outcome()).isEqualTo(SingleRunOutcome.CANCELLED);
+    assertThat(output.outcome().taskSource()).isEqualTo(SingleRunTaskSource.NOT_CHECKED);
+    verify(store, never()).get(anyString());
+  }
+
+  @Test
+  @DisplayName("056：声称完成但待办未完成时 completed=false，且退出码仍为 0")
+  void claimedCompletionWithPendingTodosIsNotCompleted() {
+    SessionTodoStore store = mock(SessionTodoStore.class);
+    when(store.get(SESSION_ID))
+        .thenReturn(List.of(new SessionTodoItem("还没做完", SessionTodoItem.PENDING, null)));
+    when(agentService.process(session, "hello")).thenReturn("完成了");
+    when(coordinator.find(RUN_ID))
+        .thenReturn(java.util.Optional.of(record(RunStatus.COMPLETED, "COMPLETED", null)));
+
+    SingleRunOutput output =
+        serviceWithTodos(store)
+            .execute(
+                request("hello", null, "agent", SingleRunOutputFormat.JSON_V2, false),
+                new CancellationToken(),
+                null);
+
+    assertThat(output.outcome().outcome()).isEqualTo(SingleRunOutcome.COMPLETED);
+    assertThat(output.outcome().completed()).isFalse();
+    assertThat(output.outcome().incompleteReasons()).hasSize(1);
+    assertThat(output.exitCode()).isZero();
+  }
+
   private static SingleRunRequest request(String message, String sessionId) {
     return request(message, sessionId, "agent");
+  }
+
+  private static SingleRunRequest request(
+      String message,
+      String sessionId,
+      String agent,
+      SingleRunOutputFormat format,
+      boolean exitOnPartial) {
+    return new SingleRunRequest(
+        agent,
+        message,
+        format,
+        Duration.ofSeconds(60),
+        sessionId,
+        "alice",
+        null,
+        exitOnPartial ? Boolean.TRUE : null);
   }
 
   private static SingleRunRequest request(String message, String sessionId, String agent) {

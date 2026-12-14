@@ -91,6 +91,7 @@ class DefaultDelegationServiceTest {
   private DelegationService service;
   private volatile ChildBehavior behavior = ChildBehavior.completeImmediately("子任务完成");
   private volatile RunContext lastChildContext;
+  private final AtomicReference<String> lastChildPrompt = new AtomicReference<>();
 
   @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir;
 
@@ -123,6 +124,7 @@ class DefaultDelegationServiceTest {
         .thenAnswer(
             invocation -> {
               childProcessCalls.incrementAndGet();
+              lastChildPrompt.set(invocation.getArgument(1));
               RunContext context = RunContext.current();
               lastChildContext = context;
               String runId = context.runId();
@@ -636,6 +638,16 @@ class DefaultDelegationServiceTest {
     }
 
     @Override
+    public List<WorkOrder> findByParentSessionId(String parentSessionId) {
+      return delegate.findByParentSessionId(parentSessionId);
+    }
+
+    @Override
+    public List<WorkOrder> findByChildSessionId(String childSessionId) {
+      return delegate.findByChildSessionId(childSessionId);
+    }
+
+    @Override
     public boolean markRunning(String workOrderId, Instant startedAt, Instant updatedAt) {
       return delegate.markRunning(workOrderId, startedAt, updatedAt);
     }
@@ -865,6 +877,114 @@ class DefaultDelegationServiceTest {
       assertThat(coordinator.find(outcome.workOrder().childRunId()).orElseThrow().status())
           .isEqualTo(RunStatus.FAILED);
       assertThat(runStore.findAllWaiting()).isEmpty();
+    }
+  }
+
+  // ---------------------------------------------------------------- 052 回传结论 / 依据 / 未验证项
+
+  @Test
+  @DisplayName("052 模板追加不改原文，且不参与请求指纹：同参第二次派发仍命中 dedup")
+  void evidenceTemplateDoesNotChangePromptOrFingerprint() {
+    String original = "调查启动入口：ServeCommand 在哪个模块？";
+    try (RunContext.Scope ignored = openParentRun("run-parent-052-template");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome first = service.dispatch(request("调查", original, "key-052-template"));
+      WorkOrderOutcome replay = service.dispatch(request("调查", original, "key-052-template"));
+
+      // 子运行拿到的是「原文 + 追加模板」，原文逐字在前。
+      assertThat(lastChildPrompt.get()).startsWith(original);
+      assertThat(lastChildPrompt.get())
+          .contains(DelegationTaskTemplate.HEADING_CONCLUSION)
+          .contains(DelegationTaskTemplate.HEADING_EVIDENCE)
+          .contains(DelegationTaskTemplate.HEADING_UNVERIFIED);
+      // 落库的 taskInputJson 仍是调用方原文（模板不入库、不进指纹）。
+      assertThat(readJson(first.workOrder().taskInputJson()).path("prompt").asText())
+          .isEqualTo(original);
+      // 幂等键与指纹只看原文：同参重放命中 dedup，零第二个子运行。
+      assertThat(replay.deduplicated()).isTrue();
+      assertThat(replay.workOrder().workOrderId()).isEqualTo(first.workOrder().workOrderId());
+      assertThat(childProcessCalls.get()).isEqualTo(1);
+    }
+  }
+
+  @Test
+  @DisplayName("052 子运行按模板回传：摘要三段齐全，依据可直接回查")
+  void structuredChildReplyBecomesThreeSectionSummary() {
+    behavior =
+        ChildBehavior.completeImmediately(
+            "## 结论\n启动入口是 ServeCommand。\n\n"
+                + "## 依据\n- ServeCommand.java:88\n- SableOsApplication.java:12（未实跑）\n\n"
+                + "## 未验证项\n未实际启动进程。");
+    try (RunContext.Scope ignored = openParentRun("run-parent-052-structured");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome = service.dispatch(request("调查入口", "查入口", "key-052-ok"));
+      String summary = outcome.summaryForParent();
+
+      assertThat(summary).contains("## 结论").contains("启动入口是 ServeCommand");
+      assertThat(summary).contains("## 依据").contains("ServeCommand.java:88");
+      assertThat(summary).contains("## 未验证项").contains("未实际启动进程");
+      // 依据缺失标注不应出现。
+      assertThat(summary).doesNotContain(DelegationResultSummary.MISSING_EVIDENCE);
+      assertThat(outcome.workOrder().resultSummary()).isEqualTo(summary);
+    }
+  }
+
+  @Test
+  @DisplayName("052 子运行乱答：摘要标出缺失段，且仍经过脱敏")
+  void unstructuredReplyWithSecretIsAnnotatedAndRedacted() {
+    behavior = ChildBehavior.completeImmediately("大概能跑，配置里 token=sk-live-abcdefghijklmnop 应该没问题。");
+    try (RunContext.Scope ignored = openParentRun("run-parent-052-messy");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome = service.dispatch(request("调查", "随便查查", "key-052-messy"));
+      String summary = outcome.summaryForParent();
+
+      assertThat(summary).contains(DelegationResultSummary.MISSING_EVIDENCE);
+      assertThat(summary).contains(DelegationResultSummary.MISSING_UNVERIFIED);
+      assertThat(summary).doesNotContain("sk-live-abcdefghijklmnop");
+      assertThat(summary).contains(SensitiveDataSanitizer.REDACTED);
+    }
+  }
+
+  @Test
+  @DisplayName("052 摘要上限极小：结论与未验证项保留，依据折叠为子会话引用")
+  void tinySummaryBudgetFoldsEvidenceToChildSession() {
+    DelegationSettings tight =
+        new DelegationSettings(true, 1, 8, 2, 16, 120, false, false, 60_000L, false, true);
+    DelegationService tightService = service(tight, null);
+    behavior =
+        ChildBehavior.completeImmediately(
+            "## 结论\n可以启动。\n\n"
+                + "## 依据\n"
+                + "- a/VeryLongPath/SomeFile.java:123\n".repeat(20)
+                + "\n\n"
+                + "## 未验证项\n环境变量未验证。");
+    try (RunContext.Scope ignored = openParentRun("run-parent-052-tight");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome = tightService.dispatch(request("调查", "查启动", "key-052-tight"));
+      String summary = outcome.summaryForParent();
+
+      assertThat(summary.length()).isLessThanOrEqualTo(120);
+      assertThat(summary).contains("## 结论").contains("可以启动");
+      assertThat(summary).contains("## 未验证项").contains("环境变量未验证");
+      assertThat(summary)
+          .contains(
+              DelegationResultSummary.EVIDENCE_FOLD_PREFIX + outcome.workOrder().childSessionId());
+    }
+  }
+
+  @Test
+  @DisplayName("052 开关关闭：子运行收到的 prompt 与 023 完全一致，摘要退回纯截断")
+  void disablingEvidenceContractRestoresLegacyPromptAndSummary() {
+    DelegationSettings legacy =
+        new DelegationSettings(true, 1, 8, 2, 16, 1024, false, false, 60_000L, false, false);
+    DelegationService legacyService = service(legacy, null);
+    behavior = ChildBehavior.completeImmediately("## 结论\n结论甲\n\n## 依据\nx.java:1");
+    try (RunContext.Scope ignored = openParentRun("run-parent-052-legacy");
+        ProfileScope profileScope = openProfile(PROFILE)) {
+      WorkOrderOutcome outcome = legacyService.dispatch(request("调查", "原文指令", "key-052-legacy"));
+
+      assertThat(lastChildPrompt.get()).isEqualTo("原文指令");
+      assertThat(outcome.summaryForParent()).isEqualTo("## 结论\n结论甲\n\n## 依据\nx.java:1");
     }
   }
 

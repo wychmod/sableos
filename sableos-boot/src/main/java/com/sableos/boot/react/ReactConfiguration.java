@@ -44,6 +44,8 @@ import org.springframework.context.annotation.Configuration;
  * <p><b>不新增第二个 {@code TaskDecorator}</b>：全容器只允许 {@code ObservabilityConfig} 那一个（AGENTS.md §5.2）。
  */
 @Configuration
+@org.springframework.boot.context.properties.EnableConfigurationProperties(
+    com.sableos.boot.skill.SkillResourceProperties.class)
 public class ReactConfiguration {
 
   @Bean
@@ -64,7 +66,7 @@ public class ReactConfiguration {
   }
 
   /**
-   * 上下文来源加载（046 起带单文件上限与工作区级 bootstrap 默认清单）。
+   * 上下文来源加载（046 起带单文件上限与工作区级 bootstrap 默认清单；050 起带 Skill 资源上限）。
    *
    * <p>27 节：工作区根可被 {@code sableos.root} 系统属性整体改写（默认 {@code .sableos}），agents / bootstrap / skills
    * 一起跟随；046 的默认清单定位根与 {@code Profile.bootstrap()} 相同（都是该工作区根），不另起根目录语义。
@@ -74,14 +76,16 @@ public class ReactConfiguration {
   @Bean
   public ContextLoader contextLoader(
       @Value("${workspace.root:.sableos}") String workspaceRoot,
-      ContextBudgetProperties properties) {
+      ContextBudgetProperties properties,
+      com.sableos.boot.skill.SkillResourceProperties skillResourceProperties) {
     Path root = Path.of(workspaceRoot);
     return new ContextLoader(
         root.resolve("agents"),
         root,
         root.resolve("skills"),
         properties.bootstrapDefaults(),
-        properties.maxRuleFileBytes());
+        properties.maxRuleFileBytes(),
+        skillResourceProperties.maxResourceBytes());
   }
 
   /**
@@ -134,7 +138,12 @@ public class ReactConfiguration {
         contextBudgetProperties.diagnosticsEnabled());
   }
 
-  /** 021：执行期授权交集。022 起再接入审批目标解析、沙箱预检与执行阶段 CAS。 */
+  /**
+   * 021：执行期授权交集。022 起再接入审批目标解析、沙箱预检与执行阶段 CAS。
+   *
+   * <p>057：可选注入快照服务，在工具真正执行前 / 结果回填后写 {@code PRE_TOOL} / {@code POST_TOOL_RESULT}。用 {@code
+   * ObjectProvider} 是因为只跑 ReAct 循环的轻量切片没有这个 Bean，此时执行语义与 043 逐项一致。
+   */
   @Bean
   public ToolExecutor toolExecutor(
       ToolCatalog toolCatalog,
@@ -150,7 +159,10 @@ public class ReactConfiguration {
       com.sableos.core.filechange.TaskWorkspaceStore taskWorkspaceStore,
       com.sableos.core.hook.LifecycleHookEngine lifecycleHookEngine,
       com.sableos.core.preflight.PreflightToolGate preflightToolGate,
-      com.sableos.core.tool.ToolPreExecutionGuard toolPreExecutionGuard) {
+      com.sableos.core.tool.ToolPreExecutionGuard toolPreExecutionGuard,
+      org.springframework.beans.factory.ObjectProvider<
+              com.sableos.core.checkpoint.RunCheckpointService>
+          checkpointService) {
     return new ToolExecutor(
         toolCatalog,
         toolInvocationAuditor,
@@ -165,7 +177,8 @@ public class ReactConfiguration {
         taskWorkspaceStore,
         lifecycleHookEngine,
         preflightToolGate,
-        toolPreExecutionGuard);
+        toolPreExecutionGuard,
+        checkpointService.getIfAvailable());
   }
 
   /** 021：单轮工具并行调度器（连续只读有界并发 + 写屏障 + 原序回填 + 取消门禁）。 */

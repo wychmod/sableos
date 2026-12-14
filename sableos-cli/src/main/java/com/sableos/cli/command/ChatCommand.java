@@ -5,6 +5,7 @@ import com.sableos.channel.cli.CliChatOptions;
 import com.sableos.cli.SableOsRuntime;
 import com.sableos.core.terminal.TerminalInputArbiter;
 import com.sableos.core.terminal.TerminalRenderMode;
+import java.util.List;
 import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -45,11 +46,18 @@ public class ChatCommand implements Runnable {
   @Option(names = "--plain", description = "强制纯文本输出，不输出任何 ANSI 转义")
   boolean plain;
 
+  @Option(names = "--skill", split = ",", description = "本轮点名的已绑定 Skill（可重复或用逗号分隔；只对启动后第一轮输入生效）")
+  List<String> skills = List.of();
+
   @Override
   public void run() {
     boolean conflictingTarget = startNew || sessionId != null;
     if (select && conflictingTarget) {
       System.err.println("--select 不能与 --new 或 --session 同时使用。");
+      return;
+    }
+    if (select && skills != null && !skills.isEmpty()) {
+      System.err.println("--skill 不能与 --select 同时使用（请直接指定 --profile 或 --session）。");
       return;
     }
     TerminalRenderMode renderMode = plain ? TerminalRenderMode.PLAIN : TerminalRenderMode.detect();
@@ -64,7 +72,8 @@ public class ChatCommand implements Runnable {
             filterStatus,
             filterKeyword,
             renderMode,
-            CliChatOptions.DEFAULT_PAGE_SIZE);
+            CliChatOptions.DEFAULT_PAGE_SIZE,
+            skills == null ? List.of() : skills);
     try (ConfigurableApplicationContext context =
         new SpringApplicationBuilder(SableOsRuntime.class)
             .web(WebApplicationType.NONE)

@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.sableos.core.delegation.DelegationConflictException;
+import com.sableos.core.delegation.DelegationContinuationIndex;
 import com.sableos.core.delegation.DelegationMode;
 import com.sableos.core.delegation.DelegationRejectionReason;
 import com.sableos.core.delegation.DelegationService;
@@ -37,13 +38,16 @@ class WorkOrderApiControllerTest {
   private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
 
   private DelegationService delegationService;
+  private DelegationContinuationIndex continuationIndex;
   private MockMvc mvc;
 
   @BeforeEach
   void setUp() {
     delegationService = mock(DelegationService.class);
+    continuationIndex = mock(DelegationContinuationIndex.class);
     mvc =
-        MockMvcBuilders.standaloneSetup(new WorkOrderApiController(delegationService))
+        MockMvcBuilders.standaloneSetup(
+                new WorkOrderApiController(delegationService, continuationIndex))
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
   }
@@ -231,5 +235,40 @@ class WorkOrderApiControllerTest {
         NOW,
         status.isTerminal() ? NOW : null,
         NOW);
+  }
+
+  @Test
+  @DisplayName("054 续派候选：200 + 固定 5 字段信封 + 只含引用 / 状态 / 摘要")
+  void listContinuations() throws Exception {
+    when(continuationIndex.listContinuationCandidates(any(), anyString()))
+        .thenReturn(
+            List.of(
+                new DelegationContinuationIndex.ContinuationView(
+                    "wo-1", "web:u:agent:wo-wo-1", "COMPLETED", NOW, "## 结论\n可以启动。", 2)));
+
+    mvc.perform(get("/api/v1/sessions/web:u:agent/delegations/continuations"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").exists())
+        .andExpect(jsonPath("$.message").exists())
+        .andExpect(jsonPath("$.timestamp").exists())
+        .andExpect(jsonPath("$.traceId").value(org.hamcrest.Matchers.nullValue()))
+        .andExpect(jsonPath("$.data.parentSessionId").value("web:u:agent"))
+        .andExpect(jsonPath("$.data.count").value(1))
+        .andExpect(jsonPath("$.data.items[0].workOrderId").value("wo-1"))
+        .andExpect(jsonPath("$.data.items[0].childSessionId").value("web:u:agent:wo-wo-1"))
+        .andExpect(jsonPath("$.data.items[0].status").value("COMPLETED"))
+        .andExpect(jsonPath("$.data.items[0].continuationCount").value(2))
+        .andExpect(jsonPath("$.data.items[0].messages").doesNotExist());
+  }
+
+  @Test
+  @DisplayName("054 续派候选：父会话越权由服务层 403 透传")
+  void listContinuationsForbidden() throws Exception {
+    when(continuationIndex.listContinuationCandidates(any(), anyString()))
+        .thenThrow(new com.sableos.core.security.ForbiddenException("Access denied"));
+
+    mvc.perform(get("/api/v1/sessions/web:u:other/delegations/continuations"))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value(403));
   }
 }

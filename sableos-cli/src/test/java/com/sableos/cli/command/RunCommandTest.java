@@ -6,8 +6,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.interaction.SessionBusyException;
 import com.sableos.core.run.SingleRunError;
+import com.sableos.core.run.SingleRunExitCode;
+import com.sableos.core.run.SingleRunIncompleteCode;
+import com.sableos.core.run.SingleRunIncompleteReason;
+import com.sableos.core.run.SingleRunOutcome;
+import com.sableos.core.run.SingleRunOutcomeDetail;
 import com.sableos.core.run.SingleRunOutput;
 import com.sableos.core.run.SingleRunOutputFormat;
+import com.sableos.core.run.SingleRunSubtaskState;
+import com.sableos.core.run.SingleRunTaskSource;
 import com.sableos.core.run.SingleRunUsage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -332,6 +339,166 @@ class RunCommandTest {
     assertThat(json.get("exitCode").asInt()).isEqualTo(2);
     assertThat(json.get("runId").isNull()).isTrue();
     assertThat(json.get("error").get("code").asText()).isEqualTo(SingleRunError.SESSION_BUSY);
+  }
+
+  @Test
+  @DisplayName("056：json2 stdout 是旧 13 字段 + outcome，且不再出现 stderr 的 MAX_ITERATIONS 诊断之外的内容")
+  void jsonV2WritesFourteenFields() throws Exception {
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+    ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(stdout, true, StandardCharsets.UTF_8));
+    System.setErr(new PrintStream(stderr, true, StandardCharsets.UTF_8));
+    RunCommand command =
+        command((request, token, events) -> partialOutput(SingleRunExitCode.COMPLETED.code()));
+
+    command.agent = "agent";
+    command.message = "hello";
+    command.output = "json2";
+
+    assertThat(command.call()).isZero();
+    JsonNode json = MAPPER.readTree(stdout.toString(StandardCharsets.UTF_8));
+    assertThat(json.size()).isEqualTo(14);
+    assertThat(json.get("outcome").get("outcome").asText()).isEqualTo("PARTIAL");
+    assertThat(json.get("outcome").get("stopReason").asText()).isEqualTo("MAX_ITERATIONS");
+    assertThat(json.get("outcome").get("completed").asBoolean()).isFalse();
+    // 旧诊断行仍在 stderr（035 契约不变）。
+    assertThat(stderr.toString(StandardCharsets.UTF_8)).contains("MAX_ITERATIONS");
+  }
+
+  @Test
+  @DisplayName("056：--exit-on-partial + json2 返回 3，JSON 的 exitCode 与进程退出码一致")
+  void exitOnPartialReturnsThree() throws Exception {
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(stdout, true, StandardCharsets.UTF_8));
+    System.setErr(new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+    RunCommand command =
+        command((request, token, events) -> partialOutput(SingleRunExitCode.PARTIAL.code()));
+
+    command.agent = "agent";
+    command.message = "hello";
+    command.output = "json2";
+    command.exitOnPartial = true;
+
+    assertThat(command.call()).isEqualTo(3);
+    JsonNode json = MAPPER.readTree(stdout.toString(StandardCharsets.UTF_8));
+    assertThat(json.get("exitCode").asInt()).isEqualTo(3);
+    assertThat(json.get("outcome").get("outcome").asText()).isEqualTo("PARTIAL");
+  }
+
+  @Test
+  @DisplayName("056：--exit-on-partial 与旧格式同用在阶段 A 被拒绝（退出码 2，零运行）")
+  void exitOnPartialWithLegacyFormatIsRejected() throws Exception {
+    boolean[] executed = {false};
+    ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(stdout, true, StandardCharsets.UTF_8));
+    System.setErr(new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
+    RunCommand command =
+        new RunCommand(
+            DEFAULT,
+            MAX,
+            Duration.ofSeconds(1),
+            (request, token, events) -> {
+              executed[0] = true;
+              return successOutput();
+            },
+            code -> {});
+    command.agent = "agent";
+    command.message = "hello";
+    command.output = "json";
+    command.exitOnPartial = true;
+
+    assertThat(command.call()).isEqualTo(2);
+    assertThat(executed[0]).isFalse();
+    JsonNode json = MAPPER.readTree(stdout.toString(StandardCharsets.UTF_8));
+    assertThat(json.get("status").asText()).isEqualTo("REJECTED");
+    assertThat(json.get("exitCode").asInt()).isEqualTo(2);
+  }
+
+  @Test
+  @DisplayName("056：PARTIAL 永远不占用输入错误码 2；旧格式 + --exit-on-partial 在阶段 A 拒绝")
+  void partialNeverUsesInputErrorCode() {
+    assertThat(SingleRunExitCode.INPUT_ERROR.code()).isEqualTo(2);
+    assertThat(SingleRunExitCode.PARTIAL.code()).isEqualTo(3);
+
+    for (String legacy : List.of("text", "json", "jsonl")) {
+      RunCommand.StageA stage =
+          RunCommand.validateStageA(
+              "agent",
+              "hi",
+              false,
+              null,
+              null,
+              true,
+              null,
+              legacy,
+              InputStream.nullInputStream(),
+              DEFAULT,
+              MAX,
+              List.of());
+      assertThat(stage.error().code()).isEqualTo(SingleRunError.INVALID_ARGUMENT);
+    }
+    for (String v2 : List.of("json2", "jsonl2")) {
+      RunCommand.StageA stage =
+          RunCommand.validateStageA(
+              "agent",
+              "hi",
+              false,
+              null,
+              null,
+              true,
+              null,
+              v2,
+              InputStream.nullInputStream(),
+              DEFAULT,
+              MAX,
+              List.of());
+      assertThat(stage.error()).isNull();
+    }
+  }
+
+  @Test
+  @DisplayName("056：json2 输出格式字面量大小写不敏感，且 text 分支不受 v2 影响")
+  void jsonV2LiteralsParse() {
+    assertThat(SingleRunOutputFormat.fromCli("JSON2")).isEqualTo(SingleRunOutputFormat.JSON_V2);
+    assertThat(SingleRunOutputFormat.fromCli("jsonl2")).isEqualTo(SingleRunOutputFormat.JSONL_V2);
+    assertThat(SingleRunOutputFormat.JSONL_V2.isJsonLines()).isTrue();
+    assertThat(SingleRunOutputFormat.JSON_V2.isJsonLines()).isFalse();
+    assertThat(SingleRunOutputFormat.JSON_V2.isJsonDocument()).isTrue();
+  }
+
+  private static RunCommand command(RunCommand.SingleRunExecutor executor) {
+    return new RunCommand(DEFAULT, MAX, Duration.ofSeconds(1), executor, code -> {});
+  }
+
+  private static SingleRunOutput partialOutput(int exitCode) {
+    SingleRunOutcomeDetail outcome =
+        new SingleRunOutcomeDetail(
+            SingleRunOutcome.PARTIAL,
+            "MAX_ITERATIONS",
+            false,
+            SingleRunTaskSource.SESSION_TODOS,
+            SingleRunSubtaskState.NOT_APPLICABLE,
+            List.of(
+                new SingleRunIncompleteReason(
+                    SingleRunIncompleteCode.MAX_ITERATIONS, "达到最大轮数，运行被提前停止", List.of())),
+            false);
+    return new SingleRunOutput(
+        "COMPLETED",
+        exitCode,
+        "agent",
+        "run",
+        "session",
+        "trace",
+        "达到最大轮数，已停止",
+        null,
+        new SingleRunUsage(1, 1, 2, null, null, 1, List.of("cacheReadTokens", "cacheWriteTokens")),
+        1L,
+        false,
+        Instant.parse("2026-12-03T00:00:00Z"),
+        "MAX_ITERATIONS",
+        null,
+        null,
+        outcome);
   }
 
   private void assertExit(int statusCode, int expected) {

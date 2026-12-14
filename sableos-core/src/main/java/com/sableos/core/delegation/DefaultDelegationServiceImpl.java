@@ -27,10 +27,13 @@ import com.sableos.core.security.PrincipalContext;
 import com.sableos.core.security.PrincipalType;
 import com.sableos.core.security.RunAction;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.security.SessionAction;
 import com.sableos.core.session.MessageRole;
 import com.sableos.core.session.Session;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionMessage;
+import com.sableos.core.tool.SableTool;
+import com.sableos.core.tool.SideEffectClass;
 import com.sableos.core.tool.ToolCatalog;
 import com.sableos.core.tool.ToolGrant;
 import com.sableos.core.trace.TraceContext;
@@ -41,6 +44,8 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,7 +82,7 @@ import org.slf4j.LoggerFactory;
  * </ul>
  */
 public final class DefaultDelegationServiceImpl
-    implements DelegationService, ChildInteractionRouter {
+    implements DelegationService, ChildInteractionRouter, DelegationContinuationIndex {
 
   private static final Logger LOG = LoggerFactory.getLogger(DefaultDelegationServiceImpl.class);
 
@@ -93,6 +98,7 @@ public final class DefaultDelegationServiceImpl
   private static final String ENTRY_POINT = "delegation";
   private static final String ORIGIN_CHILD_WORK_ORDER = "CHILD_WORK_ORDER";
   private static final String CHILD_THREAD_PREFIX = "sableos-delegation-";
+  private static final String ARCHIVED = "archived";
 
   private final ProfileRegistry profileRegistry;
   private final SessionManager sessionManager;
@@ -108,7 +114,19 @@ public final class DefaultDelegationServiceImpl
   private final SensitiveDataSanitizer sanitizer;
   private final Clock clock;
   private final TaskWorkspaceService taskWorkspaceService;
+
+  /**
+   * 054：续派候选的运行期内存索引（父会话 → 最近一次可续派的工单）。
+   *
+   * <p>有界、启动不预热、索引缺失即回查数据库——数据库（{@code work_orders}）始终是事实源，索引只是少一次查询。
+   */
+  private final ConcurrentMap<String, ContinuationView> continuationIndex =
+      new ConcurrentHashMap<>();
+
   private final ConcurrentMap<String, ChildLink> activeChildren = new ConcurrentHashMap<>();
+
+  /** 054 索引容量上限：超限即整体丢弃（数据库是事实源，重建成本只是一次查询）。 */
+  private static final int MAX_CONTINUATION_INDEX_ENTRIES = 512;
 
   /**
    * 无 025 任务工作区的装配（工单恒为只读；{@code parallel-write-enabled=true} 时任何写工具交集都会被拒）。
@@ -214,10 +232,15 @@ public final class DefaultDelegationServiceImpl
     long remainingBudgetMs = runCoordinator.remainingActiveBudgetMs(parentRunId);
     String workOrderId = WorkOrderIds.newWorkOrderId();
     String childRunId = RunIds.newRunId();
+    // 054：续派沿用来源工单的子会话，不新派生、也不分配新的任务工作区（来源工单必须只读）。
+    ContinuationTarget continuation =
+        request.isContinuation() ? resolveContinuation(request, parentSession, plan) : null;
     // 写工单在落单前先拿到任务工作区：工作区行的 workOrderId / runId 必须与工单行一致，
     // 否则子运行期 ToolExecutor 按 runId 找不到它。
     TaskWorkspace workspace =
-        allocateWorkspace(plan, parentSession, parentContext, workOrderId, childRunId);
+        continuation == null
+            ? allocateWorkspace(plan, parentSession, parentContext, workOrderId, childRunId)
+            : null;
     DispatchPlan boundPlan = withWorkspace(plan, workspace);
     WorkOrder candidate =
         buildCandidate(
@@ -229,7 +252,8 @@ public final class DefaultDelegationServiceImpl
             ancestors.size() + 1,
             remainingBudgetMs,
             workOrderId,
-            childRunId);
+            childRunId,
+            continuation);
 
     WorkOrderStore.CreateResult created = workOrderStore.createOrGetExisting(candidate);
     if (!created.created()) {
@@ -365,12 +389,16 @@ public final class DefaultDelegationServiceImpl
       int depth,
       long remainingBudgetMs,
       String workOrderId,
-      String childRunId) {
+      String childRunId,
+      ContinuationTarget continuation) {
     Profile target = plan.target();
     DelegationGrant grant = plan.grant();
+    // 054：续派必须复用来源工单的子会话（同一 S 对应多张工单）；首次派工仍按 023 的公式派生。
     String childSessionId =
-        SessionManager.childSessionId(
-            parentSession.channel(), parentSession.userId(), target.name(), workOrderId);
+        continuation == null
+            ? SessionManager.childSessionId(
+                parentSession.channel(), parentSession.userId(), target.name(), workOrderId)
+            : continuation.childSessionId();
     Map<String, Object> taskData =
         DelegationPolicy.filterTaskData(request.taskData(), grant.allowedDataFields());
     Instant now = clock.instant();
@@ -403,7 +431,124 @@ public final class DefaultDelegationServiceImpl
         now,
         null,
         null,
-        now);
+        now,
+        continuation == null ? null : continuation.sourceWorkOrderId());
+  }
+
+  // ---------------------------------------------------------------- 054 续派
+
+  /**
+   * 续派解析结果：来源工单标识 + 复用的子会话。
+   *
+   * @param sourceWorkOrderId 被续派的上一张工单
+   * @param childSessionId 原子子会话（本次追问在同一会话上追加）
+   */
+  private record ContinuationTarget(String sourceWorkOrderId, String childSessionId) {}
+
+  /**
+   * 校验续派来源并解析出要复用的子会话。
+   *
+   * <p>fail-closed：任一条件不成立都拒绝，绝不退化成「悄悄新开工单」——那会让主 Agent 以为在追问，实际拿到一个没有上文的新会话。 拒绝原因走 {@link
+   * ContinuationRejectionReason}。
+   *
+   * <p>串行：同一子会话的并发追问不在这里拒绝，而是由 {@link AgentService} 的会话条纹锁排队——后者拿到锁后 先 {@code refreshFromStore}
+   * 再追加，因此两条追问必然按取锁顺序串行落历史。这里绝不另造第二把会话锁。
+   */
+  private ContinuationTarget resolveContinuation(
+      WorkOrderRequest request, Session parentSession, DispatchPlan plan) {
+    String sourceId = request.sourceWorkOrderId();
+    WorkOrder source =
+        workOrderStore
+            .findById(sourceId)
+            .orElseThrow(
+                () ->
+                    continuationRejected(
+                        ContinuationRejectionReason.SOURCE_NOT_FOUND, "来源工单不存在：" + sourceId));
+    if (!source.parentSessionId().equals(parentSession.id())) {
+      throw continuationRejected(
+          ContinuationRejectionReason.SOURCE_SESSION_MISMATCH, "来源工单不属于当前主会话，不能据此续派");
+    }
+    requireSameOwner(source, parentSession);
+    if (source.status() != WorkOrderStatus.COMPLETED) {
+      throw continuationRejected(
+          ContinuationRejectionReason.SOURCE_NOT_COMPLETED,
+          "来源工单状态为 " + source.status() + "，只有 COMPLETED 的只读工单才能续派");
+    }
+    if (!isReadOnlyWorkOrder(source)) {
+      throw continuationRejected(
+          ContinuationRejectionReason.SOURCE_NOT_READ_ONLY, "来源工单含写工具，只读续派不适用");
+    }
+    requireSourceToolsStillGranted(source, plan);
+    if (!source.targetProfileName().equals(plan.target().name())) {
+      throw continuationRejected(
+          ContinuationRejectionReason.TARGET_PROFILE_MISMATCH,
+          "续派目标 Agent 必须与来源工单一致：" + source.targetProfileName());
+    }
+    Session childSession =
+        sessionManager
+            .get(source.childSessionId())
+            .orElseThrow(
+                () ->
+                    continuationRejected(
+                        ContinuationRejectionReason.CHILD_SESSION_UNUSABLE,
+                        "来源工单的子会话不存在：" + source.childSessionId()));
+    if (ARCHIVED.equals(childSession.status())) {
+      throw continuationRejected(
+          ContinuationRejectionReason.CHILD_SESSION_UNUSABLE, "来源工单的子会话已归档，不能续派");
+    }
+    return new ContinuationTarget(source.workOrderId(), source.childSessionId());
+  }
+
+  /**
+   * 撤权 fail-closed：来源工单当时拿到的每个工具，本轮重新计算的三方交集里必须仍然都在。
+   *
+   * <p>少一个就拒绝，而不是「用剩下的工具接着跑」——主 Agent 会以为上下文权限没变，实际上一半材料已取不到； 按待办的口径，这种情况应改走新开工单流程（重新协商授权）。
+   */
+  private static void requireSourceToolsStillGranted(WorkOrder source, DispatchPlan plan) {
+    Set<String> current = plan.grant().effectiveTools();
+    for (String tool : source.grantedTools()) {
+      if (!current.contains(tool)) {
+        throw continuationRejected(
+            ContinuationRejectionReason.SOURCE_GRANT_REVOKED,
+            "来源工单的工具授权已失效（" + tool + "），续派必须重新协商授权");
+      }
+    }
+  }
+
+  /** 来源工单的属主必须与当前父会话一致（有属主时）；否则其他主体可借工单编号读到别人的历史。 */
+  private static void requireSameOwner(WorkOrder source, Session parentSession) {
+    String sourceOwner = source.ownerPrincipalId();
+    String currentOwner = parentSession.ownerPrincipalId();
+    if (sourceOwner != null
+        && !sourceOwner.isBlank()
+        && currentOwner != null
+        && !currentOwner.isBlank()
+        && !sourceOwner.equals(currentOwner)) {
+      throw continuationRejected(
+          ContinuationRejectionReason.SOURCE_OWNER_MISMATCH, "来源工单属于其他主体，不能续派");
+    }
+  }
+
+  /** 只读判定：来源工单的授权快照不含任何写工具。 */
+  private boolean isReadOnlyWorkOrder(WorkOrder source) {
+    for (String name : source.grantedTools()) {
+      SableTool tool = toolCatalog == null ? null : toolCatalog.find(name);
+      if (tool == null) {
+        // 目录里已不存在的工具无法确认只读性：fail-closed，按不可续派处理。
+        return false;
+      }
+      if (!tool.executionAttributes().readOnly()
+          || tool.executionAttributes().sideEffectClass() != SideEffectClass.READ_ONLY) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static DelegationConflictException continuationRejected(
+      ContinuationRejectionReason detail, String message) {
+    return new DelegationConflictException(
+        DelegationRejectionReason.CONTINUATION_NOT_ELIGIBLE, detail, message);
   }
 
   private WorkOrderOutcome execute(
@@ -418,16 +563,67 @@ public final class DefaultDelegationServiceImpl
     String parentRunId = workOrder.parentRunId();
     String childRunId = workOrder.childRunId();
     Instant startedAt = clock.instant();
-    Session childSession;
+    ToolGrant childGrant =
+        new ToolGrant(Set.copyOf(grant.effectiveTools()), Set.of(), Set.of(), Set.of());
+    Session childSession =
+        openChildRun(workOrder, parentSession, target, interactive, parentContext, childGrant);
+    RunContext childContext = runCoordinator.context(childRunId);
+    workOrderStore.markRunning(workOrder.workOrderId(), startedAt, startedAt);
+
+    AutoCloseable cascade = registerCascade(parentContext, childContext, workOrder);
+    ChildLink link = new ChildLink(parentRunId, workOrder.workOrderId(), interactive);
+    activeChildren.put(childRunId, link);
+    boolean paused = runCoordinator.pauseForChild(parentRunId);
+    long childActiveMs = 0L;
     try {
-      childSession =
-          sessionManager.createChildSession(
-              parentSession.channel(),
-              parentSession.userId(),
-              target.name(),
-              workOrder.workOrderId(),
-              parentSession.ownerPrincipalId(),
-              parentSession.visibility());
+      CountDownLatch done = new CountDownLatch(1);
+      AtomicReference<String> reply = new AtomicReference<>("");
+      startChild(
+          childSession,
+          target,
+          childContext,
+          childTaskPrompt(request.taskPrompt()),
+          reply,
+          done,
+          workspace);
+      childActiveMs = awaitChild(parentRunId, childRunId, parentContext, done, link);
+      return finish(workOrder, childSession, reply.get(), childActiveMs);
+    } finally {
+      activeChildren.remove(childRunId);
+      closeQuietly(cascade);
+      if (paused) {
+        runCoordinator.resumeFromChild(parentRunId, childActiveMs);
+      }
+    }
+  }
+
+  /**
+   * 建立子会话与子运行；任一步失败都把工单收敛为失败终态，避免永久停在 CREATED 占用配额。
+   *
+   * <p>052 抽自 {@code execute}，仅为满足 P3C 方法长度门槛，顺序与语义不变。
+   *
+   * <p>054：续派工单（{@code sourceWorkOrderId != null}）**复用**来源工单的子会话，从存储读回它的历史再追加本次追问； 首次派工仍走 023 的
+   * {@code createChildSession}。两条路径都登记新的 {@code childRunId}。
+   */
+  private Session openChildRun(
+      WorkOrder workOrder,
+      Session parentSession,
+      Profile target,
+      boolean interactive,
+      RunContext parentContext,
+      ToolGrant childGrant) {
+    String parentRunId = workOrder.parentRunId();
+    try {
+      Session childSession =
+          workOrder.sourceWorkOrderId() == null
+              ? sessionManager.createChildSession(
+                  parentSession.channel(),
+                  parentSession.userId(),
+                  target.name(),
+                  workOrder.workOrderId(),
+                  parentSession.ownerPrincipalId(),
+                  parentSession.visibility())
+              : reopenContinuationSession(workOrder);
       long budgetMs =
           workOrder.budgetMs() == null
               ? runCoordinator.remainingActiveBudgetMs(parentRunId)
@@ -445,9 +641,10 @@ public final class DefaultDelegationServiceImpl
               interactive,
               parentContext.waitTimeout(),
               parentContext.interactionPolicy()),
-          childRunId);
+          workOrder.childRunId(),
+          childGrant);
+      return childSession;
     } catch (RuntimeException error) {
-      // 子会话 / 子运行尚未建立：工单收敛为失败终态，避免永久停在 CREATED 占用配额。
       workOrderStore.transitionToTerminal(
           workOrder.workOrderId(),
           WorkOrderStatus.FAILED,
@@ -460,29 +657,22 @@ public final class DefaultDelegationServiceImpl
           clock.instant());
       throw error;
     }
-    RunContext childContext = runCoordinator.context(childRunId);
-    childContext.toolGrant(
-        new ToolGrant(Set.copyOf(grant.effectiveTools()), Set.of(), Set.of(), Set.of()));
-    workOrderStore.markRunning(workOrder.workOrderId(), startedAt, startedAt);
+  }
 
-    AutoCloseable cascade = registerCascade(parentContext, childContext, workOrder);
-    ChildLink link = new ChildLink(parentRunId, workOrder.workOrderId(), interactive);
-    activeChildren.put(childRunId, link);
-    boolean paused = runCoordinator.pauseForChild(parentRunId);
-    long childActiveMs = 0L;
-    try {
-      CountDownLatch done = new CountDownLatch(1);
-      AtomicReference<String> reply = new AtomicReference<>("");
-      startChild(childSession, target, childContext, request.taskPrompt(), reply, done, workspace);
-      childActiveMs = awaitChild(parentRunId, childRunId, parentContext, done, link);
-      return finish(workOrder, childSession, reply.get(), childActiveMs);
-    } finally {
-      activeChildren.remove(childRunId);
-      closeQuietly(cascade);
-      if (paused) {
-        runCoordinator.resumeFromChild(parentRunId, childActiveMs);
-      }
-    }
+  /**
+   * 将续派工单绑定到来源工单的子会话上（加载历史，不改写历史）。
+   *
+   * <p>这里的结果会交给 {@link AgentService#process}，它在会话锁内再 {@code refreshFromStore} 一次：
+   * 并发续派谁先拿到锁谁先追加，后者读到已经追加好的完整历史，因此两条追问天然串行落历史。
+   */
+  private Session reopenContinuationSession(WorkOrder workOrder) {
+    return sessionManager
+        .get(workOrder.childSessionId())
+        .orElseThrow(
+            () ->
+                continuationRejected(
+                    ContinuationRejectionReason.CHILD_SESSION_UNUSABLE,
+                    "续派时子会话已不可用：" + workOrder.childSessionId()));
   }
 
   private void startChild(
@@ -607,6 +797,8 @@ public final class DefaultDelegationServiceImpl
         finalOrder.status() == WorkOrderStatus.COMPLETED
             ? summary
             : (finalOrder.resultSummary() == null ? "" : finalOrder.resultSummary());
+    // 054：索引只缓存「可续派」的终态（COMPLETED + 只读）；其余终态从索引里摘掉，避免误报可续派。
+    refreshContinuationIndex(finalOrder);
     return new WorkOrderOutcome(finalOrder, false, finalSummary);
   }
 
@@ -680,6 +872,102 @@ public final class DefaultDelegationServiceImpl
   }
 
   // ---------------------------------------------------------------- 查询 / 取消
+
+  @Override
+  public List<ContinuationView> listContinuationCandidates(
+      Principal principal, String parentSessionId) {
+    Principal current = authorizer.requireAuthenticated(principal);
+    if (parentSessionId == null || parentSessionId.isBlank()) {
+      throw new IllegalArgumentException("parentSessionId 不能为空");
+    }
+    Optional<Session> parent = sessionManager.get(parentSessionId);
+    if (parent.isEmpty()) {
+      // 不泄露会话是否存在：不存在与不可见都按空列表返回。
+      return List.of();
+    }
+    authorizer.requireSessionAccess(current, parent.get(), SessionAction.READ);
+    // 先算一次数据库视图（事实源），命中索引只用于省掉这次查询；这里必须算，才能保证重启 / 索引缺失都正确。
+    List<WorkOrder> orders = workOrderStore.findByParentSessionId(parentSessionId);
+    return toCandidates(orders);
+  }
+
+  /** 从工单集合派生可续派候选：每个子会话只保留最近一张「COMPLETED 且只读」的工单，按完成时间倒序。 */
+  private List<ContinuationView> toCandidates(List<WorkOrder> orders) {
+    Map<String, List<WorkOrder>> bySession = new LinkedHashMap<>();
+    for (WorkOrder order : orders) {
+      bySession.computeIfAbsent(order.childSessionId(), key -> new ArrayList<>()).add(order);
+    }
+    List<ContinuationView> views = new ArrayList<>();
+    for (Map.Entry<String, List<WorkOrder>> entry : bySession.entrySet()) {
+      List<WorkOrder> chain = entry.getValue();
+      chain.sort(Comparator.comparing(WorkOrder::createdAt));
+      WorkOrder latestEligible = null;
+      for (int index = chain.size() - 1; index >= 0; index--) {
+        WorkOrder candidate = chain.get(index);
+        if (candidate.status() == WorkOrderStatus.COMPLETED && isReadOnlyWorkOrder(candidate)) {
+          latestEligible = candidate;
+          break;
+        }
+      }
+      if (latestEligible == null) {
+        continue;
+      }
+      views.add(
+          new ContinuationView(
+              latestEligible.workOrderId(),
+              entry.getKey(),
+              latestEligible.status().name(),
+              latestEligible.finishedAt(),
+              truncate(latestEligible.resultSummary(), settings.summaryMaxChars()),
+              chain.size()));
+    }
+    // 按完成时间倒序；完成时间缺失的排最后（用 createdAt 兜底，保持确定性）。
+    views.sort(
+        Comparator.comparing(
+                (ContinuationView view) ->
+                    view.finishedAt() == null ? Instant.EPOCH : view.finishedAt())
+            .reversed());
+    return List.copyOf(views);
+  }
+
+  /**
+   * 刷新续派索引：可续派就写入（有界），否则摘除该父会话的旧条目。
+   *
+   * <p>条目按父会话存放「最近一次可续派工单」，与 {@link #listContinuationCandidates} 的语义对齐； 超出容量上限时整体清空（数据库重建只是一次查询）。
+   */
+  private void refreshContinuationIndex(WorkOrder order) {
+    boolean eligible = order.status() == WorkOrderStatus.COMPLETED && isReadOnlyWorkOrder(order);
+    if (!eligible) {
+      // 同子会话曾作为候选的条目一并摘除：来源工单不可续派时，索引不能继续指向它。
+      continuationIndex
+          .entrySet()
+          .removeIf(entry -> entry.getValue().childSessionId().equals(order.childSessionId()));
+      return;
+    }
+    if (continuationIndex.size() >= MAX_CONTINUATION_INDEX_ENTRIES) {
+      continuationIndex.clear();
+    }
+    String summary = truncate(order.resultSummary(), settings.summaryMaxChars());
+    int count = workOrderStore.findByChildSessionId(order.childSessionId()).size();
+    continuationIndex.put(
+        order.parentSessionId(),
+        new ContinuationView(
+            order.workOrderId(),
+            order.childSessionId(),
+            order.status().name(),
+            order.finishedAt(),
+            summary,
+            count));
+  }
+
+  /**
+   * 054：当前运行期索引快照（只读副本），供诊断与测试核验「索引缺失 / 重启后从库补查」。
+   *
+   * @return 父会话 → 最近一次可续派工单的不可变副本
+   */
+  public Map<String, ContinuationView> continuationIndexSnapshot() {
+    return Map.copyOf(continuationIndex);
+  }
 
   @Override
   public WorkOrder getWorkOrder(Principal principal, String workOrderId) {
@@ -948,7 +1236,19 @@ public final class DefaultDelegationServiceImpl
     if (text == null || text.isBlank()) {
       return "";
     }
-    return truncate(redact(text), settings.summaryMaxChars());
+    // 052：先脱敏，再判结构——顺序反了会出现「脱敏把标题吃掉 → 误报缺失依据」。
+    String sanitized = redact(text);
+    if (!settings.evidenceContractEnabled()) {
+      return truncate(sanitized, settings.summaryMaxChars());
+    }
+    return DelegationResultSummary.render(sanitized, childSession.id(), settings.summaryMaxChars());
+  }
+
+  /** 交给子运行的任务指令：调用方原文 +（可选）调查类回传模板；不参与请求指纹。 */
+  private String childTaskPrompt(String taskPrompt) {
+    return settings.evidenceContractEnabled()
+        ? DelegationTaskTemplate.apply(taskPrompt)
+        : taskPrompt;
   }
 
   private String lastAssistantText(Session childSession) {
@@ -1030,6 +1330,10 @@ public final class DefaultDelegationServiceImpl
   private static String fingerprint(WorkOrderRequest request, String targetName) {
     StringBuilder builder = new StringBuilder();
     builder.append(targetName).append('|').append(request.mode()).append('|');
+    builder.append(request.isContinuation()).append('|');
+    builder
+        .append(request.sourceWorkOrderId() == null ? "" : request.sourceWorkOrderId())
+        .append('|');
     builder.append(request.taskTitle() == null ? "" : request.taskTitle()).append('|');
     builder.append(request.taskPrompt() == null ? "" : request.taskPrompt()).append('|');
     builder.append(new TreeSet<>(request.requestedTools())).append('|');

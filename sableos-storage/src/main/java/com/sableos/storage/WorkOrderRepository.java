@@ -13,6 +13,12 @@ public interface WorkOrderRepository extends JpaRepository<WorkOrderEntity, Stri
 
   List<WorkOrderEntity> findByParentRunIdOrderByCreatedAtAsc(String parentRunId);
 
+  /** 054：按父会话列出全部工单（含续派链），用于子会话查询索引回查。 */
+  List<WorkOrderEntity> findByParentSessionIdOrderByCreatedAtDesc(String parentSessionId);
+
+  /** 054：按子会话列出全部工单（首次 + 各次续派），按创建时间正序。 */
+  List<WorkOrderEntity> findByChildSessionIdOrderByCreatedAtAsc(String childSessionId);
+
   Optional<WorkOrderEntity> findByChildRunId(String childRunId);
 
   Optional<WorkOrderEntity> findByParentRunIdAndIdempotencyKey(

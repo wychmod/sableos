@@ -56,7 +56,11 @@ class ContextRuleFilesConfigurationTest {
   /** 直接调用生产的 {@code ReactConfiguration.contextLoader} 工厂方法（无需起整套容器）， 证明两个键真的进了装配，而不只是「绑定成功但没人读」。 */
   private ContextLoader productionLoader(ContextBudgetProperties properties) {
     return new ReactConfiguration()
-        .contextLoader(workspace.toAbsolutePath().toString(), properties);
+        .contextLoader(
+            workspace.toAbsolutePath().toString(),
+            properties,
+            new com.sableos.boot.skill.SkillResourceProperties(
+                new com.sableos.boot.skill.SkillResourceProperties.Resource(null)));
   }
 
   @Test

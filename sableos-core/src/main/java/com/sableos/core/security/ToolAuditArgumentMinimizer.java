@@ -466,6 +466,10 @@ public final class ToolAuditArgumentMinimizer {
             List.of(plain("refId"), plain("offsetChars"), plain("maxChars")),
             List.of()));
     rules.put("load_skill_body", rule("load-skill", List.of(plain("skillName")), List.of()));
+    // 050：包内相对路径本身就是「读了哪个文件」的对账键，按原样保留；不需要长度摘要（路径短且已由 ContextLoader 强校验）。
+    rules.put(
+        "load_skill_resource",
+        rule("load-skill-resource", List.of(plain("skillName"), plain("path")), List.of()));
     rules.put(
         "discover_tools",
         rule("discover-tools", List.of(plain("query"), plain("limit")), List.of()));

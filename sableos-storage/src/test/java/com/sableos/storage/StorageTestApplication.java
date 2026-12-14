@@ -150,6 +150,14 @@ public class StorageTestApplication {
     return new com.sableos.storage.hook.JpaHookExecutionAuditor(repository, transactionManager);
   }
 
+  /** 057：运行快照持久化（与生产一致，由配置类显式装配而非组件扫描）。 */
+  @Bean
+  public com.sableos.storage.checkpoint.JpaRunCheckpointStore runCheckpointStore(
+      com.sableos.storage.checkpoint.RunCheckpointRepository repository,
+      org.springframework.transaction.PlatformTransactionManager transactionManager) {
+    return new com.sableos.storage.checkpoint.JpaRunCheckpointStore(repository, transactionManager);
+  }
+
   /** 030：试跑报告扩展行（与生产一致，由装配根显式创建而非组件扫描）。 */
   @Bean
   public com.sableos.storage.preflight.JpaPreflightStore preflightStoreBean(

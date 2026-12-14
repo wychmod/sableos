@@ -170,6 +170,8 @@ sableos:
     default-async-budget-ms: 60000
     # 写工具门禁：false 时工单只读；true 时写工单必须绑定 025 任务工作区
     parallel-write-enabled: false
+    # 调查类回传模板（052）：追加「结论 / 依据 / 未验证项」三段要求，摘要按三段收口并脱敏
+    evidence-contract-enabled: true
 
   # --- 生命周期 Hook（029）---
   # 三个节点（PRE_TOOL / POST_TOOL / RUN_END）的超时、并发与试跑外发策略。
@@ -295,6 +297,30 @@ sableos:
   run:
     default-timeout: 60s
     subscriber-queue-capacity: 256
+    # 055：部署级费用估算默认开关。false 时不计算、不输出；CLI 的 --cost / --no-cost 显式覆盖。
+    cost:
+      enabled: false
+
+  # --- 运行费用估算（055）---
+  # 按服务商、模型与计价版本配置币种和每百万 Token 单价；按调用计价、按运行汇总。
+  # 缓存读取 / 写入是 prompt 的分解列（020），普通输入按 prompt - cacheRead 计，不会重复计价。
+  # 单价省略 = 未定价（该分项有非零用量时整条调用不可计价并给出原因，明确零不需要价格）。
+  # provider 省略 = 任意服务商的通配兜底，精确条目优先。
+  # 同一 (provider, model, version) 重复、负价、非法币种、同模型多版本又没配 active-version 一律启动失败。
+  pricing:
+    # 同 (provider, model) 有多个版本时用它消歧；单版本时可省略。
+    active-version: ""
+    entries: []
+    # 示例（虚拟价，仅用于演示；真实单价按服务商议价填写）：
+    # entries:
+    #   - provider: openai
+    #     model: gpt-x
+    #     currency: CNY
+    #     version: v1
+    #     input-per-million: 2
+    #     cache-read-per-million: 0.5
+    #     cache-write-per-million: "0"
+    #     output-per-million: 4
 
   # --- 非交互单次执行（033）---
   cli:
@@ -366,6 +392,17 @@ sableos:
     #     - AGENTS.md
     bootstrap:
       defaults: []
+
+  # --- 050：Skill 包内参考资料读取上限 ---
+  # 作用于 load_skill_resource 按需读取的文本资源（例如 references/debugging.md），与上面
+  # sableos.context.rules.max-file-bytes（系统消息来源文件）是两个独立的界：
+  #   规则文件读了就进提示词；Skill 资源读了进工具结果。
+  # 超限即拒绝并点名相对路径与上限，绝不返回截断内容；前 8 KiB 含 NUL 的资源按二进制拒绝。
+  # 非正值 / Integer.MAX_VALUE 在启动期快速失败（读取按「上限 + 1」探测，取 MAX_VALUE 会让探测溢出）。
+  skills:
+    resource:
+      # 默认 256 KiB
+      max-bytes: 262144
 
     tool-result:
       # 单条工具结果直接内联的估算 token 上限
@@ -447,6 +484,16 @@ sableos:
     #       url: ${SABLEOS_PREFLIGHT_TEST_WEBHOOK:}
     test-targets: {}
     revision: preflight-v1
+
+  # --- 固定评测集（059）---
+  # sableos eval 的执行参数。agent 缺省为空：未在命令行 --agent 指定时启动即报「未指定评测 Agent」，
+  # 而不是悄悄挑一个 Agent 跑出一份不可信的分数。
+  # concurrency 是同时在跑的题数（1..8）；默认 1，避免一把把 provider 打满、也让人读日志保持可读。
+  # 评测工作区走 025 的 filechange.workspaces-root，且该根必须落在沙箱文件白名单内，
+  # 否则整集记 ERROR（EVAL_WORKSPACE_NOT_IN_SANDBOX），不会伪装成逐题能力失败。
+  eval:
+    agent: ${SABLEOS_EVAL_AGENT:}
+    concurrency: 1
 
   # --- 模型故障按原因恢复（032）---
   # 默认关闭（显式 opt-in）；开启后每受影响模型步骤至多自动恢复 max-recoveries-per-step 次。

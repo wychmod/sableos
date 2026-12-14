@@ -46,7 +46,14 @@ public class DelegationTools {
   @Tool(
       name = "delegate_task",
       description =
-          "把一项只读子任务交给受控子运行并同步等待结果摘要；子会话与子运行独立、权限为三方交集且只读，" + "重复提交同一 idempotency_key 不会产生第二个子运行")
+          "把一项只读调查任务交给受控子运行并同步等待结果摘要；子会话与子运行独立、权限为三方交集且只读，"
+              + "重复提交同一 idempotency_key 不会产生第二个子运行。"
+              + "子运行会按「## 结论 / ## 依据 / ## 未验证项」三段回传：结论是可执行的判断，"
+              + "依据带 `路径:行号` 或引用片段，未验证项列出没做过或需人工复核的事项；"
+              + "主 Agent 应据依据自行回查源文件后再引用结论，依据为「未提供」时应先补查而不是直接采信。"
+              + "需要就同一批材料继续追问时，把上一张 COMPLETED 的只读工单编号填进 sourceWorkOrderId："
+              + "新工单在同一子会话上追加，复用它的历史，天然看到上一轮的材料与结论"
+              + "（首版只允许同一主会话、同一主体、只读且已完成的来源工单）")
   @ToolAttributes(readOnly = false, parallelizable = false, sideEffectClass = SideEffectClass.WRITE)
   public String delegateTask(
       @ToolParam(required = true, description = "工单标题（≤255 字符）") String taskTitle,
@@ -55,7 +62,9 @@ public class DelegationTools {
       @ToolParam(required = false, description = "目标 Agent 名；留空表示当前 Agent（跨 Agent 需门禁开启）")
           String targetProfileName,
       @ToolParam(required = false, description = "本次工单请求授权的工具名；留空取父方可委派池")
-          List<String> requestedTools) {
+          List<String> requestedTools,
+      @ToolParam(required = false, description = "续派来源工单编号；留空表示新开工单。首版仅限同一主会话的已完成只读工单")
+          String sourceWorkOrderId) {
     requireRunContext();
     if (taskPrompt == null || taskPrompt.isBlank()) {
       throw new IllegalArgumentException("taskPrompt 不能为空");
@@ -69,7 +78,8 @@ public class DelegationTools {
             taskPrompt,
             Map.of(),
             requestedTools == null ? Set.of() : Set.copyOf(requestedTools),
-            null);
+            null,
+            sourceWorkOrderId);
     WorkOrderOutcome outcome = delegationService.dispatch(request);
     return renderOutcome(outcome);
   }
