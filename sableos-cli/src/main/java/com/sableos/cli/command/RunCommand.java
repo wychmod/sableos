@@ -387,6 +387,24 @@ public class RunCommand implements Callable<Integer> {
       }
       return validateResumeStageA(agent, message, stdin, resumeRunId, sessionId, timeout, format);
     }
+    return validateNewTaskStageA(
+        agent, message, stdin, input, format, timeout, exitOnPartial, skills);
+  }
+
+  /**
+   * 新任务分支的阶段 A 校验（从 {@link #validateStageA} 拆出，避免 P3C 的 80 行上限）。
+   *
+   * <p>051 的点名 Skill 只做语法校验（安全名 / 空白 / 上限 / 去重），不读盘——阶段 A 是零 Spring 入口。
+   */
+  private static StageA validateNewTaskStageA(
+      String agent,
+      String message,
+      boolean stdin,
+      InputStream input,
+      SingleRunOutputFormat format,
+      Duration timeout,
+      boolean exitOnPartial,
+      List<String> skills) {
     if (agent == null || agent.isBlank()) {
       return StageA.error(
           format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "必须指定 --agent"));
@@ -406,7 +424,6 @@ public class RunCommand implements Callable<Integer> {
             format, agent, new SingleRunError(SingleRunError.INVALID_ARGUMENT, "读取标准输入失败"));
       }
     }
-    // 051：阶段 A 只做 Skill 名的语法校验（安全名 / 空白 / 上限 / 去重），不读盘。
     SingleRunRequest request =
         new SingleRunRequest(
             agent,
