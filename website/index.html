@@ -72,15 +72,7 @@
 <header class="sd-nav" data-scrolled="false">
   <div class="sd-container sd-nav__inner">
     <a class="sd-brand" href="#top" data-i18n-attr="aria-label:a11y.brandHome" aria-label="SableOS 首页">
-      <svg class="sd-brand__mark" viewBox="0 0 64 64" aria-hidden="true">
-        <title>SableOS</title>
-        <g fill="none" stroke="#F2B441" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M18.10 23.75L22.90 28.00L18.10 32.25" stroke-opacity="0.42"/>
-          <path d="M23.90 27.75L28.70 32.00L23.90 36.25" stroke-opacity="0.68"/>
-          <path d="M29.70 31.75L34.50 36.00L29.70 40.25"/>
-          <path d="M38.90 36.00H45.90" stroke-opacity="0.95"/>
-        </g>
-      </svg>
+      <img class="sd-brand__mark" src="assets/img/logo-mark.svg" alt="" width="30" height="30">
       <span class="sd-brand__name">SableOS</span>
       <span class="sd-brand__tag">v0.1.0</span>
     </a>
@@ -121,7 +113,7 @@
         <span class="sd-badge">JDK 21 + Spring Boot 3.x</span>
       </div>
 
-      <h1 class="sd-hero__title" data-i18n-html="hero.title">让每一家企业，都能用自然语言<br>跑起来自己的 <em>Agent</em></h1>
+      <h1 class="sd-hero__title" data-i18n-html="hero.title"><span class="sd-hero__line">让每一家企业，</span><span class="sd-hero__line">都能用自然语言</span><span class="sd-hero__line">跑起来自己的 <em>Agent</em></span></h1>
 
       <p class="sd-hero__slogan" data-i18n="hero.slogan">一个目录定义一个 Agent，一个底座运行一群 Agent。</p>
 
@@ -318,19 +310,19 @@
       <article class="sd-card sd-card--hover sd-reveal">
         <span class="sd-card__icon" aria-hidden="true"><svg><use href="#i-sliders"/></svg></span>
         <h3 class="sd-card__title" data-i18n="core.c4.title">Tool 体系</h3>
-        <p class="sd-card__text" data-i18n-html="core.c4.text">14 个内置 Tool 加 Plugin Tool 三档接入；MCP Client 对接外部工具。文件、Shell、HTTP 与通知类调用经 <code class="sd-inline-code">Sandbox</code> 白名单校验，全部调用落 <code class="sd-inline-code">tool_invocations</code> 审计。</p>
+        <p class="sd-card__text" data-i18n-html="core.c4.text">28 个内置 Tool，加 Plugin Tool 三档与 MCP Client。文件、Shell、HTTP 与通知类调用经 <code class="sd-inline-code">Sandbox</code> 白名单校验，全部调用落 <code class="sd-inline-code">tool_invocations</code> 审计。</p>
       </article>
 
       <article class="sd-card sd-card--hover sd-reveal">
         <span class="sd-card__icon" aria-hidden="true"><svg><use href="#i-globe"/></svg></span>
         <h3 class="sd-card__title" data-i18n="core.c5.title">Web Service</h3>
-        <p class="sd-card__text" data-i18n="core.c5.text">所有能力经 REST API 对外暴露。核心阶段 11 个端点，另有 Agent 管理、定时 v2、通知渠道和沙箱白名单。业务系统用任何语言经 HTTP 接入，/admin 与接口同进程。</p>
+        <p class="sd-card__text" data-i18n="core.c5.text">能力经 REST 与 SSE 暴露。核心会话与 Agent 管理之外，还有运行流、审计、审批、检查点、费用和委派入口。/admin 与接口同进程，完整清单看 Swagger UI。</p>
       </article>
 
       <article class="sd-card sd-card--accent sd-reveal">
         <span class="sd-card__icon" aria-hidden="true"><svg><use href="#i-map"/></svg></span>
         <h3 class="sd-card__title" data-i18n="core.c6.title">三条演进主线</h3>
-        <p class="sd-card__text" data-i18n="core.c6.text">单机运行时内核 → 底座分布式 → 跨节点 Agent 协作。横向能力（多租户、SSO、完整审计查询、可观测）伴随各阶段补齐。</p>
+        <p class="sd-card__text" data-i18n="core.c6.text">单机运行时内核 → 底座分布式 → 跨节点 Agent 协作。审计、工具治理和管理台已在单机内核；多租户与 SSO 仍在后续阶段。</p>
       </article>
     </div>
   </div>
@@ -392,15 +384,15 @@
     <div class="sd-head sd-reveal">
       <p class="sd-eyebrow" data-i18n="arch.eyebrow">架构</p>
       <h2 class="sd-h2" data-i18n="arch.title">一次消息的处理链路，分四层</h2>
-      <p class="sd-lead" data-i18n="arch.lead">技术栈一句话：JDK 21 + Spring Boot 3.x + Spring AI Alibaba + 自实现 ReAct loop + SQLite + Picocli。</p>
+      <p class="sd-lead" data-i18n="arch.lead">技术栈一句话：JDK 21 + Spring Boot 3.x + Spring AI Alibaba + 自实现 ReAct loop + SQLite（可选 PostgreSQL）+ Picocli。下图是当前单机运行时，不是还没建库的目标模块。</p>
     </div>
 
     <div class="sd-layers sd-reveal" role="list">
       <div class="sd-layer" role="listitem">
         <p class="sd-layer__name"><span class="sd-layer__idx">L1</span><span data-i18n="arch.l1">接入层</span></p>
         <div class="sd-layer__items">
-          <span class="sd-chip">CLI Channel</span>
-          <span class="sd-chip" data-i18n="arch.chip.ws">Web Service（REST API）</span>
+          <span class="sd-chip" data-i18n="arch.chip.cli">CLI · chat / run / eval</span>
+          <span class="sd-chip" data-i18n="arch.chip.ws">Web · REST、SSE、管理台</span>
           <span class="sd-chip" data-i18n="arch.chip.scheduler">AgentScheduler（cron 定时触发）</span>
         </div>
       </div>
@@ -408,47 +400,61 @@
         <p class="sd-layer__name"><span class="sd-layer__idx">L2</span><span data-i18n="arch.l2">引擎层</span></p>
         <div class="sd-layer__items">
           <span class="sd-chip" data-i18n="arch.chip.agentService">AgentService（统一入口）</span>
-          <span class="sd-chip" data-i18n="arch.chip.reactLoop">ReActLoop（自实现）</span>
-          <span class="sd-chip">PromptBuilder</span>
-          <span class="sd-chip">ToolExecutor</span>
+          <span class="sd-chip" data-i18n="arch.chip.reactLoop">ReActLoop · 预算、审批、Hook</span>
+          <span class="sd-chip" data-i18n="arch.chip.resume">断点续执行 · 同 Agent 受控委派</span>
         </div>
       </div>
       <div class="sd-layer" role="listitem">
         <p class="sd-layer__name"><span class="sd-layer__idx">L3</span><span data-i18n="arch.l3">能力层</span></p>
         <div class="sd-layer__items">
-          <span class="sd-chip">ProviderService</span>
-          <span class="sd-chip">MemoryService</span>
-          <span class="sd-chip">ToolRegistry + Sandbox</span>
-          <span class="sd-chip">KnowledgeService</span>
-          <span class="sd-chip">NotifyChannel</span>
+          <span class="sd-chip" data-i18n="arch.chip.provider">Provider · 故障恢复、费用估算</span>
+          <span class="sd-chip" data-i18n="arch.chip.memory">Memory · 候选审核、按需召回</span>
+          <span class="sd-chip" data-i18n="arch.chip.tool">Tool + Sandbox + Skill</span>
+          <span class="sd-chip" data-i18n="arch.chip.notify">Notify · 全局 webhook</span>
         </div>
       </div>
       <div class="sd-layer" role="listitem">
         <p class="sd-layer__name"><span class="sd-layer__idx">L4</span><span data-i18n="arch.l4">基础层</span></p>
         <div class="sd-layer__items">
-          <span class="sd-chip" data-i18n="arch.chip.sqlite">SQLite（Session / tool_invocations / llm_calls）</span>
+          <span class="sd-chip" data-i18n="arch.chip.sqlite">SQLite / PostgreSQL · 会话、审计、检查点</span>
           <span class="sd-chip" data-i18n="arch.chip.fs">.sableos/ 文件系统</span>
         </div>
       </div>
     </div>
 
+    <h3 class="sd-h3 sd-reveal" data-i18n="arch.nowTitle" style="margin-top:var(--sp-12);margin-bottom:var(--sp-5)">当前内核里已经在跑的</h3>
+    <div class="sd-grid sd-grid--3">
+      <article class="sd-card sd-reveal">
+        <h3 class="sd-card__title" data-i18n="arch.now.c1.title">单次运行与续执行</h3>
+        <p class="sd-card__text" data-i18n-html="arch.now.c1.text"><code class="sd-inline-code">sableos run</code> 非交互跑完一次。<code class="sd-inline-code">--resume</code> 用新 runId 继承已确认进度；<code class="sd-inline-code">json2</code> 区分完成、部分完成和提前停止。</p>
+      </article>
+      <article class="sd-card sd-reveal">
+        <h3 class="sd-card__title" data-i18n="arch.now.c2.title">费用与固定评测</h3>
+        <p class="sd-card__text" data-i18n-html="arch.now.c2.text"><code class="sd-inline-code">--cost</code> 按用量估算，只写 stderr。<code class="sd-inline-code">sableos eval --suite</code> 跑固定题库，<code class="sd-inline-code">--baseline</code> 对照上一次报告。</p>
+      </article>
+      <article class="sd-card sd-reveal">
+        <h3 class="sd-card__title" data-i18n="arch.now.c3.title">Skill 与受控委派</h3>
+        <p class="sd-card__text" data-i18n="arch.now.c3.text">按绑定读取 Skill 包内资料，--skill 只作用于本轮。同 Agent 只读工单可以续派，并回传结论、依据和未验证项。跨 Agent 默认关闭。</p>
+      </article>
+    </div>
+
     <h3 class="sd-h3 sd-reveal" data-i18n="arch.mavenTitle" style="margin-top:var(--sp-12);margin-bottom:var(--sp-5)">工程结构 · Maven 多模块</h3>
 
     <div class="sd-tableWrap sd-reveal">
-      <table class="sd-table">
+      <table class="sd-table sd-table--stack">
         <caption data-i18n="arch.tbl.caption">以《技术方案》第 10 章为准，目标是 14 个模块；v0.1.0 已交付其中 9 个。</caption>
         <thead>
           <tr><th scope="col" data-i18n="arch.tbl.thModule">模块</th><th scope="col" data-i18n="arch.tbl.thRole">职责</th><th scope="col" data-i18n="arch.tbl.thStatus">状态</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>sableos-core</code></td><td data-i18n="arch.r.core">核心抽象与接口：SableTool、Profile、ContextLoader、ReActLoop、PromptBuilder、ToolExecutor、AgentService、AgentScheduler</td><td data-i18n="arch.status.now">已交付</td></tr>
+          <tr><td><code>sableos-core</code></td><td data-i18n="arch.r.core">ReActLoop、ToolExecutor、AgentService，以及运行、检查点、委派、费用与评测契约</td><td data-i18n="arch.status.now">已交付</td></tr>
           <tr><td><code>sableos-provider</code></td><td data-i18n="arch.r.provider">Provider 服务、Function Calling 适配、provider name 到 ChatModel 的显式映射</td><td data-i18n="arch.status.now">已交付</td></tr>
           <tr><td><code>sableos-memory</code></td><td data-i18n="arch.r.memory">记忆统一门面、长期记忆、save_memory / recall_memory 工具</td><td data-i18n="arch.status.now">已交付</td></tr>
           <tr><td><code>sableos-tool</code></td><td data-i18n="arch.r.tool">内置 Tool、MCP Client、ToolRegistry、Sandbox 与通知适配器（三合一）</td><td data-i18n="arch.status.now">已交付</td></tr>
-          <tr><td><code>sableos-storage</code></td><td data-i18n="arch.r.storage">持久化层：Session、Tool 调用与 LLM 调用审计落库</td><td data-i18n="arch.status.now">已交付</td></tr>
-          <tr><td><code>sableos-web</code></td><td data-i18n="arch.r.web">Web Server、六个 ApiController、OpenAPI 文档</td><td data-i18n="arch.status.now">已交付</td></tr>
-          <tr><td><code>sableos-cli</code></td><td data-i18n="arch.r.cli">命令行入口：Picocli、ConfigLoader</td><td data-i18n="arch.status.now">已交付</td></tr>
-          <tr><td><code>sableos-channel-cli</code></td><td data-i18n="arch.r.channelCli">CLI Channel：sableos chat 交互对话</td><td data-i18n="arch.status.now">已交付</td></tr>
+          <tr><td><code>sableos-storage</code></td><td data-i18n="arch.r.storage">SQLite 默认、PostgreSQL 可选；会话、审计与运行检查点</td><td data-i18n="arch.status.now">已交付</td></tr>
+          <tr><td><code>sableos-web</code></td><td data-i18n="arch.r.web">REST、SSE 与 OpenAPI；管理台与接口同进程</td><td data-i18n="arch.status.now">已交付</td></tr>
+          <tr><td><code>sableos-cli</code></td><td data-i18n="arch.r.cli">Picocli：chat、serve、gateway，以及 run 与 eval</td><td data-i18n="arch.status.now">已交付</td></tr>
+          <tr><td><code>sableos-channel-cli</code></td><td data-i18n="arch.r.channelCli">CLI 对话，终端按块渲染 Markdown</td><td data-i18n="arch.status.now">已交付</td></tr>
           <tr><td><code>sableos-boot</code></td><td data-i18n="arch.r.boot">Spring Boot 启动模块：主类、自动配置、依赖聚合</td><td data-i18n="arch.status.now">已交付</td></tr>
           <tr><td><code>sableos-persona</code></td><td data-i18n="arch.r.persona">人格库：内置人格预设加自定义人格 CRUD</td><td data-i18n="arch.status.planned">规划</td></tr>
           <tr><td><code>sableos-knowledge</code></td><td data-i18n="arch.r.knowledge">知识库：解析 / 切分 / 向量化流水线，双路召回加 RRF 融合检索</td><td data-i18n="arch.status.planned">规划</td></tr>
@@ -463,7 +469,7 @@
       <span class="sd-note__icon" aria-hidden="true"><svg><use href="#i-shield"/></svg></span>
       <div>
         <p class="sd-note__title" data-i18n="arch.note.title">模块之间通过接口解耦</p>
-        <p class="sd-note__text" data-i18n="arch.note.text">扩展阶段加新 Channel 或新 Tool 实现，只加新模块，不改 core。</p>
+        <p class="sd-note__text" data-i18n="arch.note.text">扩展阶段加新 Channel 或新 Tool 实现，只加新模块，不改 core。知识库、人格库、飞书、企微、钉钉还没有建库，所以上面的能力层没有 KnowledgeService。</p>
       </div>
     </div>
   </div>
@@ -607,16 +613,18 @@ sableos serve</code></pre>
           </div>
         </div>
 
-        <h3 class="sd-h3" data-i18n="qs.modesTitle" style="margin-top:var(--sp-8);margin-bottom:var(--sp-4)">三种运行模式</h3>
+        <h3 class="sd-h3" data-i18n="qs.modesTitle" style="margin-top:var(--sp-8);margin-bottom:var(--sp-4)">运行命令</h3>
         <div class="sd-tableWrap">
-          <table class="sd-table">
+          <table class="sd-table sd-table--fit">
             <thead>
               <tr><th scope="col" data-i18n="qs.modes.thCmd">命令</th><th scope="col" data-i18n="qs.modes.thMode">模式</th><th scope="col" data-i18n="qs.modes.thDesc">说明</th></tr>
             </thead>
             <tbody>
-              <tr><td><code>sableos chat</code></td><td data-i18n="qs.modes.r1.mode">交互对话</td><td data-i18n="qs.modes.r1.desc">本地 CLI 交互</td></tr>
+              <tr><td><code>sableos chat</code></td><td data-i18n="qs.modes.r1.mode">交互对话</td><td data-i18n="qs.modes.r1.desc">本地 CLI。可用 --skill 点名本轮已绑定的 Skill</td></tr>
               <tr><td><code>sableos serve</code></td><td>Web Service</td><td data-i18n="qs.modes.r2.desc">启动 REST API 服务，定时任务随之常驻调度</td></tr>
               <tr><td><code>sableos gateway</code></td><td data-i18n="qs.modes.r3.mode">守护进程</td><td data-i18n="qs.modes.r3.desc">同时挂载多个渠道</td></tr>
+              <tr><td><code>sableos run</code></td><td data-i18n="qs.modes.r4.mode">单次执行</td><td data-i18n="qs.modes.r4.desc">非交互跑完一次。支持 --resume、--cost，以及 json2 / jsonl2</td></tr>
+              <tr><td><code>sableos eval</code></td><td data-i18n="qs.modes.r5.mode">固定评测</td><td data-i18n="qs.modes.r5.desc">sableos eval --suite 跑固定题库，--baseline 对照上一次报告</td></tr>
             </tbody>
           </table>
         </div>
@@ -702,10 +710,10 @@ sableos serve</code></pre>
         <span class="sd-road__label"><span class="sd-badge__dot"></span><span data-i18n="road.label.now">v0.1.0</span></span>
         <h3 class="sd-road__title" data-i18n="road.ph1.title">阶段一 · 单机运行时内核</h3>
         <ul class="sd-road__list">
-          <li data-i18n="road.ph1.i1">五大核心能力跑通</li>
+          <li data-i18n="road.ph1.i1">五大核心能力，外加审批、沙箱与管理台</li>
           <li data-i18n="road.ph1.i2">配置即 Agent、多 Agent 并存</li>
-          <li data-i18n="road.ph1.i3">REST API 接入、对接 MCP</li>
-          <li data-i18n="road.ph1.i4">把单节点运行和管理一群 Agent 做到可用</li>
+          <li data-i18n="road.ph1.i3">REST API、SSE、对接 MCP</li>
+          <li data-i18n="road.ph1.i4">单次运行、断点续执行、费用估算与固定评测</li>
         </ul>
       </article>
 
@@ -733,8 +741,8 @@ sableos serve</code></pre>
     <div class="sd-note sd-reveal" style="margin-top:var(--sp-6)">
       <span class="sd-note__icon" aria-hidden="true"><svg><use href="#i-layers"/></svg></span>
       <div>
-        <p class="sd-note__title" data-i18n="road.note.title">横向能力 · 伴随各阶段逐步补齐</p>
-        <p class="sd-note__text" data-i18n="road.note.text">多租户、SSO、完整审计查询、Tool 治理与可观测。</p>
+        <p class="sd-note__title" data-i18n="road.note.title">还没做的，和已经做进内核的</p>
+        <p class="sd-note__text" data-i18n="road.note.text">多租户、SSO、人格库、知识库和三个 IM 渠道仍在后续阶段。审计查询、工具治理、管理台和 Actuator / Prometheus 已经在单机内核里。</p>
       </div>
     </div>
   </div>
@@ -846,7 +854,7 @@ sableos serve</code></pre>
   <div class="sd-container">
     <div class="sd-cta sd-reveal">
       <div class="sd-cta__inner">
-        <h2 class="sd-cta__title" data-i18n="cta.title">欢迎围绕 Agent 方向，一起把这个底座做扎实</h2>
+        <h2 class="sd-cta__title" data-i18n-html="cta.title">欢迎围绕 Agent 方向，<br>一起把这个<span class="sd-keep">底座</span>做扎实</h2>
         <p class="sd-cta__text" data-i18n="cta.text">
           SableOS 由 sable-labs 社区发起——一个 AI coding 驱动的 AI 探索社区。
           v0.1.0 已包含运行时、管理台和三个示例 Agent。欢迎通过 Issue / PR 参与共建。
@@ -873,12 +881,7 @@ sableos serve</code></pre>
       <div>
         <p class="sd-foot__brandName">
           <svg viewBox="0 0 64 64" aria-hidden="true">
-            <g fill="none" stroke="#F2B441" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18.10 23.75L22.90 28.00L18.10 32.25" stroke-opacity="0.42"/>
-              <path d="M23.90 27.75L28.70 32.00L23.90 36.25" stroke-opacity="0.68"/>
-              <path d="M29.70 31.75L34.50 36.00L29.70 40.25"/>
-              <path d="M38.90 36.00H45.90" stroke-opacity="0.95"/>
-            </g>
+            <path fill="#F2B441" d="M57.00 36.50C53.00 32.00 48.00 30.70 44.20 33.70C43.00 21.50 37.00 11.50 27.00 10.00C33.00 17.50 37.50 26.50 39.20 34.50C29.00 33.70 17.00 35.50 7.00 31.00C15.00 36.50 19.00 37.70 23.50 39.10C17.00 43.50 11.00 51.00 14.50 53.50C25.00 49.50 37.00 44.00 44.00 39.70C48.50 38.10 53.00 37.30 57.00 36.50Z"/>
           </svg>
           SableOS
         </p>

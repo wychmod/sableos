@@ -230,12 +230,7 @@ ul.plain li b { color: var(--ink); font-weight: 500; }
   <div class="in">
     <span class="brand">
       <svg viewBox="0 0 64 64" aria-hidden="true">
-        <g fill="none" stroke="#F2B441" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M18.10 23.75L22.90 28.00L18.10 32.25" stroke-opacity=".42"/>
-          <path d="M23.90 27.75L28.70 32.00L23.90 36.25" stroke-opacity=".68"/>
-          <path d="M29.70 31.75L34.50 36.00L29.70 40.25"/>
-          <path d="M38.90 36.00H45.90" stroke-opacity=".95"/>
-        </g>
+        <path fill="#F2B441" d="M57.00 36.50C53.00 32.00 48.00 30.70 44.20 33.70C43.00 21.50 37.00 11.50 27.00 10.00C33.00 17.50 37.50 26.50 39.20 34.50C29.00 33.70 17.00 35.50 7.00 31.00C15.00 36.50 19.00 37.70 23.50 39.10C17.00 43.50 11.00 51.00 14.50 53.50C25.00 49.50 37.00 44.00 44.00 39.70C48.50 38.10 53.00 37.30 57.00 36.50Z"/>
       </svg>
       SableOS <span>设计方案</span>
     </span>
@@ -365,13 +360,12 @@ ul.plain li b { color: var(--ink); font-weight: 500; }
 
       <div class="card">
         <span class="tag">设计思路</span>
-        <h3>疾行 Prompt：三枚级联 + 收束短横</h3>
+        <h3>侧飞的燕</h3>
         <ul class="plain" style="margin-top:14px">
-          <li><b>chevron（&gt;）</b>同时是 Prompt 提示符与「向前推进」，一个形状压两层语义</li>
-          <li><b>三枚级联</b>取代原来的一枚，把「一群 Agent 并行推进」画进标记本身</li>
-          <li><b>近→远透明度阶梯</b>（0.42 / 0.68 / 1.00）制造纵深，暗示队列与并行</li>
-          <li><b>右端收束短横</b>对应北极星里「= 一个 Agent / 交付一个结果」，让标记有落点</li>
-          <li><b>纯几何 + 圆帽接头</b>，无渐变依赖（渐变仅作可选美化），可无损转单色</li>
+          <li><b>一只燕</b>，头朝前、长翅抬起、叉尾在后，远看也是飞鸟而不是箭头</li>
+          <li><b>填充剪影</b>，导航和 16px favicon 里翅和尾还在</li>
+          <li><b>燃金</b>沿用 <code>#FADFA6</code> → <code>#F2B441</code> → <code>#CE8B12</code></li>
+          <li><b>单色版</b>继承 <code>currentColor</code>，浅底深底都能放</li>
         </ul>
         <p style="margin-top:16px;color:var(--ink-3);font-size:13px">
           参数化生成：<code>design/assets/make-logo.py</code>，改参数即可整体重算全套资产。
@@ -394,7 +388,7 @@ ul.plain li b { color: var(--ink); font-weight: 500; }
     </p>
     <figure class="shot">
       <img src="../assets/_compare-marks.svg" alt="SableOS 标识参数精修对比">
-      <figcaption><b>R1 / R3 / R4 参数对比</b><span>R1 在三档尺寸下表现最均衡，作为最终方案</span></figcaption>
+      <figcaption><b>飞鸟三档尺寸</b><span>128 / 64 / 32，同一条剪影</span></figcaption>
     </figure>
 
     <h3 style="margin-top:40px;margin-bottom:8px;font-size:16px">标识资产全家福</h3>
@@ -418,7 +412,7 @@ ul.plain li b { color: var(--ink); font-weight: 500; }
       <div class="logoCell">
         <div class="stage"><img src="../assets/favicon.svg" alt="favicon" style="width:56px"></div>
         <p class="name">favicon.svg</p>
-        <p class="desc">favicon · 两枚箭头加粗简化</p>
+        <p class="desc">favicon · 与主标识同一枚，深色圆角底</p>
         <p class="size">64 × 64 · 16px 可辨</p>
       </div>
       <div class="logoCell onLight">

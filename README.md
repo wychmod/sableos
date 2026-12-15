@@ -15,7 +15,7 @@
 
 > 一个目录定义一个 Agent，一个底座运行一群 Agent。
 
-**项目状态：阶段一（单机运行时内核）已实现。** 仓库包含设计文档（`docs/`）与 9 个 Maven 模块的完整实现：配置即 Agent、多 Agent 并存、REST API、MCP 接入、定时任务、记忆系统、沙箱白名单与 Vue 管理台均已跑通，`mvn clean verify` 全绿。实现节奏与后续阶段见[路线图](#路线图)。
+**项目状态：阶段一（单机运行时内核）已实现，并已收到 050–059。** 仓库包含设计文档（`docs/`）与 9 个 Maven 模块。在五大核心能力之上，当前 `main` 已包含 Skill 包内资料、单次运行与结构化结果、断点续执行、费用估算、固定评测、同 Agent 受控委派，以及审批、Hook、沙箱白名单和 Vue 管理台。人格库、知识库、飞书、企微、钉钉五个模块还没有建库。`mvn clean verify` 全绿。后续阶段见[路线图](#路线图)。
 
 ## 什么是 SableOS
 
@@ -69,7 +69,7 @@ Claude 生态里真正的对标物不是 Skill 而是 Subagent。**SableOS Agent
 | --- | --- | --- |
 | 谁让它跑 | 模型判断"相关"才加载，没有独立的一次运行 | cron / HTTP / CLI 硬触发，一次触发就是一次可追踪的 run |
 | 上下文 | 与宿主同一份上下文，叠几个就互相挤占 | 独立 session 与 memory，一个崩了不传染别的 |
-| 复用 | 天生为跨项目复用与分发设计 | 每个 Agent 独立自足，本版明确不做跨 Agent 能力复用 |
+| 复用 | 天生为跨项目复用与分发设计 | 每个 Agent 独立自足；同 Agent 只读委派已可用，跨 Agent 与异步默认关闭 |
 | frontmatter | `name` + `description`，给"路由"用 | 另加 `schedules`、`tools`、`provider`，给"运维"用（通知渠道走全局注册表，正文按名引用，不进 frontmatter） |
 
 一句话：**Skill 回答"我能做什么"，Agent 回答"我是谁、什么时候该干活、干完通知谁、出了事找谁"。** 前者是能力问题，后者是责任问题——这也是它叫 Agent OS 而不是叫 Skill 的原因。
@@ -80,6 +80,8 @@ Claude 生态里真正的对标物不是 Skill 而是 Subagent。**SableOS Agent
 
 ![SableOS 架构：接入层 → 引擎层 → 能力层 → 基础层](docs/images/architecture.svg)
 
+上图是当前单机运行时。知识库不在能力层里，因为 `sableos-knowledge` 还没有建库。断点续执行和受控委派画在引擎层，费用估算画在 Provider 上。
+
 五个核心能力构成运行时内核：
 
 | 核心能力 | 说明 |
@@ -88,7 +90,7 @@ Claude 生态里真正的对标物不是 Skill 而是 Subagent。**SableOS Agent
 | ReAct 循环 | 自实现的推理引擎：LLM 决定调不调工具、调哪个，执行后回填结果继续推理，直到给出最终响应或达到最大迭代次数（默认 10） |
 | Memory 记忆 | 统一门面提供会话记忆与长期记忆。有 Agent 上下文时，Markdown 落在 `.sableos/agents/<name>/MEMORY.md`；没有上下文时回退 `.sableos/memory/<profile>/MEMORY.md`。后端可插拔（Markdown / SQLite / 自托管 Mem0） |
 | Tool 体系 | 28 个内置工具：文件与检索（`read_file`、`write_file`、`edit_file`、`multi_edit`、`list_dir`、`grep`、`glob`）、执行与网络（`shell`、`http_get`、`http_post`、`web_fetch`、`web_search`）、记忆与通知（`save_memory`、`recall_memory`、`notify`）、交互与治理（`ask_user`、`discover_tools`、`read_tool_result`、`load_skill_body`、`load_skill_resource`）、协作（`todo_write`、`read_todos`、`team_task_create`、`team_task_claim`、`team_task_update`、`team_task_list`、`delegate_task`、`query_work_order`）。另有 Plugin Tool 三档与 MCP Client。文件、Shell、HTTP 与通知类调用经 `Sandbox` 白名单校验，全部调用落 `tool_invocations` 审计 |
-| Web Service | 所有能力经 REST API 对外暴露，核心阶段 11 个端点 + 第 30 节 14 个 Agent 管理端点；业务系统用任何语言经 HTTP 接入，`/admin` 管理台与接口同进程托管 |
+| Web Service | 能力经 REST 与 SSE 对外暴露。下面列出的是核心会话端点、第 30 节 Agent 管理端点和第 18 节运行入口；检查点、费用、委派等后续入口以 Swagger UI 为准。`/admin` 管理台与接口同进程托管 |
 
 > 引擎与能力之间、能力与外部之间都通过抽象接口解耦：扩展阶段加新 Channel、新 Provider、新 Tool 只需在边缘扩展，不动核心引擎。
 
@@ -98,19 +100,19 @@ Claude 生态里真正的对标物不是 Skill 而是 Subagent。**SableOS Agent
 
 | 模块 | 职责 |
 | --- | --- |
-| `sableos-core` | 核心抽象与接口：`SableTool`、`Profile`、`ContextLoader`、`ReActLoop`、`PromptBuilder`、`ToolExecutor`、`AgentService`、`AgentScheduler` 等 |
+| `sableos-core` | 核心抽象与接口：`ReActLoop`、`PromptBuilder`、`ToolExecutor`、`AgentService`、`AgentScheduler`，以及运行、检查点、委派、费用与评测契约 |
 | `sableos-persona` | 人格库：内置人格预设加 `.sableos/personas/` 自定义人格 CRUD |
 | `sableos-provider` | 核心能力一：Provider 服务、Function Calling 适配、provider name 到 `ChatModel` 的显式映射 |
 | `sableos-memory` | 核心能力三：记忆统一门面、长期记忆、`save_memory` / `recall_memory` 工具 |
 | `sableos-knowledge` | 知识库：解析 / 切分 / 向量化流水线，双路召回加 RRF 融合检索 |
 | `sableos-tool` | 核心能力四：内置 Tool、MCP Client、`ToolRegistry`、`Sandbox` 与通知适配器（三合一模块） |
-| `sableos-channel-cli` | CLI Channel：`sableos chat` 交互对话 |
+| `sableos-channel-cli` | CLI Channel：`sableos chat`，终端按块渲染 Markdown |
 | `sableos-channel-feishu` | 飞书入站渠道：长连接收事件、出站过沙箱、自动重连 |
 | `sableos-channel-wecom` | 企微入站渠道（对称飞书） |
 | `sableos-channel-dingtalk` | 钉钉入站渠道（对称飞书 / 企微） |
-| `sableos-web` | 核心能力五：Web Server、六个 ApiController、OpenAPI 文档 |
-| `sableos-storage` | 持久化层：Session、Tool 调用与 LLM 调用审计落库 |
-| `sableos-cli` | 命令行入口：Picocli、`ConfigLoader` |
+| `sableos-web` | 核心能力五：REST、SSE 与 OpenAPI；管理台与接口同进程 |
+| `sableos-storage` | 持久化层：SQLite 默认、PostgreSQL 可选；会话、审计与运行检查点 |
+| `sableos-cli` | 命令行入口：Picocli。常驻 `chat` / `serve` / `gateway`，另有 `run` 与 `eval` |
 | `sableos-boot` | Spring Boot 启动模块：主类、自动配置、依赖聚合 |
 
 模块之间通过接口解耦：扩展阶段加新 Channel 或新 Tool 实现只加新模块，不改 core。
@@ -169,17 +171,34 @@ settings:
 
 Skill 绑定通过 Agent 目录下 `skills/` 的相对软连接表达，不写进 frontmatter；内容每次现读、不缓存，修改后下一轮立即生效。定义方式的完整说明见[《技术方案》第 11 章](docs/TechnicalSolution.md)。
 
-三种运行模式：
+常驻的三种运行模式，加上单次执行和固定评测：
 
 | 命令 | 模式 | 说明 |
 | --- | --- | --- |
-| `sableos chat` | 交互对话 | 本地 CLI。`--new` 新开一条，`--session <id>` 继续指定会话 |
+| `sableos chat` | 交互对话 | 本地 CLI。`--new` 新开一条，`--session <id>` 继续指定会话，`--skill` 只点名本轮已绑定的 Skill |
 | `sableos serve` | Web Service | 启动 REST API 服务，定时任务随之常驻调度 |
 | `sableos gateway` | 守护进程 | 同时挂载多个渠道 |
+| `sableos run` | 单次执行 | 非交互跑完一次。`-a` / `-m`，`--output text\|json\|jsonl\|json2\|jsonl2`，`--resume <runId>` 从检查点续跑，`--cost` 把费用估算写到 stderr |
+| `sableos eval` | 固定评测 | `sableos eval --suite evals/suite-001/questions.yaml`，`--baseline` 对照上一次报告 |
+
+## 运行时现状
+
+阶段一仍是单机内核。下面这些已经在当前 `main` 上，不必再等后续阶段。
+
+| 能力 | 现在怎么用 |
+| --- | --- |
+| Skill 包内资料 | `load_skill_resource` 只读已绑定 Skill 包内的参考文件。`chat` / `run` 的 `--skill` 只追加本轮模型可见提示，不改会话原文 |
+| 断点续执行 | `sableos run --resume <runId>` 用新的 runId 继承已确认进度。只读查询：`GET /api/v1/runs/{runId}/checkpoints/latest`、`GET /api/v1/runs/{runId}/resume-verification`、`GET /api/v1/sessions/{sessionId}/resumable-runs` |
+| 费用估算 | 按 `llm_calls` 用量和 `sableos.pricing.entries` 计价。`sableos run --cost` 只写 stderr；`GET /api/v1/runs/{runId}/cost` 读同一笔账 |
+| 结构化结果 | `--output json2` 或 `jsonl2` 在原有字段上增加 `outcome`，区分正常完成、部分完成和提前停止。`--exit-on-partial` 让部分完成返回退出码 3 |
+| 固定评测 | `evals/suite-001/questions.yaml` 三道固定题。逐题独立会话，工具权限收窄，报告可与 `--baseline` 对照 |
+| 受控委派 | 同 Agent 的只读工单可以续派，回传结论、依据和未验证项。跨 Agent 与异步默认关闭。续派记录：`GET /api/v1/sessions/{sessionId}/delegations/continuations` |
+| 终端排版 | 交互输出按正文、代码围栏和表格分块。围栏内保留原文，宽字符按两列计算 |
+| 治理与运维面 | 审批、Hook、沙箱白名单、按会话或 `traceId` 查审计，都在同一个进程的 API 和管理台里。多租户和 SSO 仍不在本阶段 |
 
 ## REST API
 
-`sableos serve` 默认在 `8080` 暴露 `/api/v1`，核心阶段 11 个端点
+`sableos serve` 默认在 `8080` 暴露 `/api/v1`。下面先列核心阶段的 11 个端点；检查点、费用和委派见[运行时现状](#运行时现状)。完整清单以 Swagger UI 为准。
 
 | 资源 | 端点 | 说明 |
 | --- | --- | --- |
@@ -280,7 +299,7 @@ curl -s -X POST $B/sessions -H 'Content-Type: application/json' -d '{"profile":"
 curl -s -X POST $B/sessions/web:anonymous:mock-agent/messages \
   -H 'Content-Type: application/json' -d '{"content":"记住：我喜欢美式咖啡"}'
 curl -s $B/sessions                          # 列表里出现这条会话，messageCount=4
-curl -s "$B/memory?profile=mock-agent"       # 查得到「美式咖啡」
+curl -s $B/agents/mock-agent/memory          # 查得到「美式咖啡」
 ```
 
 再从管理台 `/admin` 的「会话」页核对同一条会话。
@@ -334,10 +353,10 @@ curl -s -X POST $B/api/v1/notify-channels \
 
 ## 路线图
 
-- **阶段一（当前）单机运行时内核**：五大核心能力跑通——配置即 Agent、多 Agent 并存、REST API 接入、对接 MCP，把单节点运行和管理一群 Agent 做到可用
+- **阶段一（当前）单机运行时内核**：五大核心能力，加上审批与沙箱、管理台、单次运行、断点续执行、费用估算和固定评测。配置即 Agent、多 Agent 并存、REST API、MCP 都已可用
 - **阶段二（规划）底座分布式**：节点无状态化、状态外置、多副本部署，支撑更大规模与高可用
 - **阶段三（愿景）跨节点 Agent 协作**：引入 Agent 通信底座、对接 A2A，让多节点上的 Agent 跨节点发现、委托、可靠异步协同
-- **横向能力（伴随各阶段逐步补齐）**：多租户、SSO、完整审计查询、Tool 治理、可观测与 Web 管理台
+- **仍留在后续阶段**：多租户、SSO、人格库、知识库、飞书 / 企微 / 钉钉。审计查询、工具治理、管理台和 Actuator / Prometheus 已经在单机内核里
 
 ## 设计原则
 
