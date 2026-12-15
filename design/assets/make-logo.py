@@ -81,13 +81,39 @@ def build_geometry(n_chevrons=3, sw=SW, arm_dx=ARM_DX, arm_dy=ARM_DY,
     return paths, (x_min + dx, y_min + dy, x_max + dx, y_max + dy)
 
 
+def parse_bar(d):
+    """收束短横路径形如 ``M38.90 36.00 H45.90``。"""
+    import re
+    match = re.match(r"M(-?[\d.]+)\s+(-?[\d.]+)\s*H(-?[\d.]+)", d.strip())
+    if not match:
+        raise ValueError("无法解析收束短横: " + d)
+    return float(match.group(1)), float(match.group(2)), float(match.group(3))
+
+
 def mark_group(paths, sw=SW, stroke="url(#forge)"):
-    """把几何转成 <g> 片段（不含 defs）。"""
+    """把几何转成片段（不含 defs）。
+
+    三枚 chevron 仍用描边。收束短横改成与圆头描边等宽的胶囊填充：
+    ``linearGradient`` 默认 ``objectBoundingBox``，水平线的包围盒高度为 0，
+    渐变没有可绘制区域，短横会整段消失，标识也因此偏左。胶囊有高度，
+    同一条金渐变才能画出来。
+    """
     out = ['  <g fill="none" stroke="{}" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round">'.format(stroke, sw)]
+    bars = []
     for d, op, kind in paths:
+        if kind == "bar":
+            bars.append((d, op))
+            continue
         op_attr = "" if op >= 1 else ' stroke-opacity="{}"'.format(op)
         out.append('    <path d="{}"{}/>'.format(d, op_attr))
     out.append("  </g>")
+    half = sw / 2.0
+    for d, op in bars:
+        x1, y, x2 = parse_bar(d)
+        op_attr = "" if op >= 1 else ' fill-opacity="{}"'.format(op)
+        out.append(
+            '  <rect x="{:.2f}" y="{:.2f}" width="{:.2f}" height="{:.2f}" rx="{:.2f}" fill="{}"{}/>'.format(
+                x1 - half, y - half, (x2 - x1) + sw, sw, half, stroke, op_attr))
     return "\n".join(out)
 
 
