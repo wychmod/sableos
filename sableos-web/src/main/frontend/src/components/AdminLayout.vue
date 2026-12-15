@@ -158,12 +158,7 @@ onMounted(() => {
                 <stop offset="1" stop-color="#CE8B12" />
               </linearGradient>
             </defs>
-            <g fill="none" stroke="url(#sable-forge)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18.10 23.75L22.90 28.00L18.10 32.25" stroke-opacity="0.42" />
-              <path d="M23.90 27.75L28.70 32.00L23.90 36.25" stroke-opacity="0.68" />
-              <path d="M29.70 31.75L34.50 36.00L29.70 40.25" />
-            </g>
-            <rect x="36.40" y="33.50" width="12.00" height="5.00" rx="2.50" fill="url(#sable-forge)" fill-opacity="0.95" />
+            <path fill="url(#sable-forge)" d="M57.00 36.50C53.00 32.00 48.00 30.70 44.20 33.70C43.00 21.50 37.00 11.50 27.00 10.00C33.00 17.50 37.50 26.50 39.20 34.50C29.00 33.70 17.00 35.50 7.00 31.00C15.00 36.50 19.00 37.70 23.50 39.10C17.00 43.50 11.00 51.00 14.50 53.50C25.00 49.50 37.00 44.00 44.00 39.70C48.50 38.10 53.00 37.30 57.00 36.50Z" />
           </svg>
           <span class="brand__name">SableOS</span>
           <span class="brand__divider" aria-hidden="true" />

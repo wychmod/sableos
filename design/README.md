@@ -105,15 +105,13 @@ curl -s https://api.github.com/repos/<owner>/<repo>/environments/github-pages/de
 | 团聚感缺失 | SableOS 的核心主张是「一群 Agent」，单字形表达不了「一群」 |
 | 配色可继承 | `#332C27` 暖灰底 + `#F2B441` 燃金是很好的资产，应保留并系统化 |
 
-### 方案：疾行 Prompt
+### 方案：侧飞的燕
 
-三枚级联 chevron + 右端收束短横。设计在 64×64 坐标系内，用 `assets/make-logo.py` 参数化生成。
+一只侧飞的燕，填充剪影，头朝前、长翅抬起、叉尾在后。画在 64×64 里，用 `assets/make-logo.py` 生成全套副本。
 
-- **chevron** 同时是 Prompt 提示符与「向前推进」，一个形状压两层语义
-- **三枚级联**取代原来的一枚，把「一群 Agent 并行推进」画进标记本身
-- **透明度阶梯**（0.42 / 0.68 / 1.00）制造纵深，暗示队列与并行
-- **收束短横**对应北极星公式里「= 一个 Agent / 交付一个结果」，让标记有落点
-- **纯几何 + 圆帽接头**，可无损转单色
+- **剪影而不是描边**，16px 的 favicon 和导航里仍能看出翅和尾
+- **燃金渐变**沿用 `#FADFA6` → `#F2B441` → `#CE8B12`，深色圆角底不变
+- **单色版**用 `currentColor`，浅底深底都能放
 
 已考虑并放弃的备选概念留在 `assets/logo-concepts/`：双箭头（一群 Agent）、平台线 + 箭头（底座与 Agent）、  
 方块 + 脱出小方块（目录派生）。放弃原因是它们更像通用 SaaS 图标，方块方案尤其容易撞脸。
@@ -125,7 +123,7 @@ curl -s https://api.github.com/repos/<owner>/<repo>/environments/github-pages/de
 | `assets/logo.svg` | 主标识，深色底应用图标 | 512 × 512 |
 | `assets/logo-mark.svg` | 无底版，供深色界面 | 64 × 64 |
 | `assets/logo-mark-mono.svg` | 单色版，继承 `currentColor` | 64 × 64 |
-| `assets/favicon.svg` | favicon，与主标识同一枚三 chevron，深色圆角底 | 64 × 64 |
+| `assets/favicon.svg` | favicon，与主标识同一只飞鸟，深色圆角底 | 64 × 64 |
 | `assets/logo-horizontal-dark.svg` | 横向组合 · 深底 | 640 × 160 |
 | `assets/logo-horizontal-light.svg` | 横向组合 · 浅底 | 640 × 160 |
 | `website/assets/img/og-cover.png` | 社交分享封面 | 1200 × 630 |

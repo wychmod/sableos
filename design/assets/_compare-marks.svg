@@ -1,42 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="240" viewBox="0 0 960 240" role="img" aria-labelledby="t d">
-  <title id="t">SableOS 标识精修候选 R1 / R3 / R4</title>
-  <desc id="d">三枚级联箭头方案的三种描边与间距参数对比。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="220" viewBox="0 0 720 220" role="img" aria-labelledby="t d">
+  <title id="t">SableOS 飞鸟标识</title>
+  <desc id="d">同一只侧飞的燕，在 128、64、32 三档尺寸下的样子。</desc>
   <defs>
-    <linearGradient id="forge" x1="0.10" y1="0" x2="0.90" y2="1">
+    <linearGradient id="tile" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#1E1915"/>
+      <stop offset="1" stop-color="#0D0B0A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.48">
+      <stop offset="0" stop-color="#F2B441" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#F2B441" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="forge" x1="0.08" y1="0" x2="0.92" y2="1">
       <stop offset="0" stop-color="#FADFA6"/>
-      <stop offset="0.45" stop-color="#F2B441"/>
+      <stop offset="0.42" stop-color="#F2B441"/>
       <stop offset="1" stop-color="#CE8B12"/>
     </linearGradient>
   </defs>
-  <rect width="960" height="240" rx="20" fill="#131110"/>
-  <g transform="translate(60 34) scale(1.62)">
-  <g fill="none" stroke="url(#forge)" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M18.10 23.75L22.90 28.00L18.10 32.25" stroke-opacity="0.42"/>
-    <path d="M23.90 27.75L28.70 32.00L23.90 36.25" stroke-opacity="0.68"/>
-    <path d="M29.70 31.75L34.50 36.00L29.70 40.25"/>
+  <rect width="720" height="220" rx="20" fill="#131110"/>
+  <g transform="translate(36 46) scale(2)">
+  <path fill="url(#forge)" d="M57.00 36.50C53.00 32.00 48.00 30.70 44.20 33.70C43.00 21.50 37.00 11.50 27.00 10.00C33.00 17.50 37.50 26.50 39.20 34.50C29.00 33.70 17.00 35.50 7.00 31.00C15.00 36.50 19.00 37.70 23.50 39.10C17.00 43.50 11.00 51.00 14.50 53.50C25.00 49.50 37.00 44.00 44.00 39.70C48.50 38.10 53.00 37.30 57.00 36.50Z"/>
   </g>
-  <rect x="36.40" y="33.50" width="12.00" height="5.00" rx="2.50" fill="url(#forge)" fill-opacity="0.95"/>
+  <g transform="translate(220 78)">
+  <path fill="url(#forge)" d="M57.00 36.50C53.00 32.00 48.00 30.70 44.20 33.70C43.00 21.50 37.00 11.50 27.00 10.00C33.00 17.50 37.50 26.50 39.20 34.50C29.00 33.70 17.00 35.50 7.00 31.00C15.00 36.50 19.00 37.70 23.50 39.10C17.00 43.50 11.00 51.00 14.50 53.50C25.00 49.50 37.00 44.00 44.00 39.70C48.50 38.10 53.00 37.30 57.00 36.50Z"/>
   </g>
-  <text x="68" y="158" font-family="Inter, system-ui, sans-serif" font-size="16" font-weight="600" fill="#F6F2ED">R1 · 三枚级联</text>
-  <text x="68" y="180" font-family="Inter, system-ui, sans-serif" font-size="13" fill="#A8A099">推荐：一群 Agent 推进 → 交付</text>
-  <g transform="translate(360 34) scale(1.62)">
-  <g fill="none" stroke="url(#forge)" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M16.70 23.00L21.50 27.60L16.70 32.20" stroke-opacity="0.42"/>
-    <path d="M23.10 27.40L27.90 32.00L23.10 36.60" stroke-opacity="0.68"/>
-    <path d="M29.50 31.80L34.30 36.40L29.50 41.00"/>
+  <g transform="translate(340 94) scale(0.5)">
+  <path fill="url(#forge)" d="M57.00 36.50C53.00 32.00 48.00 30.70 44.20 33.70C43.00 21.50 37.00 11.50 27.00 10.00C33.00 17.50 37.50 26.50 39.20 34.50C29.00 33.70 17.00 35.50 7.00 31.00C15.00 36.50 19.00 37.70 23.50 39.10C17.00 43.50 11.00 51.00 14.50 53.50C25.00 49.50 37.00 44.00 44.00 39.70C48.50 38.10 53.00 37.30 57.00 36.50Z"/>
   </g>
-  <rect x="36.60" y="33.70" width="13.40" height="5.40" rx="2.70" fill="url(#forge)" fill-opacity="0.95"/>
+  <g font-family="Inter, system-ui, sans-serif" fill="#A8A099" font-size="13">
+    <text x="36" y="196">128</text>
+    <text x="220" y="196">64</text>
+    <text x="340" y="196">32</text>
   </g>
-  <text x="368" y="158" font-family="Inter, system-ui, sans-serif" font-size="16" font-weight="600" fill="#F6F2ED">R3 · 级联（更舒展）</text>
-  <text x="368" y="180" font-family="Inter, system-ui, sans-serif" font-size="13" fill="#A8A099">间距加大，小尺寸更清晰</text>
-  <g transform="translate(660 34) scale(1.62)">
-  <g fill="none" stroke="url(#forge)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M14.50 22.20L20.10 27.10L14.50 32.00" stroke-opacity="0.42"/>
-    <path d="M21.90 27.10L27.50 32.00L21.90 36.90" stroke-opacity="0.68"/>
-    <path d="M29.30 32.00L34.90 36.90L29.30 41.80"/>
-  </g>
-  <rect x="38.40" y="34.80" width="13.20" height="4.20" rx="2.10" fill="url(#forge)" fill-opacity="0.95"/>
-  </g>
-  <text x="668" y="158" font-family="Inter, system-ui, sans-serif" font-size="16" font-weight="600" fill="#F6F2ED">R4 · 级联（更细）</text>
-  <text x="668" y="180" font-family="Inter, system-ui, sans-serif" font-size="13" fill="#A8A099">描边更细，气质更书卷</text>
 </svg>
