@@ -339,7 +339,7 @@
 
     "hero.badge.doc": "v0.1.0",
     "hero.title":
-      "Let every enterprise<br>run its own <em>Agents</em><br>in natural language",
+      "Let every enterprise run its own <em>Agents</em> in natural language",
     "hero.slogan":
       "One directory defines an Agent. One runtime runs a fleet of Agents.",
     "hero.lead":
