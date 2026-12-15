@@ -339,7 +339,7 @@
 
     "hero.badge.doc": "v0.1.0",
     "hero.title":
-      "Let every enterprise run its own <em>Agents</em> in natural language",
+      "Let every enterprise<br>run its own <em>Agents</em><br>in natural language",
     "hero.slogan":
       "One directory defines an Agent. One runtime runs a fleet of Agents.",
     "hero.lead":
@@ -474,20 +474,20 @@
     "arch.title": "One message, processed in four layers",
     "arch.lead":
       "The stack in one line: JDK 21 + Spring Boot 3.x + Spring AI Alibaba + a self-implemented ReAct loop + SQLite (optional PostgreSQL) + Picocli. The layers below are the runtime that exists today, not the modules that have no directory yet.",
-    "arch.l1": "Access layer",
-    "arch.l2": "Engine layer",
-    "arch.l3": "Capability layer",
-    "arch.l4": "Foundation layer",
+    "arch.l1": "Access",
+    "arch.l2": "Engine",
+    "arch.l3": "Capabilities",
+    "arch.l4": "Foundation",
     "arch.chip.cli": "CLI · chat / run / eval",
     "arch.chip.scheduler": "AgentScheduler (cron triggers)",
     "arch.chip.ws": "Web · REST, SSE, admin console",
     "arch.chip.agentService": "AgentService (unified entry)",
     "arch.chip.reactLoop": "ReActLoop · budget, approval, hooks",
-    "arch.chip.resume": "Checkpoint resume · same-Agent delegation",
-    "arch.chip.provider": "Provider · failure recovery, cost estimate",
-    "arch.chip.memory": "Memory · candidate review, on-demand recall",
-    "arch.chip.tool": "Tool + Sandbox + Skill",
-    "arch.chip.notify": "Notify · global webhooks",
+    "arch.chip.resume": "Resume · same-Agent delegation",
+    "arch.chip.provider": "Provider · recovery, cost",
+    "arch.chip.memory": "Memory · review, recall",
+    "arch.chip.tool": "Tool · Sandbox · Skill",
+    "arch.chip.notify": "Notify · webhooks",
     "arch.chip.sqlite": "SQLite / PostgreSQL · sessions, audit, checkpoints",
     "arch.chip.fs": ".sableos/ filesystem",
     "arch.nowTitle": "Already running in this kernel",
@@ -677,7 +677,7 @@
     "docs.d6.name": "Community",
     "docs.d6.desc": "Introducing the sable-labs community (narrative)",
 
-    "cta.title": "Help us make this Agent foundation solid",
+    "cta.title": "Help us make this<br>Agent foundation solid",
     "cta.text":
       "SableOS is initiated by the sable-labs community — an AI-exploration community driven by AI coding. v0.1.0 includes the runtime, the admin console and three sample Agents. Join via Issues and PRs.",
     "cta.issues": "Open an Issue",
