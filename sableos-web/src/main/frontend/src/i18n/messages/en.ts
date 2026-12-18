@@ -149,8 +149,8 @@ export const en: Record<string, string> = {
   '浏览已注册工具与入参 Schema': 'Browse registered tools and their input schemas',
   '查看记忆': 'View memory',
   '读取 Agent 的长期记忆全文': 'Read an Agent’s full long-term memory',
-  '后端不提供会话列表接口。会话入口仅支持 ID 打开、最近访问与本页新建。':
-    'The backend exposes no session-list endpoint. Sessions can be opened by ID, from recent visits, or created here.',
+  '在此按 ID 打开会话，或前往会话页搜索和筛选历史记录。':
+    'Open a session here by ID, or search and filter history on the Sessions page.',
 
   // ---------------------------------------------------------------- 会话页
   '会话工作台': 'Session workbench',

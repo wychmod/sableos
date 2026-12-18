@@ -2,7 +2,7 @@
 
 > **本文件（`AGENTS.md`）是仓库内 AI coding agent 的唯一权威指南**，Claude Code、Codex、Cursor 等一律读这一份。`CLAUDE.md` 只是指向本文件的入口，不含任何项目内容 —— 两边冲突时以本文件为准，且只需维护本文件。
 >
-> v0.1.0 的运行时已经落地：parent POM 交付 9 个模块。`specs/` 现有 41 个 feature——第 16–31 节课件（`001`–`016`）、017–034 批次与 035–048 增量批次；017–034 的串行顺序、前置与迁移号看 `specs/ROADMAP-018-034.md`，**17/17 已于 2026-12-07 全部完成开发验收**（Flyway **V8–V20**）。035–048 全部**无新增迁移**（最高仍为 **V20**），**8/8 已于 2026-12-11 完成开发验收**（`mvn -B verify` **1896 Surefire + 8 Failsafe** 全绿，见 §10-B）。050–059 增量批次于 2026-12-13 交付：054 用 **V21**（`work_orders` 续派）、057 用 **V22**（`run_checkpoints`），其余无新增迁移（最高 **V22**）。批次内的验收口径按序号记在 §10-B 索引：022（V11）、023（V12）、024（V13）、025（V14）、026（无迁移）、027（V15）、028（V16）、029（V17）、030（V18）、031（无迁移）、032（V19）、033（无迁移）、034（V20）。人格库、知识库和三个 IM 渠道模块仍是目标，还没有建库。动手前先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
+> v0.2.0 单机运行时有 9 个模块，双轨迁移到 V22。当前验收和优先级见 [060 发布清单](specs/060-single-node-release/acceptance-report.md)。历史批次包括第 16–31 节课件（`001`–`016`）、017–034 批次与 035–048 增量批次；017–034 的串行顺序、前置与迁移号看 `specs/ROADMAP-018-034.md`，**17/17 已于 2026-12-07 全部完成开发验收**（Flyway **V8–V20**）。035–048 全部**无新增迁移**（最高仍为 **V20**），**8/8 已于 2026-12-11 完成开发验收**（`mvn -B verify` **1896 Surefire + 8 Failsafe** 全绿，见 §10-B）。050–059 增量批次于 2026-12-13 交付：054 用 **V21**（`work_orders` 续派）、057 用 **V22**（`run_checkpoints`），其余无新增迁移（最高 **V22**）。批次内的验收口径按序号记在 §10-B 索引：022（V11）、023（V12）、024（V13）、025（V14）、026（无迁移）、027（V15）、028（V16）、029（V17）、030（V18）、031（无迁移）、032（V19）、033（无迁移）、034（V20）。人格库、知识库和三个 IM 渠道模块仍是目标，还没有建库。动手前先读本文档，再读对应源文档；不确定某个文件该放哪，先看第 3 章。
 
 ## 1. 项目是什么
 
@@ -14,7 +14,7 @@ SableOS 是一个**企业能完全掌控的、Java 原生的、私有可审计�
 4. **Plugin Tool**：三档扩展方式接入工具
 5. **Web Service**：REST API 对外集成
 
-企业级治理能力（多租户、SSO、完整审计查询、Tool 治理）**不在核心阶段**，只在架构上预留扩展点，放到扩展与社区阶段补齐。
+运行审计、审批复检、工具治理与管理台已经交付。多租户、SSO、完整 RBAC 和多节点协作仍在规划中。
 
 > 行业定位与竞品空白见 `docs/IndustryResearch.md`；为什么在 Java 生态做这件事、社区背景见 `docs/sable-labs.md`。
 
@@ -149,7 +149,7 @@ design/assets/*.svg           ->  website/assets/img/*  （线上产物）
 
 ## 7. 模块与范围
 
-SableOS 的目标清单以《技术方案》第 10 章为准，共 14 个模块。v0.1.0 已交付其中 9 个（`core`、`provider`、`memory`、`tool`、`channel-cli`、`web`、`storage`、`cli`、`boot`）。下表里的 `persona`、`knowledge` 和三个渠道模块还没有对应目录：
+SableOS 的目标清单以《技术方案》第 10 章为准，共 14 个模块。v0.2.0 已交付其中 9 个（`core`、`provider`、`memory`、`tool`、`channel-cli`、`web`、`storage`、`cli`、`boot`）。下表里的 `persona`、`knowledge` 和三个渠道模块还没有对应目录：
 
 | 模块名 | 职责 |
 | --- | --- |
@@ -163,9 +163,9 @@ SableOS 的目标清单以《技术方案》第 10 章为准，共 14 个模块�
 | `sableos-channel-feishu` | 飞书入站渠道（017）：长连接收事件、出站过沙箱、自动重连 |
 | `sableos-channel-wecom` | 企微入站渠道（对称飞书） |
 | `sableos-channel-dingtalk` | 钉钉入站渠道（对称飞书/企微） |
-| `sableos-web` | 核心能力五：`WebServer`、6 个 `ApiController`、OpenAPI 文档 |
+| `sableos-web` | 核心能力五：REST、SSE、管理台、OpenAPI 文档 |
 | `sableos-storage` | 持久化层：SQLite、`SessionRepository`、`ToolInvocationRepository`、`LlmCallRepository` |
-| `sableos-cli` | 命令行入口：Picocli、12 个子命令（`chat` / `serve` / `gateway` / `init` / `status` / `profile list·create·show·delete` / `provider list` / `tool list` / `session list`，以 `SableOsCli` 的 `subcommands` 为准，**没有 `agent import`**）、`ConfigLoader` |
+| `sableos-cli` | 命令行入口：Picocli、14 个叶命令（`run` / `eval` / `chat` / `serve` / `gateway` / `init` / `status` / `profile list·create·show·delete` / `provider list` / `tool list` / `session list`，以 `SableOsCli` 的 `subcommands` 为准，**没有 `agent import`**）、`ConfigLoader` |
 | `sableos-boot` | Spring Boot 启动模块：主类、自动配置、依赖聚合 |
 
 范围与边界约定：扩展阶段加新 Channel 或新 Tool 实现**只加新模块不改 core**；入站渠道契约与共享编排（`InboundChannelAdapter`、`InboundMessageService`、`ChannelConfigLoader` 等）在 `sableos-core/channel/`，知识库契约在 `sableos-core/knowledge/`（依赖倒置）。
@@ -216,14 +216,16 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 
 > 三层：**A. 未完成项**；**B. 已落地索引**（细节在 `specs/`）；**C. 硬约定**——踩坑才写下的护栏，**改动前必读，别因为"像历史记录"就删**。
 
-### A. 未完成项
+### A. 未完成项及回收记录
+
+优先级以 [060 发布清单](specs/060-single-node-release/acceptance-report.md) 为准。以下保留历史问题及回收依据。
 
 | 事项 | 状态与口径 |
 | --- | --- |
 | 架构/流程图 | `docs/*.md` 的 12 处引用（`TechnicalSolution.md` 11 + `sableos.md` 1）已全部可解析。**2026-12-08 修正**：此前记录「`architecture.svg` / `docs-agent-vs-skill.svg` / `logo-horizontal-dark.svg` 三个无引用」是**误判**——前两个被根目录 `README.md` 引用（`:81`、`:64`），只查了 `docs/` 没查根 README；已保留。`logo-horizontal-dark.svg` 的 `docs/images/` 副本确实无引用（源文件与预览在 `design/assets/`），已删除。 |
-| 文档修订不同步 | 目标 14 模块、v0.1.0 已交付 9 个。`AiProgrammingGuide.md` 里「第一周骨架 9 个模块」是历史口径，不是第 10 章的目标数。CLI 子命令以代码为准（12 个，见第 7 章）。三个业务 Agent 以第 31 节为准。长期记忆三档（Markdown / SQLite / Mem0）都有实现；Mem0 的外部服务联通仍是可选验收。**2026-12-10 修正**：`029` / `030` / `031` 的 `spec.md` 曾写 `Status: Draft`，但它们各有 2026-12-06 的验收报告、§10-B 也已登记为已交付——**三处文档自相矛盾**，现已统一为 `Implemented` 并删掉重复的「完成状态」行；`016-lesson31-demos` 缺 `Status` 字段，已补。**判据**：`spec.md` 的 `Status` 与「有无 `acceptance-report.md`」必须一致，扫描命令见本节说明。 |
+| 文档修订不同步 | 目标 14 模块、v0.2.0 已交付 9 个。`AiProgrammingGuide.md` 里「第一周骨架 9 个模块」是历史口径，不是第 10 章的目标数。CLI 子命令以代码为准（14 个叶命令，见第 7 章）。三个业务 Agent 以第 31 节为准。长期记忆三档（Markdown / SQLite / Mem0）都有实现；Mem0 的外部服务联通仍是可选验收。**2026-12-10 修正**：`029` / `030` / `031` 的 `spec.md` 曾写 `Status: Draft`，但它们各有 2026-12-06 的验收报告、§10-B 也已登记为已交付——**三处文档自相矛盾**，现已统一为 `Implemented` 并删掉重复的「完成状态」行；`016-lesson31-demos` 缺 `Status` 字段，已补。**判据**：`spec.md` 的 `Status` 与「有无 `acceptance-report.md`」必须一致，扫描命令见本节说明。 |
 | 022 审批取消留痕缺口 | **2026-12-10 已修（原 2026-12-08 登记的三处）**。① `ToolExecutor.executeApproved`：取消 / 超时改为先 `closeInteraction(PRE_EXEC, NONE, "RUN_CANCELLED")` + `auditedFailure`，再由 `throwIfCancellationSignal` 还原 `RunCancelledException` / `RunTimedOutException`——审计与交互行都留痕，且运行终态仍归 `AgentService` 判（不能改成返回失败结果，那会让 ReAct 走失败分支、终态错）。② `onRunCancelled` 在原有 PENDING CAS 之后再扫 `findApprovedPreExecByRunId`，把已批准未执行的请求收成 `NONE / RUN_CANCELLED`。③ `reconcileOnStartup` 新增 `reconcileExpiredApprovedPreExec`，按 `expiresAt` 收口过期仍未执行的批准请求为 `APPROVAL_EXPIRED_BEFORE_EXEC`（**未过期的行不碰**，留给正常执行路径），单批上限 200。三处都用带前置条件的条件更新，赢不到即视为已被并发处理，不重试。用例：`ToolExecutorApprovalTest` 的取消 / 超时两条已从「不钉现状」改为断言 close + 审计；`DispatchingReconciliationTest` 新增 3 条（取消收口、过期收口、未过期不动）。 |
-| 022 验收留证缺口 | **2026-12-08 已收口**：TC-022-02 / 03 由 [040](../../specs/040-approval-recheck-evidence/spec.md) 补齐——`ToolExecutorApprovalTest` 2 → 15 条，覆盖挂起目标五字段与载荷往返、授权撤销、漂移三态与重审、沙箱拒绝、`[DENIED:CANCELLED]` / `[DENIED:TIMED_OUT]`，每条断言零执行 + 至少一条失败审计。TC-022-06 由 `InteractionRestartReconciliationIT` 覆盖（未打 integration tag）。报告正文的 `DefaultInteractionServiceImplTest` 是笔误，实际类名为 `DefaultInteractionServiceTest`。 |
+| 022 验收留证缺口 | **2026-12-08 已收口**：TC-022-02 / 03 由 [040](specs/040-approval-recheck-evidence/spec.md) 补齐——`ToolExecutorApprovalTest` 2 → 15 条，覆盖挂起目标五字段与载荷往返、授权撤销、漂移三态与重审、沙箱拒绝、`[DENIED:CANCELLED]` / `[DENIED:TIMED_OUT]`，每条断言零执行 + 至少一条失败审计。TC-022-06 由 `InteractionRestartReconciliationIT` 覆盖（未打 integration tag）。报告正文的 `DefaultInteractionServiceImplTest` 是笔误，实际类名为 `DefaultInteractionServiceTest`。 |
 | 管理台运维面缺口 | **2026-12-10 复核：已全部收口，本条仅留作历史记录。** 通知渠道、沙箱白名单、记忆条目、审计查询四页均已落地（`NotifyChannelsPage.vue` / `SandboxWhitelistPage.vue` / `MemoryPage.vue` / `AuditPage.vue`，路由共 12 条）；按会话与按 `traceId` 的审计 API 已有（`AuditQueryApiController:87` / `:142`）；会话搜索分页与助手消息 Markdown 渲染（零依赖、无 `v-html`）均已接入。原缺口登记见 `docs/reports/SableOS-阶段一待办与-PRD-核查.md` §6.1 / §6.3 / §6.4。 |
 | Boot 4.x 迁移 | 3.5.16 是 Boot 3.5 OSS 线终版，Spring Framework 6.2.19 的 6 条 CVSS≥8 CVE 在 OSS 线**无修复版**，过渡期以抑制放行（5.3 节，**抑制移除条件 = 迁移落地**）。须联动 Spring AI 1.1.x→2.x、springdoc 2.8→3.x、JUnit 6，单独排 Spec-Kit 任务，**勿在业务 task 里顺手升级**。 |
 
@@ -260,7 +262,7 @@ npx -y markdownlint-cli --disable MD013 MD025 -- *.md
 | 运行收尾与计划进度（2026-12-08） | `specs/035-*` / `specs/036-*` | 035：`RunStopReason`（`NATURAL` / `MAX_ITERATIONS` / `REPEATED_FAILURE`）随 `ReActOutcome.Finished` 传递并写入 `terminalReason`；`RunSummary` 五项计数按 `runId` 聚合，新增 `ToolExecutionMode.NOT_EXECUTED` 让 `REAL` 等价于「真正进入 `execute()`」；`RepeatedFailureState` 按 `toolName` + 022 `paramsHash` + 失败类别计连续次数，默认关闭、只对只读工具。036：`SessionTodoPanel` 展示会话清单、`read_todos` 零参只读工具、`profile create` 骨架与 `plan-with-todos` Skill 约定可验收的计划步骤。 |
 | 工具契约与搜索（2026-12-08） | `specs/037-*` / `specs/038-*` | 037：三个写类工具描述写清使用场景；`ToolArgumentValidator` 按注册 schema 前置校验（`REAL` 口径收紧——`edit_file` 省略 `newString` / `write_file` 传 `content:null` 不再走宽松兜底）；`grep` 改逐行读取；`sableos.tools.search.exclude` 目录排除（相对路径段、`preVisitDirectory` + `SKIP_SUBTREE`）。038：`edit_file` 失败给候选行号与三条互斥指引（**重叠出现仍算多处**，勿改回非重叠扫描）、成功回执报告替换位置与行数变化。 |
 | 命令结果与超时（2026-12-08） | `specs/039-shell-command-results/` | `shell` 返回固定键 JSON（`exitCode` / `stdout` / `stderr` / `terminationStatus` / 两路截断标记）；成败只看退出码，非零退出抛**不可重试** `ToolFailureException` 且消息**同时带两路输出**（此前 stdout 被整体丢弃）；每路「头部 + 环形尾部」有界保留、超限**继续排空**；`System.nanoTime` 单一 deadline 覆盖 `waitFor`、两路 `future.get` 与超时清理（此前 `stdout.get()` 无界等待）。新增 `sableos.tools.shell.timeout`（默认 30s）/ `stdout-max-bytes` / `stderr-max-bytes`（默认各 64 KiB），非法值启动期快速失败。`ShellToolsTest` 4 → 17 条。 |
-| 022 审批复检留证（2026-12-08） | `specs/040-approval-recheck-evidence/` | 纯测试补齐、零生产改动：`ToolExecutorApprovalTest` 2 → 15 条，钉住 TC-022-02（挂起时 `ResolvedTarget` 五字段逐项相等 + 载荷往返）与 TC-022-03（授权撤销 `AUTHORIZATION_REVOKED`、漂移三态与重审 `TARGET_DRIFT`、沙箱 `SANDBOX_DENIED`、`[DENIED:CANCELLED]` / `[DENIED:TIMED_OUT]`），每条断言 `tool.execute()` 零调用 + 至少一条失败审计 + 零派发。**未打 `@Tag("integration")`**，随默认构建执行。同批发现的三处生产缺口（取消分支不留审计、`onRunCancelled` 管不到 `APPROVED`、`APPROVED + PRE_EXEC` 无对账方）登记在 §10-A，**未修**。 |
+| 022 审批复检留证（2026-12-08） | `specs/040-approval-recheck-evidence/` | 纯测试补齐、零生产改动：`ToolExecutorApprovalTest` 2 → 15 条，钉住 TC-022-02（挂起时 `ResolvedTarget` 五字段逐项相等 + 载荷往返）与 TC-022-03（授权撤销 `AUTHORIZATION_REVOKED`、漂移三态与重审 `TARGET_DRIFT`、沙箱 `SANDBOX_DENIED`、`[DENIED:CANCELLED]` / `[DENIED:TIMED_OUT]`），每条断言 `tool.execute()` 零调用 + 至少一条失败审计 + 零派发。**未打 `@Tag("integration")`**，随默认构建执行。同批发现的三处生产缺口（取消分支不留审计、`onRunCancelled` 管不到 `APPROVED`、`APPROVED + PRE_EXEC` 无对账方）见 §10-A，已于 2026-12-10 修复。 |
 | 运维面与工具扩展（2026-12-08） | `integrate/orchestration-2` | ① **审计按会话 / traceId 查询**：`GET /api/v1/sessions/{id}/audit` 与 `GET /api/v1/audit/traces/{traceId}`，双列表独立 `id DESC` 游标、SQL 侧分页（`Pageable`）、三态用量汇总（缓存字段 `null` 与 `0` 严格区分、不相加回 prompt/total），复用 018 `AccessAuthorizer`；② **管理台四个新页**：审计查询（`/audit`，双模式 + 双游标 + 三态用量）、通知渠道、沙箱白名单、记忆结构化条目（新增 `GET /api/v1/agents/{name}/memory/entries`），会话页接 `/sessions/search` 的 Agent 筛选 + 关键词 + 游标翻页；③ **业务 `@Tool` Bean 自动发现**：`sableos.tools.bean-scan.enabled` 默认 `false`、`base-packages` 默认空，`ToolBeanScanner` 实现 `SmartInitializingSingleton` 保证晚于内置工具登记，同名冲突拒绝启动；④ **023 并行写入门禁转真**（见上）；⑤ **助手消息 Markdown 渲染**：自实现零依赖 token 模型（**禁用 `v-html`**，模板逐 token 渲染），链接只放行 `http(s)` / `mailto` / 相对地址，用户消息保持纯文本，流式半围栏线性降级；⑥ 022 补 `InteractionRestartReconciliationIT`（两个独立 Spring 上下文共享同一 SQLite 证明 TC-022-06 重启对账；**故意不打 `@Tag("integration")`**，否则默认构建会把它排除，回归永远不跑）；⑦ 补管理台 `favicon.svg`；⑧ 修掉 `TaskWorkspaceApiControllerTest` 在 Windows 上 `Path.of("/tmp/…")` 归一化成 `\tmp\…` 的既有断言缺陷（断言强度未削弱） |
 | 运行进度与审批留证（2026-12-11） | `specs/041-*` / `specs/042-*` | 041：新增非终态 `RunEventType.MODEL_REQUESTED`（`ReActLoop` 在 `buildWithBudget` 之后、真正调用前发布；032 恢复路径每次物理尝试前各一次）→ CLI 详细视图与管理台 `RunProgressPanel` 显示阶段文案；`TOOL_FINISHED.truncated` 在两端标「预览已截断」；Web 在「刷新成功且历史存在正文等价的助手消息」后才收起 `liveText`。042：`FileApprovalTargetDriftTest` 用真实文件补 TC-022-03；`InteractionProperties.toPolicy()` + `ApprovalRequiredToolsBindingTest` 证明配置清单是**覆盖**不是叠加；`ApprovalPreview` 复用 025 diff（先脱敏再截断、**指纹按原始 diff 算**、等于绑定串 `#diffSha256`），经 `run_interactions.prompt_payload_json` 下发、**零新增迁移**，`InteractionDrawer` 逐行渲染无 `v-html` |
 | Shell 授权与实时输出（2026-12-11） | `specs/043-*` / `specs/045-*` | 043：`ToolPreExecutionGuard`（core 端口）+ `ShellArgumentGuard`，判定前移到 `execute()` 之前，`WhitelistSandbox` 与 `ShellTools` 各做一次兜底；危险选项优先、`--` 终止符、无条目即不收紧；配置 `sableos.tools.shell.arguments.*`，零迁移；`ShellProcessLauncher` 让「策略拒绝时 `start()` 零次」可断言，拒绝落 `DENIED` 且无 `exitCode`。045：新增 `RunEventType.TOOL_OUTPUT`，`StreamingOutputPump` 在保留裁剪**之前**按行切分，脱敏集中在 `RunEventToolOutputPublisher`；发布上限与 039 保留上限是两个独立的界；无换行尾段收尾时各发一次且早于 `TOOL_FINISHED` |

@@ -2,6 +2,8 @@
 
 > 本文档定义 SableOS 的 AI 编程实施思路。主体思路是用 **Spec-Kit** 完成主体开发，把已有的需求文档和技术方案喂给 Spec-Kit，按五大核心能力拆成 5 个 user story 逐步实施；后续增量阶段切换到手动提示词配合 Claude Code。前置阅读《项目篇 SableOS 业界调研》《SableOS 需求文档》《SableOS 技术方案》。本文档讲思路和拆解方法，不绑定具体时间安排，也不展开提示词细节。
 >
+> 这是首轮开发拆解。v0.2.0 已交付 9 个模块，运行、评测、审批、审计与检查点见[技术方案](TechnicalSolution.md)，验收口径见 [060](../specs/060-single-node-release/acceptance-report.md)。
+>
 > 本文档以最新技术方案为准：核心阶段交付的是 Agent OS 的运行时内核，Maven 模块为 9 个（技术方案第 10 章），五大核心能力（对接 LLM、ReAct、Memory、Tool、Web Service）作为 5 个 user story 的骨架。
 
 ---
@@ -32,7 +34,7 @@ SableOS 的 AI 编程实施分两个阶段，两个阶段用不同的协作工�
 
 已有文档的投入不浪费，Spec-Kit 只是把它们转换成 AI agent 能直接消费的格式。
 
-> **关键注意**：技术方案是 `/speckit.plan` 的输入。第 10 章是目标 14 模块；v0.1.0 的 parent POM 只交付了 9 个。plan 按已交付模块写，不要把尚未建库的 persona、knowledge 和三个渠道模块写成已经存在。喂文档时用最新版技术方案。
+> **关键注意**：技术方案是 `/speckit.plan` 的输入。第 10 章是目标 14 模块；v0.2.0 的 parent POM 交付了 9 个。plan 按已交付模块写，不要把尚未建库的 persona、knowledge 和三个渠道模块写成已经存在。喂文档时用最新版技术方案。
 
 ### 1.3 拆解策略：按 user story 拆，不按时间拆
 

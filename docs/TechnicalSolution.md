@@ -2,7 +2,7 @@
 
 > 本文档定义 SableOS 的技术方案，回答 How 的问题。前置阅读《项目篇 SableOS 业界调研》和《SableOS 需求文档》。本文档以需求文档定义的五大核心能力（对接 LLM、ReAct 循环、Memory 记忆、Plugin Tool、Web Service）为骨架展开，每个模块只给职责和功能说明，不展开代码细节。代码层面的实现细节在研发阶段补充。
 >
-> 承接需求文档的定位判断：核心阶段交付的是 Agent OS 的运行时内核，能力上对齐业界开源 Agent OS 的基础层；让 SableOS 成为真正企业级 Agent OS 的治理层（多租户、SSO、完整审计、Tool 治理）在扩展和社区阶段补齐。本技术方案只覆盖核心阶段的运行时内核，并在架构上为治理层预留扩展点。
+> **适用范围为 v0.2.0 单机内核。** 已实现 9 个模块，SQLite 与 PostgreSQL 迁移到 V22。原始课件的实现节奏见第 13 章。当前运行路径、接入范围、真实验收状态分别见第 2、7 章和[发布清单](../specs/060-single-node-release/acceptance-report.md)。
 >
 > **文档结构提示：** 全文分三部分。第一部分（第 1-10 章）是**底座**——让任意 Agent 都能可靠运行的引擎、能力和支撑设施，本身不是某个具体的业务 Agent。第二部分（第 11 章）讲底座之上怎么真正**定义一个业务 Agent**（Skill 定义做什么，Profile 绑定怎么跑，Web Service 是对外的定义入口）。第三部分（第 12-15 章）是两部分放到一起之后的整合验证、实施节奏和收尾。
 
@@ -26,7 +26,7 @@ SableOS 是一个 **Spring Boot 3.x** 单体应用，跑在 **JDK 21** 上，基
 | 2 | Spring AI 使用边界 | 只用 Provider 抽象 + 协议转换 + `@Tool` schema 生成，禁用自动 tool 执行 | 避免 tool 被调两次，ReAct 循环完全由 SableOS 自己掌控 |
 | 3 | 执行模型 | 同步阻塞 + Java 21 virtual thread | 直观简洁，无需响应式编程，单节点撑高并发 |
 | 4 | Tool 注册机制 | `@Tool` 注解 + **SableTool** 抽象层 | 统一内置 Tool 和 MCP Tool 接口，ReAct 循环不感知 Tool 来源 |
-| 5 | HTTP 服务层 | Spring MVC + Java 21 virtual thread | 同步直观，单机撑千级并发，扩展阶段 `SseEmitter` 支持流式 |
+| 5 | HTTP 服务层 | Spring MVC + JDK 21 虚拟线程 | 同步 REST、运行事件 SSE 和同进程 Vue 管理台 |
 | 6 | Sandbox 策略 | 接口先行：`Sandbox` 抽象 + `WhitelistSandbox`（应用层 Path/Pattern 白名单）实现，扩展阶段按容器→microVM 演进 | `SecurityManager` 在 JDK 17 起废弃、JDK 21 已不可用，与 JDK 21+ 要求冲突；接口独立于白名单实现，未来换重隔离方案不用改调用方 |
 | 7 | 持久化方案 | SQLite + Spring Data JPA + `MEMORY.md` 文件 | 单二进制，审计表 day one 写入，避免后期从日志反解析返工 |
 
@@ -41,11 +41,11 @@ SableOS **不使用**这套自动执行，只用 Spring AI 的两件事：
 
 Tool 的实际调度和执行完全由 SableOS 自己的 **`ReActLoop`** 加 **`ToolExecutor`** 控制。换句话说，Spring AI 在 SableOS 里只做协议适配器和 schema 生成器，不做循环引擎。研发时必须禁用 Spring AI 的自动 tool 执行，否则会出现 tool 被调两次的问题。
 
-**决策三：同步执行模型。** 核心阶段采用同步阻塞执行模型，跟 Spring MVC 一致。一次消息从进来、ReAct loop 执行、Tool 调用、Provider 调用到最终响应返回，全程同步。这跟 Java 21 的 virtual thread 配合得很好，单节点支撑高并发不需要响应式编程。扩展阶段引入流式输出（SSE）和异步 Tool 调用。
+**执行模型。** 同一会话的轮次在进程内串行。每次运行独立跟踪状态、取消和截止时间。仅允许无依赖的只读工具有界并行，写入保持顺序。
 
 **决策四：Tool 注册机制用 `@Tool` 注解加 `SableTool` 抽象层。** Spring AI 注解负责扫描 Java 方法生成 JSON Schema，SableOS 在其上加一层 **`SableTool`** 抽象，统一内置 Tool 和 MCP Tool 的接口形式，让 ReAct loop 不感知 Tool 来源。注解的确切名称和用法以采用的 Spring AI 版本为准，研发前需对当前版本核实。
 
-**决策五：HTTP 服务层用 Spring MVC 加 Java 21 virtual thread。** 同步直观的代码加 virtual thread 的高并发能力，单机轻松撑住几千并发。扩展阶段要 SSE 流式返回时，Spring MVC 的 `SseEmitter` 也能支持。
+**HTTP 服务层。** 同步接口与 SSE 共存。请求取消、客户端断线与运行终态分别处理，部署容量以目标机器和实际模型压测为准。
 
 **决策六：Sandbox 先定接口，核心阶段只填一档实现。** 隔离强度和开销是一个跷跷板，从轻到重依次是应用层白名单校验、容器隔离（namespace + cgroups + seccomp）、microVM（Firecracker / Kata / gVisor）、完整虚拟机或物理隔离。为了不让核心阶段的实现选择绑死未来的架构，先抽象出一个 `Sandbox` 接口，表达"在受控环境里执行一个动作"这个意图，不携带任何一档实现特有的概念（不出现"容器镜像""VM 配置"字样）。核心阶段只实现 `WhitelistSandbox` 这一档：文件操作限制工作目录、Shell 命令白名单、HTTP 域名白名单，在应用层做校验，不使用 Java `SecurityManager`（它在 JDK 17 起已废弃、JDK 21 已不可用，与本项目 JDK 21+ 要求冲突）。扩展阶段按信号驱动升级：出现"要跑不可信代码或要多租户"时上容器隔离；出现"要跑完全不可信代码或要规模化多租户"时上 microVM。接口不随升级变化，新增的是实现类。
 
@@ -64,7 +64,7 @@ SableOS 的完整技术栈：
 7. **SQLite** 加 **Spring Data JPA**（Session、审计和元数据持久化）
 8. **MCP Java SDK**（MCP Client 集成，社区项目，可能需要部分自实现）
 9. **Logback** 加 **SLF4J**（结构化日志）
-10. **Micrometer** 加 **Prometheus**（指标采集，扩展阶段）
+10. **Micrometer** 与 **Prometheus** 指标，配合 Actuator 端点。
 
 ## 2. 整体架构
 
@@ -78,14 +78,43 @@ SableOS 的整体架构按"五大核心能力加支撑模块"组织。五大核�
    2. **Memory** 负责会话和长期记忆并读写本地文件
    3. **Tool** 负责工具执行并通过 MCP Client 向外对接外部 MCP server
 
-这三块能力之下是存储层，Session 和审计数据落 SQLite，Profile、Bootstrap、Memory、Skill 这些用户可维护的数据落文件系统。
+关系数据默认写 SQLite，也可部署 PostgreSQL。Agent 定义、Skill 和 Markdown 后端记忆位于工作区，长期记忆另可选择 SQLite 或 Mem0。
 
 这个架构有两个要点：
 
 1. 所有能力收敛到一个引擎、一套存储、一个进程内，符合"单二进制、装好就跑"的定位，外部依赖（LLM 厂商 API、外部 MCP server）都在应用边界之外，SableOS 自身不绑定任何一家。
 2. 引擎和能力之间、能力和外部之间都通过抽象接口解耦，这让扩展阶段加新 Channel、新 Provider、新 Tool 时只需在边缘扩展，不动核心引擎。
 
-![SableOS 整体架构：接入层→Agent 层→引擎层→能力层→基础层](images/docs-architecture-light.svg)
+![单机运行时的四层架构](images/architecture.svg)
+
+### 一次受协调的运行
+
+```mermaid
+flowchart TD
+    A["CLI、Web 或定时触发"] --> B["AgentService 与 RunCoordinator"]
+    B --> C["ReActLoop"]
+    C --> D["PromptBuilder · 上下文预算与记忆"]
+    D --> E["ProviderService · 显式模型映射"]
+    E -->|工具请求| F["ToolExecutor · 授权与审批策略"]
+    F -->|需要人工决定| G["挂起，等待交互"]
+    F -->|无需审批| H["Hook、执行前复检和动作白名单"]
+    G -->|批准后恢复原运行| H
+    G -->|拒绝结果| C
+    H --> I["内置工具、MCP 或受控委派"]
+    I -->|结果或引用| C
+    E -->|最终回答| J["会话保存与终态"]
+    B -.-> K["运行检查点与审计"]
+    E -.-> K
+    F -.-> K
+    K -->|中断后 CLI 请求恢复| L["核对现场、权限和操作结果"]
+    L -->|通过后以新 runId 续执行| B
+```
+
+`sessionId` 标识对话，`runId` 标识一次执行，`traceId` 关联请求和审计。审批恢复原运行。`run --resume` 只恢复通过现场核对的中断任务，创建新的运行，不自动重派子任务。Web 侧提供只读核对。多 Agent 共用进程，调度、会话锁和注册表仍依赖单实例，详见 [TD-003](TECH_DEBT.md)。
+
+#### 早期设计分层图（历史参考）
+
+![原始分层设计](images/docs-architecture-light.svg)
 
 ### 2.1 分层视图
 
@@ -132,9 +161,9 @@ SableOS 的做法是维护一份显式的 **provider name 到 `ChatModel` 的映
 
 ### 3.3 关键设计点
 
-**核心阶段不做 fallback 和 hedge racing。** Provider 故障时直接报错给 Agent。fallback 链路、circuit breaker、hedge racing 放扩展阶段，通过 Profile 的 `fallback` 字段声明备用 Provider。
+**故障处理。** 默认关闭自动恢复。开启 `sableos.provider.recovery.enabled` 后按限流、上下文过长、输出截断等原因在同一 Provider 内恢复，残缺工具调用禁止执行。每次物理尝试独立审计。
 
-**成本透明在核心阶段做基础版。** 每次 LLM 调用记录 token 使用量、Provider、模型，写入 `llm_calls` 表（见第 8 章）。扩展阶段做完整的成本聚合和 Web 看板。
+**成本。** `llm_calls` 记录用量。`--cost` 读取 `sableos.pricing.entries` 按运行估算，写入标准错误。价格或用量缺失会说明原因，不同币种分别展示。它不包含未记录的调用。
 
 ## 4. 核心能力二：ReAct 循环
 
@@ -175,9 +204,9 @@ ReAct 是 **Reason** 加 **Act** 的简称。算法步骤：
 
 **消息累积。** 每次迭代都把 LLM 响应和 Tool 结果追加到 Session 的 messages 列表。Session 的对话历史包含完整的 LLM 调用链和 Tool 调用链，对外可查可审计。
 
-**上下文长度管理。** 核心阶段策略简单：保留 system prompt 和最近 N 轮对话，超出部分丢弃，N 由 Profile 配置默认 20 轮。扩展阶段引入总结压缩。
+**上下文长度管理。** 按模型窗口预留输出预算，保留完整的工具请求和结果配对。大输出可转成引用，历史摘要只覆盖实际送入摘要模型的连续历史。诊断按需开启，不保存提示词正文。
 
-**核心阶段不做：** Tool 调用并行（一次响应里多个 Tool 调用按顺序执行）、Agent 间任务委托、流式响应。这些放扩展阶段。
+**交互与委派。** CLI 和 Web 可订阅运行进度。只读工具可并行，写操作串行。默认允许受控的同 Agent 只读委派和续派，深度限一层，跨 Agent、异步和并行写入默认关闭。
 
 ## 5. 核心能力三：Memory 三层记忆
 
@@ -234,9 +263,9 @@ ReAct 循环每次组装 prompt 时，`MemoryService` 把会话历史和长期�
 
 两者都进 system prompt，但来源和生命周期不同。
 
-### 5.5 核心阶段不做的部分
+### 5.5 候选审核和后续扩展
 
-- 自动抽取（由 LLM 自己决定何时调 `save_memory`，Markdown/SQLite 两档不自动从对话提取；Mem0 档的自动抽取是其自带能力，用不用取决于是否切到该后端）
+- 自动记忆候选已实现，需部署与 Agent 两级开启，人工确认前不写正式记忆。其余未交付能力见下列各项。
 - 内置向量库（核心阶段 md/sqlite 两档不引入向量依赖；需要语义检索时切到 `Mem0MemoryStore` 由外部服务承担，不在 SableOS 进程内自建向量层）
 - 情景记忆（放扩展）
 - Memory Wiki（结构化 claim/evidence、矛盾检测）
@@ -266,21 +295,17 @@ SableOS 内部统一的 Tool 抽象接口。内置 Tool、`@Tool` 注解的 Plug
 
 ![Tool 调用流程：LLM 决定调用 → SableOS 执行 → 外部世界 → 结果回填](images/docs-tool-flow.svg)
 
-### 6.2 内置 Tool（十四个）
+### 6.2 内置 Tool（28 个）
 
-v0.1.0 注册十四个内置 Tool。最初方案列了九个，实现时又补了 `edit_file`、`grep`、`glob`、`ask_user`、`web_search`，仍走同一套 `SableTool` 与沙箱。
+| 类别 | 注册名 |
+| --- | --- |
+| 文件与检索 | `read_file`、`write_file`、`edit_file`、`multi_edit`、`list_dir`、`grep`、`glob` |
+| 命令与网络 | `shell`、`http_get`、`http_post`、`web_fetch`、`web_search` |
+| 记忆与通知 | `save_memory`、`recall_memory`、`notify` |
+| 交互、发现与资料 | `ask_user`、`discover_tools`、`read_tool_result`、`load_skill_body`、`load_skill_resource` |
+| 计划与协作 | `todo_write`、`read_todos`、`team_task_create`、`team_task_claim`、`team_task_update`、`team_task_list`、`delegate_task`、`query_work_order` |
 
-- **`FileTools`**：`read_file`、`write_file`、`list_dir`、`edit_file`、`grep`、`glob`。文件类执行前调用 `Sandbox.enforce(...)` 做路径白名单检查
-- **`ShellTools`**：`shell` 直接执行白名单内的可执行文件与参数数组，带超时；不经 Shell 解释
-- **`HttpTools`**：`http_get`、`http_post`，带域名白名单
-- **`MemoryTools`**：`save_memory`、`recall_memory`（归 Memory 模块，但作为内置 Tool 注册）
-- **`NotifyTools`**：`notify`。这个工具直接实现 `SableTool`，不是 `@Tool` 注解来源。把消息推送到全局注册表中按名引用的通知渠道，详见 6.8
-- **`InteractionTools`**：`ask_user`。`serve` 和 `gateway` 没有可阻塞的标准输入，调用会立刻失败
-- **`WebSearchTools`**：`web_search`
-
-这十四个覆盖读写与局部修改文件、搜索、跑命令、调外部 API、记事、问人、上网检索和往外推通知。
-
-![Plugin Tool 三档：零代码 AGENT.md 目录+MCP、轻代码自写 MCP server、重代码 @Tool Java Bean，门槛从低到高](images/docs-plugin-tool-tiers.svg)
+`tool list` 展示静态内置清单。运行时还可注册 MCP 和业务工具，实际调用受 Profile、会话发现状态和运行授权约束。文件编辑支持版本校验、受保护提交、差异预览和有条件回退。Shell 使用结构化参数，可配置参数规则，分别限长收集 stdout 与 stderr，返回退出码及终止状态。
 
 ### 6.3 Plugin Tool 方式一：零代码 AGENT.md 目录 加复用 MCP
 
@@ -288,7 +313,7 @@ SableOS **主推**的接入方式。业务方不写代码，只写一个 Agent �
 
 定义一个 Agent = 写一个目录 `.sableos/agents/<name>/`：`AGENT.md` = frontmatter（运行配置）加任务说明正文，外加可选的 `skills/` 公共 Skill 软连接、`scripts/*.py`、`REFERENCE.md`。一个目录就是一个自足的 Agent。
 
-加载走三层渐进式披露：`AGENT.md` 正文常驻；当前 Agent 绑定 Skill 的 name/description/本地路径每轮注入；Skill 正文、参考与脚本经底座 `read_file`/`shell` 按需读取或运行。SableOS 不解析任务步骤、不做工作流引擎。
+Agent 定义正文常驻。已绑定 Skill 的元信息按轮注入，`load_skill_body` 读取说明，`load_skill_resource` 读取包内文本资料。绑定仅来自 Agent 目录下的受控相对软链接。`chat` 和 `run` 可用 `--skill` 指定本轮 Skill。
 
 > 注意 `AGENT.md` 的解析由 `AgentLoader` / `ContextLoader`（8.3）负责，不在 Tool 模块里——它是 prompt 的输入源、不是可执行 Tool（见宪法原则五与 11.1）。
 
@@ -302,11 +327,11 @@ SableOS **主推**的接入方式。业务方不写代码，只写一个 Agent �
 
 ### 6.5 Plugin Tool 方式三：写 Java Spring Bean
 
-用 Spring AI `@Tool` 注解标注 Java 方法，SableOS 启动时自动扫描注册。工程量最大但集成深度最好，适合需要直接调用企业内部 Java 服务、复用现有 Spring Bean、跟 Spring Security 集成做权限控制的场景。写法跟 SableOS 内置 Tool 完全一样，直接在进程内调用 Java 方法，不走 MCP 协议、不起独立进程、不序列化，性能最好。
+业务 Spring Bean 上的 `@Tool` 方法可通过显式启用 `sableos.tools.bean-scan.enabled` 并填写 `base-packages` 接入。默认关闭。只扫描指定包，工具属性决定执行方式。
 
 ### 6.6 ToolRegistry
 
-统一管理所有 Tool。启动时通过 Spring 容器扫描所有 `@Tool` 注解的方法（内置 Tool 和方式三的 Plugin Tool），加上 MCP Client 注册的工具（方式二），全部包装成 `SableTool` 实例。Profile 启动 Agent 时按 `tools` 字段从 Registry 过滤出该 Profile 可用的 Tool 子集。
+内置工具由 `ToolConfiguration` 显式装配。业务 Bean 与 MCP 工具按各自的配置注册，统一包装成 `SableTool`。工具被发现后仍需执行期授权。
 
 ### 6.7 Sandbox 检查
 
@@ -349,7 +374,7 @@ ActionType     = FILE_READ | FILE_WRITE | SHELL_COMMAND | HTTP_REQUEST
 
 > **要点一：** 应用层白名单是"劝阻级"防线，防的是模型犯傻误操作，防不住蓄意绕过，核心阶段不建议用它跑完全不可信的代码或对外做多租户。
 >
-> **要点二：** Sandbox 加白名单是核心阶段唯一的 Tool 治理手段，而 Profile 级的 Tool Policy（哪个 Agent 能用哪些 Tool）放在扩展阶段。核心阶段 Profile 的 `tools` 字段已经能限定 Agent 可用 Tool 子集，算是 Tool 治理的雏形，完整的 allow/deny 策略扩展阶段补。
+> 工具治理还包含运行授权、审批、Hook 与执行前复核。白名单在应用层约束动作，共享 JVM 不提供容器级隔离。
 
 ### 6.8 通知推送（`NotifyTools`）
 
@@ -396,13 +421,13 @@ Web Service 是 SableOS 的对外完整门面，业务系统通过 REST API 接�
 
 **`WebServer` 模块。** 启动 Spring MVC 服务器，`sableos serve` 命令触发，默认端口 `8080`，开启 Java 21 virtual thread。
 
-**`ApiController` 集合。** 按资源分六个 Controller：`SessionApiController`（会话管理）、`AgentApiController`（无状态调用）、`ProfileApiController`（Profile 查询）、`MemoryApiController`（Memory 查询）、`ToolApiController`（Tool 信息）、`SystemApiController`（系统状态）。每个 Controller 只做参数校验、响应包装、错误处理，实际逻辑委托给核心层的服务。
+**控制器。** 按会话、运行、Agent、记忆、审计、任务和运维等资源分组，业务逻辑委托给服务层。实际路径和 HTTP 方法以当前部署的 `/v3/api-docs` 为准。
 
-**`GlobalExceptionHandler` 模块。** 统一异常处理，把异常转成标准 JSON 响应信封 `ApiResponse`（`code`、`message`、`data`、`timestamp`；成功与错误共用一个信封）。此信封第24节随白名单管理端点已建于 `sableos-web`，26 节复用、不另建 ErrorBody。
+**统一响应。** `GlobalExceptionHandler` 与普通 JSON 响应使用 `ApiResponse` 的五字段契约。`code`、`message`、`data`、`timestamp`、`traceId` 始终输出，最后一项允许为 null。SSE 使用事件契约。
 
-**OpenAPI 文档模块。** 通过 `springdoc-openapi` 自动生成 OpenAPI 3.0 文档，入口是 `/swagger-ui.html`（重定向到 `/swagger-ui/index.html`）。
+**OpenAPI。** `/swagger-ui.html` 打开当前部署的接口文档。关闭可选管理端点后，接口集合会变化。
 
-### 7.2 核心阶段 11 个端点（+ 第 30 节补齐 14 个 Agent 管理端点）
+### 7.2 常用会话与 Agent 端点（节选）
 
 **会话管理（5 个）：**
 
@@ -428,7 +453,7 @@ Web Service 是 SableOS 的对外完整门面，业务系统通过 REST API 接�
 1. `GET /api/v1/health`
 2. `GET /api/v1/info`
 
-**Agent 管理（第 30 节，14 个）：**
+#### Agent 管理与工作区
 
 1. `POST /api/v1/agents`（创建：name + description，按模板脚手架出完整目录）
 2. `GET /api/v1/agents`（列表）
@@ -445,28 +470,24 @@ Web Service 是 SableOS 的对外完整门面，业务系统通过 REST API 接�
 13. `POST /api/v1/workspace/file`（写文本；AGENT.md 走更新链路）
 14. 端点 1~5 与 11~13 已覆盖「上传 / 查看 / 更新 / 删除」全链路
 
-### 7.3 扩展阶段补齐的端点
+### 7.3 运行与管理入口
 
-**Memory 的 append/clear/search**；Tool describe 和调用历史；LLM call 历史和 token 统计；**`AgentScheduler` 的调度管理**（增删查改某个 Agent frontmatter 的 `schedules`，不用改文件重启进程）；Webhook 触发；SSE 流式响应；Prometheus metrics；OpenAPI spec；带脚本的 zip / multipart 上传；Agent 启停状态位；创建时 dry-run 试跑；版本历史；多轮追问式生成。
+| 能力 | CLI | HTTP | 管理台 |
+| --- | --- | --- | --- |
+| 对话、进度和审批 | `chat` | `/api/v1/sessions`、`/api/v1/runs` 及交互接口 | 会话与 Agent 详情 |
+| 单次运行与恢复 | `run`、`run --resume` | 运行查询、检查点、恢复核对只读 | 暂无恢复面板 |
+| 费用和评测 | `run --cost`、`eval` | `GET /api/v1/runs/{runId}/cost` | 暂无费用和评测页 |
+| 运行及工具审计 | 运行输出可取得 ID | 按会话、traceId、runId 和工单查询 | 按会话或 traceId 查询 |
+| 任务与委派 | Agent 工具 | 任务、工单和续派记录 | 会话清单，暂无独立委派页 |
+| 诊断与运维 | `serve` 托管 | 诊断、试跑、记忆、渠道、白名单、Hook、定时管理 | 诊断、试跑、记忆、渠道、白名单、定时管理，Hook 通过 API 管理 |
 
-> **核心阶段为什么不做：** 「Agent 目录的上传/查看/更新/删除」与「一句话生成 `AGENT.md`」原本记在这里，已随第 30 节前移进核心阶段（见 7.2 的 Agent 管理端点）——它是「纯 API 定义一个新 Agent」的完整闭环，只有补齐才能让管理台真正可用。第 30 节同时确立了三条录入路径殊途同归（API 创建 / 目录监听 / 启动扫描），因此「热加载生效」不再依赖 `ContextLoader` 每次重读（那只覆盖 system prompt 组装）。
+### 7.4 同步与流式
 
-### 7.4 关键设计点
+`POST /api/v1/sessions/{id}/runs/stream` 返回 SSE。按运行编号查询状态、重新附着事件或显式取消。断线不会自动取消，已结束的运行重连只补终态。同步发消息仍返回 JSON。定时任务的 cron 定义保存在 `AGENT.md`，`/api/v2/schedules` 提供状态、启停、立即执行和历史查询。
 
-- **错误码规范：** 标准 HTTP 状态码加内部错误码（400 参数错误、404 资源不存在、500 内部错误、503 Provider 故障）。
-- **CORS：** 核心阶段开放所有源方便调试，扩展阶段加白名单。
-- **请求大小限制：** 单条消息最大 32KB，Session 历史返回最多最近 100 条。
-- **超时：** Agent 调用最长 60 秒超时返回 504。
+### 7.5 认证与部署边界
 
-### 7.5 核心阶段不做的部分
-
-- 认证机制（无认证假设内网，扩展补 API Key 加 JWT）
-- 流式响应 SSE
-- WebSocket
-- RBAC 权限
-- 限流
-
-这些放扩展阶段。
+`sableos.security.mode=enforced` 默认要求会话和运行凭证。Agent CRUD、工作区文件、白名单等管理面仍需部署侧访问控制。首次运行请显式设置 `SERVER_ADDRESS=127.0.0.1`，无需管理白名单时设置 `SABLEOS_SANDBOX_ADMIN_ENABLED=false`。远程开放前应为整个服务配置认证代理并限制运维端点。管理台令牌会写入浏览器本地存储。模型、MCP、HTTP、通知和外部记忆服务可能接收业务数据。SSO、多租户和完整 RBAC 属于后续阶段。
 
 ### 7.6 业务系统集成场景
 
@@ -547,13 +568,13 @@ Channel 是 Agent 对外的消息接入入口，主要解决"消息进来、响�
 | ------ | ------ | ------ |
 | `sableos chat` | 交互对话 | 本地 CLI 交互 |
 | `sableos serve` | Web Service | 启动 REST API 服务（定时任务随 `serve`/`gateway` 一起常驻调度） |
-| `sableos gateway` | 守护进程 | 同时挂多个 Channel |
+| `sableos gateway` | 预留入口 | 当前仅启动 Web 上下文和定时调度，未挂载企业 IM 入站渠道 |
 
 三种模式共享同一份 Profile 配置和 Session 存储，差异只是接入层。
 
 ### 8.7 命令行工具
 
-**`SableOsCli` 模块。** Picocli 命令行入口，整个 SableOS 的 `main` 函数，注册 12 个子命令：
+Picocli 入口 `SableOsCli` 按叶子命令计 14 项，以下名称均为 JAR 后的参数。
 
 ```text
 init
@@ -561,13 +582,15 @@ status
 chat
 serve
 gateway
+run
+eval
 profile list / create / show / delete
 provider list
 tool list
 session list
 ```
 
-每个子命令一个 `@Command` 类。不需要 Spring 上下文的命令（`init`、`profile list`）直接走文件操作启动快；需要 LLM 调用的命令（`chat`、`serve`、`gateway`）启动 Spring 上下文。
+`run` 适用于脚本，可用 `--output json2` 判断部分完成。`eval` 需要指定 Agent 及可用的任务工作区。参见[题库说明](../evals/suite-001/README.md)。
 
 ### 8.8 配置与密钥加载
 
@@ -593,7 +616,7 @@ session list
 
 ### 9.2 SQLite 关系型数据
 
-通过 Spring Data JPA 集成，`application.yaml` 配置数据源指向 `.sableos/sableos.db`。
+Spring Data JPA 负责持久化，默认 SQLite 文件为 `.sableos/sableos.db`。Flyway 在 [SQLite](../sableos-storage/src/main/resources/db/migration/sqlite) 和 [PostgreSQL](../sableos-storage/src/main/resources/db/migration/postgresql) 各维护 V1–V22。V21 记录工单续派，V22 增加运行检查点。下列初版表格是设计摘录，生产结构以脚本为准。
 
 > **工程风险提示：** SQLite 本身 `ALTER TABLE` 能力有限，`hibernate.ddl-auto=update` 在 SQLite 上对表结构演进的支持很弱。核心阶段首次建表用 `update` 可以，但表结构后续演进时不要依赖 `update` 自动迁移，需要手动维护建表脚本或引入 Flyway/Liquibase。
 
@@ -605,7 +628,7 @@ session list
 4. **`scheduled_tasks`**：定时任务登记信息与运行状态（第 28 节，见 8.5）
 5. **`task_executions`**：定时任务每次执行的历史，成功失败都记（第 28 节，见 8.5）
 
-> **相对原方案的调整：** `tool_invocations` 和 `llm_calls` 在核心阶段就做写入（不一定做查询接口），因为"可审计"是 SableOS 的差异化卖点之一，审计数据的地基应该 day one 就立起来，纯靠日志后期要做审计还得反解析返工。查询接口和审计报表放扩展阶段，但写入核心阶段就有。`scheduled_tasks`/`task_executions` 是第 28 节把"定时任务"做成可查可管的一等公民时补的两张表，让任务状态与执行历史重启不丢（见 8.5）。
+> 模型与工具审计均持久化。工具参数按字段最小化，历史数据升级时不自动重写。运行、会话、traceId 及工单均有相应查询入口。
 
 **`sessions` 实体字段：**
 
@@ -658,26 +681,26 @@ session list
 
 ## 10. 项目工程结构
 
-SableOS 的目标是 14 个模块。v0.1.0 的 parent POM 已包含 `core`、`provider`、`memory`、`tool`、`channel-cli`、`web`、`storage`、`cli`、`boot` 这 9 个。`persona`、`knowledge`、`channel-feishu`、`channel-wecom`、`channel-dingtalk` 仍是目标清单，仓库里还没有对应模块：
+SableOS 的目标是 14 个模块。v0.2.0 的 parent POM 已包含 `core`、`provider`、`memory`、`tool`、`channel-cli`、`web`、`storage`、`cli`、`boot` 这 9 个。`persona`、`knowledge`、`channel-feishu`、`channel-wecom`、`channel-dingtalk` 仍是目标清单，仓库里还没有对应模块：
 
 | 模块名 | 职责 |
 | -------- | ------ |
-| `sableos-core` | 核心抽象和接口：`SableTool` 接口、`Session`、`Profile`（含 025 的 `Persona` 七字段人格：name/role/traits/tone/values/boundaries/sample_style）、`ContextLoader`、`AgentLoader`（扫 `.sableos/agents/`、`deriveProfile`）、`ReActLoop`、`PromptBuilder`、`ToolExecutor`、`AgentService`、`AgentScheduler`（定时触发）、`AgentLifecycleService`（扩展阶段，编排"定义一个 Agent（Agent 目录落盘 + 派生 Profile + 注册 + Scheduler）"，025 起含 persona 编辑、agency-agents 专家导入与校验链） |
-| `sableos-persona` | 人格库（025，copy-in 模板库）：`PersonaPresetCatalog`（12 个内置人格预设随 jar 内置，只读）+ `PersonaStore`/`PersonaService`（`.sableos/personas/` 自定义人格 CRUD，复用 `sableos-core` 的 `RealPathBoundary` 白名单与 `AgentMarkdown.split` frontmatter 投影）。人格库只做模板复制（copy-in），不做按名引用的人格市场 |
+| `sableos-core` | Agent 加载与生命周期、会话、运行协调、ReAct、工具执行、审批、委派、检查点、费用与评测契约 |
+| `sableos-persona` | **规划** · 人格库（025，copy-in 模板库）：`PersonaPresetCatalog`（12 个内置人格预设随 jar 内置，只读）+ `PersonaStore`/`PersonaService`（`.sableos/personas/` 自定义人格 CRUD，复用 `sableos-core` 的 `RealPathBoundary` 白名单与 `AgentMarkdown.split` frontmatter 投影）。人格库只做模板复制（copy-in），不做按名引用的人格市场 |
 | `sableos-provider` | 核心能力一：`ProviderService`、Function Calling 适配、Provider 配置（provider name 到 `ChatModel` 显式映射） |
 | `sableos-memory` | 核心能力三：`MemoryService` 统一门面、`LongTermMemory`、`MemoryTools`（`save_memory` / `recall_memory`） |
-| `sableos-knowledge` | 知识库（014）：内置本地后端 `LocalKnowledgeBackend`（知识标准操作契约的第一个插件）、解析/切分/向量化索引流水线（两段式 + 双缓冲）、双路召回 + RRF 融合检索、`ChunkStore` 可插拔向量存储（默认 SQLite）、`KnowledgeTools`（`retrieve_knowledge`）。契约与绑定服务在 `sableos-core/knowledge/`（依赖倒置），依赖 core + storage |
+| `sableos-knowledge` | **规划** · 知识库（014）：内置本地后端 `LocalKnowledgeBackend`（知识标准操作契约的第一个插件）、解析/切分/向量化索引流水线（两段式 + 双缓冲）、双路召回 + RRF 融合检索、`ChunkStore` 可插拔向量存储（默认 SQLite）、`KnowledgeTools`（`retrieve_knowledge`）。契约与绑定服务在 `sableos-core/knowledge/`（依赖倒置），依赖 core + storage |
 | `sableos-tool` | 核心能力四：内置 Tool（`FileTools`、`ShellTools`、`HttpTools`、`NotifyTools`）、`McpClientService`、`McpToolAdapter`、`ToolRegistry`、`Sandbox` 接口 + `WhitelistSandbox` 实现、`NotifyChannelAdapter` 接口 + `WebhookNotifyAdapter` 实现（三合一模块） |
 | `sableos-channel-cli` | CLI Channel：`CliChannel`、`sableos chat` 命令实现 |
-| `sableos-channel-feishu` | 飞书 IM 入站渠道（017）：官方 `oapi-sdk` 长连接接收 `im.message.receive_v1` 事件（免公网回调、免验签）、`FeishuEventNormalizer`（@ 机器人判定与剥离、非文本识别）、`FeishuMessageSender`（出站过沙箱白名单、超长分段、reply 引用原消息）、`FeishuChannelAdapter`（连接生命周期与自动重连状态）。入站渠道契约（`InboundChannelAdapter`/`InboundMessage`）与共享编排（`InboundMessageService`：去重/路由/私聊群聊分流/审计）、配置热更（`ChannelConfigLoader`/`ChannelAdminService`，`.sableos/channels.yaml`）在 `sableos-core/channel/`（依赖倒置）；新增 IM 渠道只加适配器模块，契约行为由参数化测试集（桩档 + 飞书档）钉死 |
-| `sableos-channel-wecom` | 企微智能机器人入站渠道（对称飞书）：`WeComWsClient` 长连接收消息（免公网回调）、`WeComEventNormalizer`（@ 判定/剥离）、`WeComMessageSender`（出站过沙箱、分段）、`WeComChannelAdapter`（连接生命周期与自动重连）。契约与共享编排同飞书，复用 `sableos-core/channel/` |
-| `sableos-channel-dingtalk` | 钉钉机器人入站渠道（对称飞书/企微）：`DingTalkStreamClient` Stream 长连接收消息、`DingTalkEventNormalizer`（@ 判定/剥离）、`DingTalkMessageSender`（出站过沙箱、分段）、`DingTalkChannelAdapter`（断线自动重连）。契约与共享编排同飞书/企微，复用 `sableos-core/channel/` |
-| `sableos-web` | 核心能力五：`WebServer`、6 个 `ApiController`、`GlobalExceptionHandler`、OpenAPI 文档（025 起含 `/api/v1/personas` 人格库 5 端点与 `/api/v1/agents/import-preview`、`/api/v1/agents/import` 导入端点） |
+| `sableos-channel-feishu` | **规划** · 飞书 IM 入站渠道（017）：官方 `oapi-sdk` 长连接接收 `im.message.receive_v1` 事件（免公网回调、免验签）、`FeishuEventNormalizer`（@ 机器人判定与剥离、非文本识别）、`FeishuMessageSender`（出站过沙箱白名单、超长分段、reply 引用原消息）、`FeishuChannelAdapter`（连接生命周期与自动重连状态）。入站渠道契约（`InboundChannelAdapter`/`InboundMessage`）与共享编排（`InboundMessageService`：去重/路由/私聊群聊分流/审计）、配置热更（`ChannelConfigLoader`/`ChannelAdminService`，`.sableos/channels.yaml`）在 `sableos-core/channel/`（依赖倒置）；新增 IM 渠道只加适配器模块，契约行为由参数化测试集（桩档 + 飞书档）钉死 |
+| `sableos-channel-wecom` | **规划** · 企微智能机器人入站渠道（对称飞书）：`WeComWsClient` 长连接收消息（免公网回调）、`WeComEventNormalizer`（@ 判定/剥离）、`WeComMessageSender`（出站过沙箱、分段）、`WeComChannelAdapter`（连接生命周期与自动重连）。契约与共享编排同飞书，复用 `sableos-core/channel/` |
+| `sableos-channel-dingtalk` | **规划** · 钉钉机器人入站渠道（对称飞书/企微）：`DingTalkStreamClient` Stream 长连接收消息、`DingTalkEventNormalizer`（@ 判定/剥离）、`DingTalkMessageSender`（出站过沙箱、分段）、`DingTalkChannelAdapter`（断线自动重连）。契约与共享编排同飞书/企微，复用 `sableos-core/channel/` |
+| `sableos-web` | REST、SSE、OpenAPI、异常处理及同进程管理台 |
 | `sableos-storage` | 持久化层：SQLite、`SessionRepository`、`ToolInvocationRepository`、`LlmCallRepository` |
-| `sableos-cli` | 命令行入口：Picocli 主入口、13 个子命令、`ConfigLoader`（025 起加 `agent import` 子命令） |
+| `sableos-cli` | Picocli 命令与运行时装配，包含 `run` 和 `eval`。尚无 `agent import` |
 | `sableos-boot` | Spring Boot 启动模块：主类、自动配置、依赖聚合 |
 
-模块之间通过接口解耦。扩展阶段加新 Channel 或新 Tool 实现只加新模块不改 core，所有 Channel 模块底层都调 `sableos-web` 的 Agent 接口。
+四层架构中的执行路径以第 2 章为准。新增企业渠道、知识库和人格库时按依赖倒置扩展。表中这五个模块的职责为设计目标。
 
 打包：
 
@@ -722,7 +745,7 @@ mvn clean package
 
 配合运行时注册（11.3 的改造点在核心阶段就立好），新增 Agent 无需重启。
 
-### 11.3 扩展阶段：`/api/v1/agents` + 一句话生成 + 实时监听 + 文件浏览器
+### 11.3 已交付的动态管理、生成、监听与文件浏览
 
 业务系统 / 运营要完全通过 API 或页面管理、不摸文件系统。对外只有**一类资源——Agent**（一个目录）。`AgentLifecycleService`（在 26 节已有的 `AgentApiController` 上扩展）：
 
@@ -801,7 +824,7 @@ mvn clean package
 
 涉及 Agent 目录脚本（`shell` 跑捆绑脚本 + 沙箱信任边界）+ 能力二（ReAct）+ 能力三（Memory）+ 定时任务 + 内置 `NotifyTools`。
 
-## 13. 实施节奏（4 周）
+## 13. 初期实施节奏（历史计划）
 
 实施按需求文档第 11 章的 4 周节奏组织，每周 3 小时，合计 12 小时。每周对应一组核心能力，每周末有可演示成果。
 
@@ -861,14 +884,14 @@ SableOS 技术方案核心：**JDK 21 + Spring Boot 3.x** 单体应用，自实�
 方案围绕五大核心能力展开：
 
 1. **能力一** 对接 LLM（Provider 抽象加显式 provider name 映射）
-2. **能力二** ReAct 循环（Agent 的大脑，引擎约数十行 Java）
+2. **能力二** 自研 ReAct、上下文预算、审批与故障恢复
 3. **能力三** Memory 三层记忆（统一门面，核心阶段 `MEMORY.md` 加两个内置 Tool，向量检索放扩展，接口预留升级空间）
-4. **能力四** Tool 体系（内置 9 个 Tool 加 Plugin Tool 三档接入，主推 `AGENT.md` 目录 加 MCP 零代码，`NotifyTools` 对称补上出站通知能力，核心阶段 Tool 相关三合一为一个模块）
-5. **能力五** Web Service（REST API 六类操作核心 11 个端点，业务系统集成的唯一通道）
+4. **能力四** 28 个内置工具、业务扩展、MCP 与本地动作白名单
+5. **能力五** REST、SSE 与同进程管理台
 
-五大能力加支撑模块是**底座**（第一部分），本身不是某个具体的业务 Agent。真正定义一个业务 Agent 靠的是 Skill（做什么）加 Profile（怎么跑），核心阶段手动改文件，扩展阶段统一到 `POST /api/v1/agents` 一个入口（第二部分，第 11 章）——这条边界线是这版技术方案跟早期版本最大的结构性调整。
+Agent 定义可由文件、API 或管理台维护。运行详情、部署约束和对外能力以第 2、7、10 章为准。
 
-实施按 4 周组织每周 3 小时：第一周对接 LLM + ReAct，第二周 Memory + Tool，第三周 Web Service，第四周多 Agent 演示 + 定时任务 + 工程化收尾。每周末有可演示成果，第四周末跑通三个验收 demo（每日天气、每日科技日报、每日 GitHub 日报），覆盖 Skill 渐进式披露的 L1/L2/L3 与能力复用。
+第 13 章为初始教学节奏。三个业务示例和当前外部验收状态见[业务示例](../examples/lesson31/README.md)与[发布清单](../specs/060-single-node-release/acceptance-report.md)。
 
 **存储选型：** 核心阶段 SQLite + `MEMORY.md` + 关键词检索跑通最短链路，向量检索放扩展（LanceDB Java GA、pgvector、JVector 三选一），`MemoryService` 接口预留升级空间。
 

@@ -308,7 +308,7 @@ function openSession(): void {
           </div>
 
           <p class="command-note">
-            {{ t('后端不提供会话列表接口。会话入口仅支持 ID 打开、最近访问与本页新建。') }}
+            {{ t('在此按 ID 打开会话，或前往会话页搜索和筛选历史记录。') }}
           </p>
         </div>
       </aside>

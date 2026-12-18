@@ -1,14 +1,14 @@
 # SableOS 需求文档
 
 > 本文档定义 SableOS 项目的功能需求和非功能需求，作为后续技术方案设计、研发实施、测试验收的依据。本文档回答 **What**，不回答 **How**，How 在后续的技术方案中展开。前置阅读《项目篇 SableOS 业界调研》，本文档基于调研得出的领域判断，不重复论证企业 Agent OS 领域的现状。
-
----
+>
+> 本文保留初始需求与里程碑。v0.2.0 的实现范围见[技术方案](TechnicalSolution.md)，优先级和验收证据见 [060 清单](../specs/060-single-node-release/acceptance-report.md)。第 13 章列出长期验收标准。
 
 ## 1. 项目概述
 
 ### 1.1 SableOS 是什么
 
-SableOS 是基于 Java 实现的面向企业场景的 **Agent OS**。它装在企业自己的 K8s 或服务器上，作为统一底座，在底座上跑各种业务 Agent（运维助手、客服助手、HR 助手、销售助手、知识管理助手等），共享一套渠道接入、模型路由、工具调用、记忆系统、沙箱执行能力。数据完全留在企业自己的基础设施，不锁任何云生态。
+SableOS 是基于 Java 实现的面向企业场景的 **Agent OS**。它装在企业自己的 K8s 或服务器上，作为统一底座，在底座上跑各种业务 Agent（运维助手、客服助手、HR 助手、销售助手、知识管理助手等），共享一套渠道接入、模型路由、工具调用、记忆系统、沙箱执行能力。工作区和数据存储由部署方管理。使用外部模型、MCP 或通知服务时，相关数据会发送到配置的服务端。
 
 业界已经有开源 Agent 项目把这套设计验证过（OpenClaw 用 Node.js，Hermes Agent 用 Python），但 Java 生态没有任何项目把"Agent OS"作为定位。Java 是大量企业现有后端的事实标准技术栈，Spring AI Alibaba 已经把底层 LLM 调用解决了，缺的就是上面那一层"Agent OS"。SableOS 填这个位置。
 
@@ -280,7 +280,7 @@ Provider 是 LLM 调用的统一抽象。所有 LLM 调用通过 Provider 接口
 - `API key`
 - `可选的 base URL`
 
-**核心阶段不做**：fallback 和 hedge racing。Provider 故障时直接报错给 Agent；成本透明只做基础版（每次 LLM 调用记录 token 使用量、Provider、模型落到日志）。
+v0.2.0 将模型调用和用量写入 `llm_calls`，`run --cost` 可按配置估算费用。
 
 ### 5.4 ReAct 循环（核心能力二：Agent 大脑）
 
@@ -305,7 +305,7 @@ ReAct 循环是 Agent 的核心工作机制，也是 SableOS 最关键的一段�
 - 最大迭代次数可在 Profile 里覆盖
 - 每次 LLM 调用和 Tool 调用都记录结构化日志
 
-**核心阶段不做**：Tool 调用并行、上下文动态压缩、Agent 间任务委托。
+v0.2.0 已支持只读工具有界并行、上下文预算和摘要、同 Agent 的受控工单委派。跨 Agent 与异步委派默认关闭。
 
 ### 5.5 Memory 三层记忆（核心能力三：让 Agent 记得住）
 
@@ -326,7 +326,7 @@ ReAct 循环是 Agent 的核心工作机制，也是 SableOS 最关键的一段�
 - Agent 启动时 MEMORY.md 整个文件作为长期上下文注入到 system prompt
 - 文件超过 4000 字时简单截断（扩展阶段做压缩）
 
-**核心阶段不做**：自动从对话中抽取事实、语义检索（用关键词匹配）、情景记忆、Memory Wiki、矛盾检测。
+v0.2.0 可按部署与 Agent 两级配置生成记忆候选，人工确认后才写入正式记忆。情景记忆、Memory Wiki 与矛盾检测仍属规划。
 
 **用户核心体验**：用 SableOS 一段时间后，Agent 自然会记住用户的偏好、项目信息、关键决策，下一次对话不需要重新解释。这是 Agent OS 区别于 chatbot 的核心体验。
 
@@ -387,7 +387,7 @@ Channel 是 Agent 对外的消息接入入口，主要解决"消息进来、响�
 
 Web Service 是 SableOS 的对外完整门面，业务系统通过 REST API 接入 SableOS 的所有能力。这是 SableOS 区别于偏个人定位的 OpenClaw、Hermes 的关键能力。
 
-#### 核心阶段 10 个关键端点
+#### 初始端点示例（当前接口以 `/v3/api-docs` 为准）
 
 | 类别 | 端点 | 说明 |
 | ------ | ------ | ------ |
@@ -407,7 +407,7 @@ Web Service 是 SableOS 的对外完整门面，业务系统通过 REST API 接�
 
 Profile 的 show/reload/create/update/delete；Memory 的 append/clear/search；Tool describe 和调用历史查询；LLM call 历史、token 统计；Webhook 触发、流式 SSE 响应；Prometheus metrics、OpenAPI spec。
 
-**核心阶段不做**：认证机制（无认证假设内网）、流式响应 SSE、WebSocket、RBAC 权限。
+v0.2.0 已提供运行事件 SSE 和部分接口的身份校验。会话及运行需要认证，管理接口需额外的网络访问控制。完整 RBAC 仍在规划。
 
 #### 业务系统集成场景
 
@@ -436,7 +436,7 @@ Session 是用户和 Agent 一次对话的上下文容器，包含起止时间�
 
 ### 5.11 命令行工具
 
-核心阶段实现 **12 个命令**：
+v0.2.0 有 **14 个叶命令**：
 
 | 类别 | 命令 | 说明 |
 | ------ | ------ | ------ |
@@ -444,7 +444,9 @@ Session 是用户和 Agent 一次对话的上下文容器，包含起止时间�
 | 启动和状态 | `sableos status` | 查看配置和运行状态 |
 | 启动和状态 | `sableos chat [--profile <name>]` | 交互对话 |
 | 启动和状态 | `sableos serve` | 启动 HTTP API 服务 |
-| 启动和状态 | `sableos gateway` | 启动多渠道守护进程 |
+| 启动和状态 | `sableos gateway` | 启动 Web 与调度上下文，IM 入站预留 |
+| 执行 | `sableos run` | 单次执行、恢复和费用估算 |
+| 评测 | `sableos eval` | 固定用例与基线对照 |
 | Profile 管理 | `sableos profile list` | 列出所有 Profile |
 | Profile 管理 | `sableos profile create <name>` | 创建新 Profile |
 | Profile 管理 | `sableos profile show <name>` | 查看 Profile 详情 |
@@ -681,7 +683,7 @@ Session 超时无消息 → 结束，对话历史归档可查
 | `duration_ms` | BIGINT | 调用耗时（毫秒） |
 | `created_at` | TIMESTAMP | 调用时间 |
 
-## 11. 里程碑规划
+## 11. 里程碑规划（原始课件排期）
 
 SableOS 核心功能的实施按 **4 周节奏**组织，每周 3 小时，合计 12 小时。
 
@@ -735,12 +737,12 @@ SableOS 核心功能的实施按 **4 周节奏**组织，每周 3 小时，合�
 | **定位被误读的风险** | 社区可能问"核心阶段跟 OpenClaw、Hermes 有什么区别" | 文档明确说明核心阶段是地基，差异化是终局，不包装成完整企业级 Agent OS |
 | **生态关系风险** | SableOS 和 OpenClaw、Hermes 的关系 | 通过 markdown + frontmatter 的目录形态互通，生态互补不竞争；OpenClaw 偏个人、Hermes 偏小团队、SableOS 定位企业 |
 
-### 未决事项
+### 决策跟踪
 
 | 事项 | 说明 | 决议时间 |
 | ------ | ------ | --------- |
-| Provider 抽象接口设计 | 直接用 Spring AI `ChatClient`，还是在 `ChatClient` 之上加一层 SableOS 自己的抽象 | 技术方案阶段 |
-| 底层存储选 SQLite 还是 H2 | SQLite 是嵌入式 C 实现，H2 是纯 Java | 技术方案阶段 |
+| Provider 抽象接口设计 | 由 ProviderService 显式映射模型，禁用自动工具执行 | 已实现 |
+| 底层存储选 SQLite 还是 H2 | 默认 SQLite，另提供 PostgreSQL 迁移 | 已实现 |
 | Bootstrap 文件加载顺序和优先级 | AGENTS.md、SOUL.md、USER.md 怎么组合进系统提示词 | 技术方案阶段 |
 | GraalVM Native Image 引入时机 | 核心阶段还是扩展阶段 | 核心阶段结束后 |
 
@@ -748,21 +750,21 @@ SableOS 核心功能的实施按 **4 周节奏**组织，每周 3 小时，合�
 
 ### 功能验收
 
-核心功能（第 5 章）全部完成，每个功能模块至少有一个端到端测试用例覆盖：
+以下为覆盖目标。各项进度见对应规格与 060 发布清单。
 
-- [ ] `sableos init` 工作区初始化
-- [ ] Profile 配置和管理（支持多 Profile 并存）
-- [ ] Provider 抽象（至少跑通 DeepSeek 和 Kimi 两个）
-- [ ] ReAct 循环（多轮 Tool 调用、正确累积消息历史、达到最大迭代次数时正确终止）
-- [ ] Memory 长期记忆（save_memory 写入、recall_memory 关键词检索、启动时注入 system prompt）
-- [ ] 内置 Tool（文件、HTTP、Shell、save_memory、recall_memory、notify）
-- [ ] Plugin Tool 接入（方式一零代码 Agent 目录 + MCP 跑通；方式三 @Tool 注解示例跑通）
-- [ ] MCP Client 集成、CLI Channel
-- [ ] 定时任务 `AgentScheduler`（第三触发源，cron 到点自动触发，跟 CLI/Web Service 复用同一条 `AgentService` 链路）
-- [ ] Web Service 核心 10 个 REST 端点全部跑通
-- [ ] Session 持久化（SQLite，跨重启恢复）
-- [ ] 12 个命令行工具
-- [ ] 配置与密钥加载
+- `sableos init` 工作区初始化
+- Profile 配置和管理（支持多 Profile 并存）
+- Provider 抽象（至少跑通 DeepSeek 和 Kimi 两个）
+- ReAct 循环（多轮 Tool 调用、正确累积消息历史、达到最大迭代次数时正确终止）
+- Memory 长期记忆（save_memory 写入、recall_memory 关键词检索、启动时注入 system prompt）
+- 内置 Tool（文件、HTTP、Shell、save_memory、recall_memory、notify）
+- Plugin Tool 接入（方式一零代码 Agent 目录 + MCP 跑通；方式三 @Tool 注解示例跑通）
+- MCP Client 集成、CLI Channel
+- 定时任务 `AgentScheduler`（第三触发源，cron 到点自动触发，跟 CLI/Web Service 复用同一条 `AgentService` 链路）
+- REST 与 SSE 接口、认证与审计查询
+- Session 持久化（SQLite，跨重启恢复）
+- 14 个 CLI 叶命令
+- 配置与密钥加载
 
 ### 性能验收
 
@@ -779,16 +781,9 @@ SableOS 核心功能的实施按 **4 周节奏**组织，每周 3 小时，合�
 - 命令行工具有清晰的帮助和错误提示
 - 项目主页可访问，讲清楚 SableOS 是什么、怎么快速开始
 
-### 场景验收（两个 Demo）
+### 场景验收（三个业务 Agent）
 
-早期按"一个 Demo 验证一个能力"拆了五个 Demo，但真实场景从来不是单一能力独立跑的——一个能打动人的 Agent，一定是多个能力叠在一起、自己到点跑起来的。改成两个**每日自动运行**的端到端 Demo，每个 Demo 横向串起多个核心能力，两个 Demo 加起来覆盖全部五大核心能力加定时任务这个第三触发源。两个 Demo 跑通是核心功能发布的**硬条件**：
-
-| Demo | 验证能力 | 场景描述 | 验收标准 |
-| ------ | --------- | --------- | --------- |
-| **Demo 一：每日天气** | 能力一+二（LLM + ReAct）、能力四（内置 HTTP Tool）、定时任务（`AgentScheduler`） | 每天早上到点自动查天气、生成穿搭建议，推送到企业 IM 群 | 不需要人工触发，到点自动跑完整 ReAct 循环；查天气和推送各一次 HTTP 调用，都过 Sandbox 域名白名单且都写入 `tool_invocations`；`GET /api/v1/sessions/{id}` 能查到这次自动触发的完整对话记录 |
-| **Demo 二：每日科技日报** | 能力四（Plugin Tool 方式一 Agent 目录零代码 + 方式二 MCP）、能力三（Memory）、定时任务（`AgentScheduler`） | 每天到点自动汇总当日科技新闻并推送，且日报内容会体现用户之前说过的关注方向（比如"更关注 AI 和芯片"） | 业务方全程不写 Java 代码，只写 `AGENT.md`（含 `schedules` 字段）并在 Agent `skills/` 绑定公共 Skill，再配置 `mcp_servers.yaml`；prompt 只出现 Skill 元数据，模型按需读取正文并完成日报 |
-
-两个 Demo 都是"钟推"（`AgentScheduler` 到点自动触发），但都要能同时支持"人推"手动补跑一次做验证（`sableos chat` 或 `POST /agents/{name}/invoke`），验证同一个 Agent 不管从哪个入口触发，走的都是同一条 `AgentService` 链路。
+[第 31 节示例](../examples/lesson31/README.md)覆盖每日天气、科技日报、GitHub 简报。每个 Agent 都应支持手动补跑和 cron 定时触发。核对工具调用的白名单判定、模型及工具审计、会话历史和投递结果。正式渠道按 [016](../specs/016-lesson31-demos/spec.md) 要求连续两个自然日留证，独立使用者另做 30 分钟部署演练。以上外部验收单独跟进。
 
 ## 14. 总结
 
