@@ -250,7 +250,7 @@ onMounted(() => {
           <span class="sidebar__footer-mark" aria-hidden="true" />
           <div class="sidebar__footer-copy">
             <span>CORE STAGE</span>
-            <span>{{ t('内网 · 无认证') }}</span>
+            <span>{{ t('单机运行时') }}</span>
           </div>
         </div>
       </aside>

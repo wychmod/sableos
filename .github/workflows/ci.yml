@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/release-*']
     paths-ignore:
       - 'website/**'
       - 'design/**'
@@ -65,6 +65,36 @@ jobs:
             exit "$code"
           fi
 
+      - name: Stage verified single-node package
+        run: |
+          mkdir -p dist
+          cp sableos-boot/target/sableos-boot-*.jar examples/quickstart/verify.py dist/
+          cd dist
+          sha256sum *.jar verify.py > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: single-node
+          path: dist/
+          if-no-files-found: error
+
+  deployment:
+    name: Clean install and offline end-to-end
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v5
+        with:
+          name: single-node
+      - name: Verify artifact without source checkout
+        run: |
+          sha256sum -c SHA256SUMS
+          python3 verify.py sableos-boot-*.jar
+
   # 008：白名单规则与存储行为必须三平台一致（Windows 路径分隔符 / 盘符、macOS 大小写）。
   # 只跑聚焦测试，全量门禁仍由上面的 Ubuntu job 承担，避免 macOS runner 拖慢流水线。
   sandbox-compat:
@@ -91,7 +121,7 @@ jobs:
         shell: bash
         run: >-
           mvn -B -pl sableos-core,sableos-storage,sableos-tool,sableos-web -am test
-          -Dtest='WhitelistRulesTest,WhitelistPolicyRefreshTest,WhitelistSandboxTest,SandboxWhitelistAdminTest,SandboxWhitelistEntryRepositoryTest,JpaSandboxWhitelistStoreTest,SandboxWhitelistSeedTest,SandboxWhitelistControllerTest'
+          -Dtest='WhitelistRulesTest,WhitelistPolicyRefreshTest,WhitelistSandboxTest,SandboxWhitelistAdminTest,SandboxWhitelistEntryRepositoryTest,JpaSandboxWhitelistStoreTest,SandboxWhitelistSeedTest,SandboxWhitelistControllerTest,ShellToolsLaunchTest,ShellToolsOutputPublisherTest'
           -Dsurefire.failIfNoSpecifiedTests=false
           -Dspotless.check.skip=true -Dcheckstyle.skip=true -Dpmd.skip=true
           -Dspotbugs.skip=true -Denforcer.skip=true

@@ -21,9 +21,9 @@ import picocli.CommandLine.Spec;
 /**
  * SableOS 命令行主入口（技术方案 §8.7）：整个程序的 {@code main}，纯 Picocli、不含 Spring。
  *
- * <p>核心阶段 12 个子命令（§8.7 展开口径）：三种运行模式 chat/serve/gateway，查看类 status / profile list·create·show·delete
- * / provider list / tool list / session list，起项目 init。轻命令零 Spring 秒回，重命令（chat/serve/gateway）在各自
- * {@code run()} 内自启动 {@link SableOsRuntime}。
+ * <p>14 个叶命令（§8.7 展开口径）：三种运行模式 chat/serve/gateway，查看类 status / profile list·create·show·delete /
+ * provider list / tool list / session list，起项目 init，单次运行 run 与评测 eval。轻命令零 Spring
+ * 秒回，重命令（chat/serve/gateway/run/eval）在各自 {@code run()} 内自启动 {@link SableOsRuntime}。
  *
  * <p>可执行 fat JAR 由 sableos-boot 产出，其 {@code mainClass} 即本类（AGENTS.md「boot 产出 fat JAR」不变）。
  */

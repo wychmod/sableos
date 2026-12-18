@@ -3,6 +3,7 @@ package com.sableos.cli.command;
 import com.sableos.channel.cli.CliChannel;
 import com.sableos.channel.cli.CliChatOptions;
 import com.sableos.cli.SableOsRuntime;
+import com.sableos.core.profile.ProfileRegistry;
 import com.sableos.core.terminal.TerminalInputArbiter;
 import com.sableos.core.terminal.TerminalRenderMode;
 import java.util.List;
@@ -11,7 +12,10 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import picocli.CommandLine.Command;
+import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
+import picocli.CommandLine.ParameterException;
+import picocli.CommandLine.Spec;
 
 /**
  * 重命令：自启动完整运行时后进入交互对话（课件骨架 + oryxos {@code ChatCommand} 同构）。
@@ -21,6 +25,8 @@ import picocli.CommandLine.Option;
  */
 @Command(name = "chat", description = "在终端里和 Agent 交互式对话", mixinStandardHelpOptions = true)
 public class ChatCommand implements Runnable {
+
+  @Spec private CommandSpec spec;
 
   @Option(names = "--profile", defaultValue = "default", description = "使用的 Agent（Profile 名）")
   String profileName;
@@ -79,6 +85,14 @@ public class ChatCommand implements Runnable {
             .web(WebApplicationType.NONE)
             .bannerMode(Banner.Mode.OFF)
             .run()) {
+      // --session 与 --select 由实际选中的会话决定 Agent，不能校验默认名。
+      if (!select
+          && sessionId == null
+          && !context.getBean(ProfileRegistry.class).exists(profileName)) {
+        throw new ParameterException(
+            spec.commandLine(),
+            "Agent 未注册。请检查 --profile、.sableos/agents/<name>/AGENT.md 和 Provider 配置。");
+      }
       context
           .getBean(CliChannel.class)
           .run(options, context.getBean(TerminalInputArbiter.class), System.out);

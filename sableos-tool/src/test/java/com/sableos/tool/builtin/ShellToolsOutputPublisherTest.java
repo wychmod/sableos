@@ -89,10 +89,10 @@ class ShellToolsOutputPublisherTest {
     RecordingPublisher publisher = new RecordingPublisher(10);
     String output;
     try (ToolOutputContext.Scope ignored = ToolOutputContext.open(publisher)) {
-      output = tools.shell("sh", List.of("-c", "echo hello"));
-      if (WINDOWS) {
-        output = tools.shell("cmd", List.of("/c", "echo hello"));
-      }
+      output =
+          WINDOWS
+              ? tools.shell("cmd", List.of("/c", "echo hello"))
+              : tools.shell("sh", List.of("-c", "echo hello"));
     }
     var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(output);
     assertThat(json.fieldNames())

@@ -12,7 +12,7 @@
 
 ```powershell
 mvn -B clean verify
-$jar = (Resolve-Path 'sableos-boot/target/sableos-boot-0.1.0-SNAPSHOT.jar').Path
+$jar = (Resolve-Path 'sableos-boot/target/sableos-boot-0.2.0.jar').Path
 $demos = (Resolve-Path 'examples/lesson31').Path
 $workspace = Join-Path $env:TEMP 'sableos-lesson31-demo'
 python "$demos/prepare.py" $workspace
@@ -22,10 +22,12 @@ python "$demos/prepare.py" $workspace
 
 ```powershell
 Set-Location $workspace
+$env:SABLEOS_SECURITY_TOKENS_0_ID = "demo"
+$env:SABLEOS_SECURITY_TOKENS_0_TOKEN = python -c "import secrets; print(secrets.token_hex(24))"
 java -jar $jar serve
 ```
 
-服务绑定在回环地址，默认端口为 8080。MCP 只注册固定的无参数 `github_daily`。Python 使用已有解释器和标准库，只访问 `api.github.com`。工作区模板无需允许通用 Shell。GitHub Search 以创建时间和星标近似统计新项目。匿名请求受 GitHub 限流，可通过运行环境的 `SABLEOS_GITHUB_TOKEN` 提供 API 凭证。
+启动前将本次生成的令牌保存在本地，在管理台「访问令牌」填入原值。请勿将令牌提交到仓库或发给他人。服务绑定在回环地址，默认端口为 8080。MCP 只注册固定的无参数 `github_daily`。Python 使用已有解释器和标准库，只访问 `api.github.com`。工作区模板无需允许通用 Shell。GitHub Search 以创建时间和星标近似统计新项目。匿名请求受 GitHub 限流，可通过运行环境的 `SABLEOS_GITHUB_TOKEN` 提供 API 凭证。
 
 ## 2. 录入天气与通知渠道
 

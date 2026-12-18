@@ -95,7 +95,7 @@ export const en: Record<string, string> = {
   '打开导航': 'Open navigation',
   'SableOS 管理台首页': 'SableOS admin home',
   '版本 —': 'Version —',
-  '内网 · 无认证': 'LAN · no auth',
+  '单机运行时': 'Single-node runtime',
   '最后刷新 {time}': 'Last refreshed {time}',
   '刷新系统状态': 'Refresh system status',
   '刷新未完全成功，请查看诊断信息': 'Refresh did not fully succeed - check diagnostics',

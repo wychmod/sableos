@@ -664,13 +664,17 @@ public class CliChannel {
         out.println("不能同时新开并指定会话。");
         return null;
       }
-      return sessionManager
-          .get(sessionId)
-          .orElseGet(
-              () -> {
-                out.println("会话不存在: " + sessionId);
-                return null;
-              });
+      Session existing = sessionManager.get(sessionId).orElse(null);
+      if (existing == null) {
+        out.println("会话不存在: " + sessionId);
+        return null;
+      }
+      if (dependencies.profileRegistry() != null
+          && dependencies.profileRegistry().get(existing.profileName()) == null) {
+        out.println("会话对应的 Agent 未注册，请检查 AGENT.md 和 Provider 配置。");
+        return null;
+      }
+      return existing;
     }
     OpenIntent intent = startNew ? OpenIntent.NEW : OpenIntent.USAGE;
     return sessionManager.open(TraceContext.CHANNEL_CLI, userId, profileName, intent);

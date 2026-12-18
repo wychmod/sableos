@@ -34,6 +34,7 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,24 @@ class CliCompletionAndShortcutAuthzTest {
   private final ToolAuthorizationService authorization = mock(ToolAuthorizationService.class);
   private final ToolInvocationAuditor auditor = mock(ToolInvocationAuditor.class);
   private final ProfileRegistry profiles = mock(ProfileRegistry.class);
+
+  @Test
+  @DisplayName("恢复历史会话时 Agent 已撤销，不能显示已连接")
+  void missingAgentCannotResumeSession() {
+    Session session = new Session("cli:user-a:deleted", "deleted", "cli", "user-a");
+    when(sessionManager.get(session.id())).thenReturn(Optional.of(session));
+    CliChannel channel =
+        new CliChannel(
+            agentService,
+            sessionManager,
+            new CliChannelDependencies(
+                null, null, null, null, profiles, auditor, Principal.ANONYMOUS));
+    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+    try (PrintStream out = new PrintStream(buffer, true, StandardCharsets.UTF_8)) {
+      assertThat(channel.openConversation("default", "user-a", false, session.id(), out)).isNull();
+    }
+    assertThat(buffer.toString(StandardCharsets.UTF_8)).contains("未注册").doesNotContain("已连接");
+  }
 
   @Test
   @DisplayName("显式键入未授权 /run-shell：拒绝、审计 DENIED、零次引擎调用")

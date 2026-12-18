@@ -145,6 +145,11 @@ class ShellToolsLaunchTest {
     @Override
     public Process start(List<String> command, Path directory) throws IOException {
       counter.incrementAndGet();
+      // Windows 的 echo 是 cmd 内建命令。仅在测试启动器内映射这个固定用例，策略仍校验原始参数。
+      if (WINDOWS && command.equals(List.of("echo", "hello", "there"))) {
+        return ShellTools.defaultLauncher()
+            .start(List.of("cmd", "/d", "/c", "echo hello there"), directory);
+      }
       return ShellTools.defaultLauncher().start(command, directory);
     }
 
