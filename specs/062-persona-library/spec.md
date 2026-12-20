@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-20
 
-**Status**: Draft
+**Status**: Implemented
 
 **模块**: `sableos-persona`（parent POM 第 10 个模块）
 
@@ -208,18 +208,18 @@ recommended_settings:
 
 | 用例 | 优先级与类型 | 需求追溯 | 前置与测试数据 | 执行步骤 | 通过判据 | 实跑状态 |
 | --- | --- | --- | --- | --- | --- | --- |
-| TC-062-01 · 12 个内置预设加载与检索 | P1 / 契约、启动 | FR-001、FR-002、FR-003、SC-001 | 隔离空 `.sableos/` | 启动校验预设数、Schema 合法性，按 `source`/`category`/`keyword` 查询 | 12 项全部 `BUILTIN` + `readonly=true`，过滤精确，排序稳定，非法预设启动期快速失败 | 待实现 |
-| TC-062-02 · 自定义 CRUD 与只读保护 | P1 / 权限、持久化 | FR-004、FR-005、SC-002 | 临时工作区 + 两套测试上下文模拟重启 | 创建→读取→更新→重启读回→尝试改删内置→删除自定义 | 自定义跨重启完整保留，内置改删返回 `BUILTIN_READONLY`，`enforced` 未认证 `401` | 待实现 |
-| TC-062-03 · 路径穿越、软链与凭据拦截 | P1 / 安全、边界 | FR-006、SC-002 | 构造 `../x`、`/etc/x`、`C:\x`、大小写撞内置名、外部 symlink、含 `api-key` frontmatter、超 256 KiB | 依次提交创建/读取/删除 | 全部拒绝并返回明确错误码，目录外零文件读写 | 待实现 |
-| TC-062-04 · Copy-in 预览、实例化与解耦 | P1 / 核心链路 | FR-007、FR-008、SC-003 | 已注册 mock Provider，新建自定义人格 `p-custom` | `previewOnly=true` 核对未落盘→实例化 `a-from-p`→记录 SHA-256→修改并删除 `p-custom`→重载并运行 `a-from-p`→同名再实例化 | 预览零写盘；`a-from-p` 成功注册并可运行；源修改/删除后哈希与行为不变；重复实例化返回 `409` | 待实现 |
-| TC-062-05 · CLI 与管理台端到端 | P2 / UI、集成 | FR-009、FR-010、SC-004 | 隔离实例 + Playwright | 跑 CLI 四命令与 `--persona`；浏览器验证列表/过滤/CRUD/预览创建/EN-ZH 切换 | 零 HTTP >= 400 错误，无 `v-html`，三端结果一致 | 待实现 |
+| TC-062-01 · 12 个内置预设加载与检索 | P1 / 契约、启动 | FR-001、FR-002、FR-003、SC-001 | 隔离空 `.sableos/` | 启动校验预设数、Schema 合法性，按 `source`/`category`/`keyword` 查询 | 12 项全部 `BUILTIN` + `readonly=true`，过滤精确，排序稳定，非法预设启动期快速失败 | 已通过（`PersonaIT` + 预设/服务单测） |
+| TC-062-02 · 自定义 CRUD 与只读保护 | P1 / 权限、持久化 | FR-004、FR-005、SC-002 | 临时工作区 + 两套测试上下文模拟重启 | 创建→读取→更新→重启读回→尝试改删内置→删除自定义 | 自定义跨重启完整保留，内置改删返回 `BUILTIN_READONLY`，`enforced` 未认证 `401` | 已通过（`PersonaIT`） |
+| TC-062-03 · 路径穿越、软链与凭据拦截 | P1 / 安全、边界 | FR-006、SC-002 | 构造 `../x`、`/etc/x`、`C:\x`、大小写撞内置名、外部 symlink、含 `api-key` frontmatter、超 256 KiB | 依次提交创建/读取/删除 | 全部拒绝并返回明确错误码，目录外零文件读写 | 已通过（`PersonaIT` + 边界单测） |
+| TC-062-04 · Copy-in 预览、实例化与解耦 | P1 / 核心链路 | FR-007、FR-008、SC-003 | 已注册 mock Provider，新建自定义人格 `p-custom` | `previewOnly=true` 核对未落盘→实例化 `a-from-p`→记录 SHA-256→修改并删除 `p-custom`→重载并运行 `a-from-p`→同名再实例化 | 预览零写盘；`a-from-p` 成功注册并可运行；源修改/删除后哈希与行为不变；重复实例化返回 `409` | 已通过（`PersonaIT`） |
+| TC-062-05 · CLI 与管理台端到端 | P2 / UI、集成 | FR-009、FR-010、SC-004 | 隔离实例 + Playwright | 跑 CLI 四命令与 `--persona`；浏览器验证列表/过滤/CRUD/预览创建/EN-ZH 切换 | 零 HTTP >= 400 错误，无 `v-html`，三端结果一致 | 已通过（真实 CLI + Chrome；浅色主题因全站无切换入口未验证） |
 
 ### 完成检查表
 
-- [ ] **H0 开工与依赖** 核对 parent POM、宪章 I/V/VIII、`AgentLoader`/`AgentStore` 复用点，确认无 Flyway 迁移。
-- [ ] **H1 设计保真** 核对 copy-in 语义、12 个内置预设、REST/CLI/管理台契约。
-- [ ] **H2 跨功能回归** 回归 `AgentLoader*`、`AgentStore*`、`AgentLifecycleServiceTest`、`ArchitectureTest`。
-- [ ] **H3 依赖核实** 确认无新增不必要的第三方依赖（复用 SnakeYAML / Spring Web）。
-- [ ] **H4 全局不变量** 核对无 `synchronized` 阻塞 IO、CRLF 净化字面形态、5 字段响应信封、无明文密钥落盘。
-- [ ] **H5 实现质量** `mvn -B clean verify` 全绿（含 Spotless/Checkstyle/PMD-P3C/SpotBugs），管理台 `npm ci && npm run build` 产物入库。
-- [ ] **H6 验收与留证** 补齐 `acceptance-report.md`、`TEST-*.xml` 实跑计数、浏览器留证与提交记录。
+- [x] **H0 开工与依赖** 核对 parent POM、宪章 I/V/VIII、`AgentLoader`/`AgentStore` 复用点，确认无 Flyway 迁移。
+- [x] **H1 设计保真** 核对 copy-in 语义、12 个内置预设、REST/CLI/管理台契约。
+- [x] **H2 跨功能回归** 回归 `AgentLoader*`、`AgentStore*`、`AgentLifecycleServiceTest`、`ArchitectureTest`。
+- [x] **H3 依赖核实** 确认无新增不必要的第三方依赖（复用 SnakeYAML / Spring Web）。
+- [x] **H4 全局不变量** 核对无 `synchronized` 阻塞 IO、CRLF 净化字面形态、5 字段响应信封、无明文密钥落盘。
+- [x] **H5 实现质量** `mvn -B clean verify` 全绿（含 Spotless/Checkstyle/PMD-P3C/SpotBugs），管理台 `npm ci && npm run build` 产物入库。
+- [x] **H6 验收与留证** 补齐 `acceptance-report.md`、`TEST-*.xml` 实跑计数、浏览器留证与提交记录。
