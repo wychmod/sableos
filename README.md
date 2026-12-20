@@ -39,7 +39,7 @@ python3 examples/quickstart/verify.py sableos-boot/target/sableos-boot-0.2.0.jar
 | 任务 | 入口与边界 |
 | --- | --- |
 | 交互与单次执行 | `chat` 交互，`run -a <name> -m <message> --output json2` 返回结构化终态。`--skill` 点名已绑定的 Skill，`--cost` 按配置估算费用，`--resume` 从符合条件的检查点恢复。 |
-| 管理与集成 | `serve` 同时提供 [/admin/](http://127.0.0.1:8080/admin/)、REST、运行事件 SSE 和 [Swagger UI](http://127.0.0.1:8080/swagger-ui.html)。`gateway` 当前同样启动 Web 和调度，未接入企业 IM。 |
+| 管理与集成 | `serve` 同时提供 [/admin/](http://127.0.0.1:8080/admin/)（含 Hook 规则 `/admin/hooks` 与运行详情 `/admin/operations`）、REST、运行事件 SSE 和 [Swagger UI](http://127.0.0.1:8080/swagger-ui.html)。`gateway` 当前同样启动 Web 和调度，未接入企业 IM。 |
 | 定时工作 | 在 `AGENT.md` 中声明 cron，按注册名引用通知渠道。管理台可试跑、启停和查看历史。见[天气、科技和 GitHub 日报](examples/lesson31/README.md)。 |
 | 审批、委派与审计 | 工具调用受授权和白名单约束，可挂起等待审批并在执行前复检。同 Agent 可委派只读工单，跨 Agent 与异步委派默认关闭。按运行、会话或 traceId 回查审计。 |
 | 回归评测 | `eval --suite evals/suite-001/questions.yaml --agent <name>` 可与基线对照。须另外配置可读测试数据的 Agent 和工作区权限，见[题库说明](evals/suite-001/README.md)。 |
@@ -67,7 +67,7 @@ Agent 决定任务和权限，Skill 提供可复用的步骤和参考资料。�
 
 ## 部署边界
 
-- 先绑定 `127.0.0.1`。默认 `enforced` 且令牌列表为空。会话和运行等受保护入口需要凭证，管理台的访问令牌保存在本机浏览器。固定控制台会话供已认证主体共享，运行归发起人。
+- 默认绑定 `127.0.0.1`（需显式配置 `SERVER_ADDRESS` 才对其他主机开放）。默认 `enforced` 且令牌列表为空。会话和运行等受保护入口需要凭证，管理台的访问令牌保存在本机浏览器。固定控制台会话供已认证主体共享，运行归发起人。
 - Agent 文件管理与白名单管理等接口需要部署层限制访问。白名单管理默认开启，可用 `SABLEOS_SANDBOX_ADMIN_ENABLED=false` 关闭。跨机访问前对整站加认证、TLS 和访问控制。应用层路径、网络、命令规则不能提供操作系统级隔离。
 - 单机升级前停服并备份工作区和数据库。PostgreSQL 有配套迁移，当前的离线发布验证使用 SQLite。依赖扫描的已记录例外见[抑制清单](config/dependency-check-suppressions.xml)。
 

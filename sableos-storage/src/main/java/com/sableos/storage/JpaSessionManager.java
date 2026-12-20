@@ -18,7 +18,6 @@ import com.sableos.core.session.SessionPage;
 import com.sableos.core.session.SessionQuery;
 import com.sableos.storage.prompt.JpaToolResultRefStore;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,6 +25,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -66,6 +66,7 @@ public class JpaSessionManager
   private static final String NO_ALLOWED_AGENT = "__none__";
 
   private final SessionRepository repository;
+  private final ReentrantLock sqliteInsertLock;
   private final ObjectMapper mapper;
   private final SessionCursorCodec cursorCodec;
 
@@ -77,11 +78,17 @@ public class JpaSessionManager
     this(repository, new SessionCursorCodec());
   }
 
+  public JpaSessionManager(SessionRepository repository, SessionCursorCodec cursorCodec) {
+    this(repository, cursorCodec, false);
+  }
+
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
       justification =
           "The repository is a shared Spring proxy, used for database access and never exposed.")
-  public JpaSessionManager(SessionRepository repository, SessionCursorCodec cursorCodec) {
+  public JpaSessionManager(
+      SessionRepository repository, SessionCursorCodec cursorCodec, boolean sqlite) {
+    this.sqliteInsertLock = sqlite ? new ReentrantLock(true) : null;
     this.repository = repository;
     this.cursorCodec = cursorCodec == null ? new SessionCursorCodec() : cursorCodec;
     // 对未知字段宽容：SessionMessage 未来增字段时，旧行回读不因多/少字段炸（forward-compat）。
@@ -176,7 +183,7 @@ public class JpaSessionManager
       return getOrCreate(channel, userId, profileName);
     }
     if (intent == OpenIntent.NEW) {
-      return openNew(channel, userId, profileName);
+      return openNew(channel, userId, profileName, null, SessionVisibility.UNPROTECTED);
     }
     String id = SessionManager.sessionId(channel, userId, profileName);
     Optional<SessionEntity> existing = repository.findById(id);
@@ -186,7 +193,7 @@ public class JpaSessionManager
     if (!STATUS_ARCHIVED.equals(existing.get().getStatus())) {
       return restore(existing.get());
     }
-    return openNew(channel, userId, profileName);
+    return openNew(channel, userId, profileName, null, SessionVisibility.UNPROTECTED);
   }
 
   @Override
@@ -200,6 +207,9 @@ public class JpaSessionManager
     SessionVisibility effective = visibility == null ? SessionVisibility.UNPROTECTED : visibility;
     if (effective == SessionVisibility.PROTECTED && blank(ownerPrincipalId)) {
       throw new IllegalArgumentException("受保护会话必须有属主");
+    }
+    if (intent == OpenIntent.NEW) {
+      return openNew(channel, userId, profileName, ownerPrincipalId, effective);
     }
     Session session = open(channel, userId, profileName, intent);
     SessionEntity entity = repository.findById(session.id()).orElseThrow();
@@ -287,17 +297,36 @@ public class JpaSessionManager
     }
   }
 
-  /** 显式新开：新标识、空历史，不改任何已有行。 */
-  private Session openNew(String channel, String userId, String profileName) {
+  /** 显式新开时一次写入空历史、可见性和属主，避免在两次提交之间暴露无属主的会话。 */
+  private Session openNew(
+      String channel,
+      String userId,
+      String profileName,
+      String ownerPrincipalId,
+      SessionVisibility visibility) {
     String id =
         SessionManager.sessionId(channel, userId, profileName, UUID.randomUUID().toString());
-    repository.insertIfAbsent(
-        id,
-        channel,
-        userId,
-        profileName,
-        Timestamp.from(SessionCursorCodec.normalizeToMillis(Instant.now())));
-    return restore(repository.findById(id).orElseThrow());
+    SessionEntity row = newActiveRow(id, channel, userId, profileName);
+    row.setVisibility(visibility.dbValue());
+    if (!blank(ownerPrincipalId)) {
+      row.setOwnerPrincipalId(ownerPrincipalId);
+    }
+    row.insertAsNew();
+    return restore(insertNewSession(row));
+  }
+
+  private SessionEntity insertNewSession(SessionEntity row) {
+    // SQLite 同时只容许一个写事务。在申请连接前排队，避免并发创建时各连接反复退避。
+    // 跨进程互斥仍由数据库保证，PostgreSQL 保留并发写入。
+    if (sqliteInsertLock == null) {
+      return repository.saveAndFlush(row);
+    }
+    sqliteInsertLock.lock();
+    try {
+      return repository.saveAndFlush(row);
+    } finally {
+      sqliteInsertLock.unlock();
+    }
   }
 
   @Override

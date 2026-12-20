@@ -33,6 +33,8 @@ const navItems = computed<NavItem[]>(() => [
   { label: t('记忆'), path: '/memory', icon: 'memory' },
   { label: t('通知渠道'), path: '/notify-channels', icon: 'bell' },
   { label: t('沙箱白名单'), path: '/sandbox-whitelist', icon: 'shield' },
+  { label: t('Hook 规则'), path: '/hooks', icon: 'terminal' },
+  { label: t('运行详情'), path: '/operations', icon: 'pulse' },
   { label: t('审计查询'), path: '/audit', icon: 'search' },
 ])
 

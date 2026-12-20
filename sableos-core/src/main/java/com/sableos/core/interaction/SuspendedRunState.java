@@ -71,10 +71,10 @@ public record SuspendedRunState(
         toolGrant);
   }
 
-  /** 从运行上下文里的授权拍下快照；null 时返回空快照。 */
+  /** 从运行上下文里的授权拍下快照；未设置显式运行授权覆盖时返回 {@code null}，恢复时保留空覆盖并按当前 Profile 派生。 */
   public static ToolGrantSnapshot snapshot(ToolGrant grant) {
     if (grant == null) {
-      return new ToolGrantSnapshot(Set.of(), Set.of(), Set.of(), Set.of());
+      return null;
     }
     return new ToolGrantSnapshot(
         grant.directTools(),

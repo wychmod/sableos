@@ -37,6 +37,8 @@ spring:
       enabled: false
 
 server:
+  # 显式配置 SERVER_ADDRESS 才对其他主机开放管理台与 API。
+  address: 127.0.0.1
   port: 8080
   servlet:
     multipart:

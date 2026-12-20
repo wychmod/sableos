@@ -29,7 +29,7 @@ def check(ok, message):
         raise RuntimeError(message)
 
 
-def verify(jar, work):
+def java_executable():
     executable = "java"
     if os.name == "nt":
         # Oracle's javapath launcher spawns a second process. Manage the JVM itself
@@ -40,7 +40,11 @@ def verify(jar, work):
         home = next(line.split("=", 1)[1].strip() for line in settings.splitlines()
                     if line.strip().startswith("java.home ="))
         executable = str(Path(home) / "bin" / "java.exe")
-    java = [executable, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8",
+    return executable
+
+
+def verify(jar, work):
+    java = [java_executable(), "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8",
             "-Dstderr.encoding=UTF-8", "-jar", str(jar)]
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))

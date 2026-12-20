@@ -487,7 +487,7 @@ Web Service 是 SableOS 的对外完整门面，业务系统通过 REST API 接�
 
 ### 7.5 认证与部署边界
 
-`sableos.security.mode=enforced` 默认要求会话和运行凭证。Agent CRUD、工作区文件、白名单等管理面仍需部署侧访问控制。首次运行请显式设置 `SERVER_ADDRESS=127.0.0.1`，无需管理白名单时设置 `SABLEOS_SANDBOX_ADMIN_ENABLED=false`。远程开放前应为整个服务配置认证代理并限制运维端点。管理台令牌会写入浏览器本地存储。模型、MCP、HTTP、通知和外部记忆服务可能接收业务数据。SSO、多租户和完整 RBAC 属于后续阶段。
+`sableos.security.mode=enforced` 默认要求会话和运行凭证。Agent CRUD、工作区文件、白名单等管理面仍需部署侧访问控制。发行默认已将 `server.address` 设为 `127.0.0.1`，仅在显式配置 `SERVER_ADDRESS` 时才对其他主机开放；无需管理白名单时设置 `SABLEOS_SANDBOX_ADMIN_ENABLED=false`。管理台已包含 `/admin/hooks`（Hook 规则管理，默认停用）与 `/admin/operations`（按 `runId` 查看恢复校验、模型费用、委派工单与 Hook 执行）。远程开放前应为整个服务配置认证代理并限制运维端点。管理台令牌会写入浏览器本地存储。模型、MCP、HTTP、通知和外部记忆服务可能接收业务数据。SSO、多租户和完整 RBAC 属于后续阶段。
 
 ### 7.6 业务系统集成场景
 

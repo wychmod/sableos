@@ -65,6 +65,18 @@ const router = createRouter({
       meta: { title: '沙箱白名单' },
     },
     {
+      path: '/operations',
+      name: 'operations',
+      component: () => import('../pages/OperationsPage.vue'),
+      meta: { title: '运行详情' },
+    },
+    {
+      path: '/hooks',
+      name: 'hooks',
+      component: () => import('../pages/HooksPage.vue'),
+      meta: { title: 'Hook 规则' },
+    },
+    {
       path: '/audit',
       name: 'audit',
       component: () => import('../pages/AuditPage.vue'),

@@ -17,7 +17,7 @@
 
 ## 2. P1 优先跟进
 
-以下项目没有完整的本版现场证据，或仍需后续实现，不作为此次单机内核的 P0 门槛。
+以下项目没有完整的本版现场证据，或仍需后续实现，不作为此次单机内核的 P0 门槛。**2026-12-20 进展**：本地可验证的 P1 项目（SQLite 并发、PostgreSQL 16、4 小时长稳、管理台 Hook/运行详情、回环默认、`suite-001@2` 离线评测与 036/037 机制复核）已完成并记入 [061 验收报告](../061-single-node-reliability/acceptance-report.md) 与 [Boot 4 迁移清单](../061-single-node-reliability/boot4-migration-checklist.md)；016 T005 与真实模型/Mem0 验收仍待外部资源。
 
 | 事项 | 完成判据 |
 | --- | --- |

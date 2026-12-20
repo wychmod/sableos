@@ -507,7 +507,10 @@ watch(refreshTick, () => {
                 <td class="mono id-cell">{{ call.id }}</td>
                 <td>
                   <div v-if="call.runId" class="value-cell">
-                    <code class="mono value-text" :title="call.runId">{{ call.runId }}</code>
+                    <RouterLink class="mono value-text" :title="t('查看运行详情')"
+                      :to="{ name: 'operations', query: { runId: call.runId } }">
+                      {{ call.runId }}
+                    </RouterLink>
                     <CopyButton :value="call.runId" :label="t('复制 runId')" />
                   </div>
                   <span v-else class="muted-cell">
@@ -590,9 +593,10 @@ watch(refreshTick, () => {
                 <td class="mono id-cell">{{ invocation.id }}</td>
                 <td>
                   <div v-if="invocation.runId" class="value-cell">
-                    <code class="mono value-text" :title="invocation.runId">
+                    <RouterLink class="mono value-text" :title="t('查看运行详情')"
+                      :to="{ name: 'operations', query: { runId: invocation.runId } }">
                       {{ invocation.runId }}
-                    </code>
+                    </RouterLink>
                     <CopyButton :value="invocation.runId" :label="t('复制 runId')" />
                   </div>
                   <span v-else class="muted-cell">

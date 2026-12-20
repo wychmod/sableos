@@ -7,12 +7,16 @@ import com.sableos.core.task.SessionTodoItem;
 import com.sableos.core.task.SessionTodoStore;
 import com.sableos.storage.StorageTestApplication;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -45,7 +49,9 @@ class JpaSessionTodoStoreTest {
         new SpringApplicationBuilder(StorageTestApplication.class)
             .web(WebApplicationType.NONE)
             .properties(
-                "spring.datasource.url=jdbc:sqlite:" + tempDir.resolve(dbName),
+                "spring.datasource.url=jdbc:sqlite:"
+                    + tempDir.resolve(dbName)
+                    + "?transaction_mode=IMMEDIATE&foreign_keys=on",
                 "spring.datasource.hikari.data-source-properties.journal_mode=WAL",
                 "spring.datasource.hikari.data-source-properties.busy_timeout=5000",
                 "spring.jpa.database-platform=org.hibernate.community.dialect.SQLiteDialect",
@@ -134,14 +140,14 @@ class JpaSessionTodoStoreTest {
   }
 
   @Test
-  @DisplayName("首次并发写同一会话：主键冲突后重读改走 UPDATE，两次都成功且只剩一行")
+  @DisplayName("发行配置下首次并发写同一会话：等待第三方写锁释放，两次都成功且只剩一行")
   void concurrentFirstWriteConvergesToSingleRow() throws Exception {
     SessionTodoStore store = start("race.db");
-    // 两个调用同时读到「无行」并都走 INSERT —— 落败方主键冲突后必须换新事务重读改走 UPDATE。
-    // 并发度刻意保持 2：SQLite WAL 下更高并发会反复撞 SQLITE_BUSY_SNAPSHOT，与本用例要验的竞争无关。
+    // 与 application.yaml 一致，在读取快照前取得写锁。冲突重试另由 JpaSessionTodoRetryTest 确定性覆盖。
     int writers = 2;
     CountDownLatch ready = new CountDownLatch(writers);
     CountDownLatch start = new CountDownLatch(1);
+    CountDownLatch entered = new CountDownLatch(writers);
     List<Future<?>> futures = new ArrayList<>();
     try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
       for (int i = 0; i < writers; i++) {
@@ -153,6 +159,7 @@ class JpaSessionTodoStoreTest {
                   if (!start.await(10, TimeUnit.SECONDS)) {
                     throw new IllegalStateException("并发测试没有开始");
                   }
+                  entered.countDown();
                   store.replace(
                       "sess-race",
                       List.of(new SessionTodoItem(content, SessionTodoItem.PENDING, null)));
@@ -160,13 +167,27 @@ class JpaSessionTodoStoreTest {
                 }));
       }
       assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
-      start.countDown();
+      try (Connection blocker = context.getBean(DataSource.class).getConnection();
+          Statement statement = blocker.createStatement()) {
+        statement.execute("BEGIN IMMEDIATE");
+        try {
+          start.countDown();
+          assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+          assertThatThrownBy(() -> futures.getFirst().get(125, TimeUnit.MILLISECONDS))
+              .isInstanceOf(TimeoutException.class);
+          assertThat(futures).allMatch(future -> !future.isDone());
+        } finally {
+          statement.execute("ROLLBACK");
+        }
+      }
       for (Future<?> future : futures) {
         future.get(30, TimeUnit.SECONDS);
       }
     }
 
     assertThat(context.getBean(SessionTodoRepository.class).count()).isEqualTo(1L);
-    assertThat(store.get("sess-race")).hasSize(1);
+    assertThat(store.get("sess-race"))
+        .singleElement()
+        .satisfies(item -> assertThat(item.content()).isIn("并发项-0", "并发项-1"));
   }
 }

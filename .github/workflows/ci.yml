@@ -30,6 +30,18 @@ jobs:
     name: Build & quality gate
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: sableos_it
+          POSTGRES_DB: sableos_it
+          POSTGRES_PASSWORD: ci_ephemeral
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U sableos_it -d sableos_it"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v6
@@ -47,6 +59,10 @@ jobs:
       # runs. Drop that cached miss and retry once. Test or later-plugin
       # failures are not retried.
       - name: mvn verify
+        env:
+          SABLEOS_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/sableos_it
+          SABLEOS_TEST_POSTGRES_USER: sableos_it
+          SABLEOS_TEST_POSTGRES_PASSWORD: ci_ephemeral
         run: |
           set -euo pipefail
           log="${RUNNER_TEMP:-/tmp}/mvn-verify.log"

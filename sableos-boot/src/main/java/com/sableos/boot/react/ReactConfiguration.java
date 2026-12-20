@@ -16,6 +16,7 @@ import com.sableos.core.recovery.RecoveryPolicy;
 import com.sableos.core.recovery.RecoverySleeper;
 import com.sableos.core.run.RunCoordinator;
 import com.sableos.core.security.SensitiveDataSanitizer;
+import com.sableos.core.session.SessionCursorCodec;
 import com.sableos.core.session.SessionManager;
 import com.sableos.core.session.SessionStore;
 import com.sableos.core.tool.ToolCatalog;
@@ -61,8 +62,10 @@ public class ReactConfiguration {
   }
 
   @Bean
-  public SessionManager sessionManager(SessionRepository sessionRepository) {
-    return new JpaSessionManager(sessionRepository);
+  public SessionManager sessionManager(
+      SessionRepository sessionRepository, @Value("${spring.datasource.url:}") String url) {
+    return new JpaSessionManager(
+        sessionRepository, new SessionCursorCodec(), url.startsWith("jdbc:sqlite:"));
   }
 
   /**

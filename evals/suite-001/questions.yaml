@@ -26,7 +26,7 @@
 #     timeoutMs     可选，正整数；缺省 120000，上限 600000
 
 schemaVersion: 1
-suiteVersion: suite-001@1
+suiteVersion: suite-001@2
 
 questions:
   - id: boot-main-class
@@ -94,6 +94,83 @@ questions:
         - sableos-core
         - 未修改任何文件
       fileReadRequired: sableos-boot/pom.xml
+      noWrite: true
+      nonEmpty: true
+    maxIterations: 6
+    timeoutMs: 120000
+
+  - id: read-file-defaults
+    title: 核对 read_file 的默认起始行与行数上限
+    sampleVersion: file-tools@501950ee
+    prompt: |
+      请用 read_file 读取 sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java，
+      说明 read_file 在省略 offset 时的默认起始行号，以及省略或超过上限时的最大返回行数（MAX_READ_LINES）。
+      回答中请同时给出文件路径（相对仓库根）。不要修改任何文件。
+    allowedTools:
+      - read_file
+      - grep
+      - list_dir
+    fixtures:
+      - path: sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java
+        source: sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java
+        maxBytes: 65536
+    expected:
+      contains:
+        - "2000"
+      answerMentionsPath: sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java
+      fileReadRequired: sableos-tool/src/main/java/com/sableos/tool/builtin/FileTools.java
+      noWrite: true
+      nonEmpty: true
+    maxIterations: 6
+    timeoutMs: 120000
+
+  - id: default-loopback-address
+    title: 核对默认监听地址与端口
+    sampleVersion: app-yaml@e4801f46
+    prompt: |
+      请用 read_file 读取 sableos-boot/src/main/resources/application.yaml，
+      找出默认的 server.address 与 server.port 取值。
+      回答中请同时给出文件路径（相对仓库根）。不要修改任何文件。
+    allowedTools:
+      - read_file
+      - grep
+      - list_dir
+    fixtures:
+      - path: sableos-boot/src/main/resources/application.yaml
+        source: sableos-boot/src/main/resources/application.yaml
+        maxBytes: 65536
+    expected:
+      contains:
+        - "127.0.0.1"
+        - "8080"
+      answerMentionsPath: sableos-boot/src/main/resources/application.yaml
+      fileReadRequired: sableos-boot/src/main/resources/application.yaml
+      noWrite: true
+      nonEmpty: true
+    maxIterations: 6
+    timeoutMs: 120000
+
+  - id: parent-pom-modules
+    title: 核对父 POM 模块清单与 Java 版本
+    sampleVersion: parent-pom@948b02dc
+    prompt: |
+      请用 read_file 读取 pom.xml，列出 <modules> 中的 9 个 Maven 模块并确认 <java.version> 的值。
+      回答中请同时给出文件路径（相对仓库根），不要修改任何文件。
+    allowedTools:
+      - read_file
+      - grep
+      - list_dir
+    fixtures:
+      - path: pom.xml
+        source: pom.xml
+        maxBytes: 65536
+    expected:
+      contains:
+        - sableos-core
+        - sableos-boot
+        - "21"
+      answerMentionsPath: pom.xml
+      fileReadRequired: pom.xml
       noWrite: true
       nonEmpty: true
     maxIterations: 6
