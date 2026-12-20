@@ -23,6 +23,12 @@ const router = createRouter({
       meta: { title: 'Agents' },
     },
     {
+      path: '/personas',
+      name: 'personas',
+      component: () => import('../pages/PersonasPage.vue'),
+      meta: { title: '人格库' },
+    },
+    {
       path: '/schedules',
       name: 'schedules',
       component: () => import('../pages/SchedulesPage.vue'),

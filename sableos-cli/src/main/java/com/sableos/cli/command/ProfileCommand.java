@@ -1,11 +1,17 @@
 package com.sableos.cli.command;
 
 import com.sableos.core.agent.AgentDefinitionFile;
+import com.sableos.core.security.Principal;
+import com.sableos.persona.PersonaException;
+import com.sableos.persona.PersonaInstantiateRequest;
+import com.sableos.persona.PersonaInstantiation;
+import com.sableos.persona.PersonaProviderSelection;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.Set;
 import java.util.stream.Stream;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -89,8 +95,21 @@ public class ProfileCommand implements Runnable {
     @Parameters(index = "0", description = "Agent 名（目录名）")
     String name;
 
+    @Option(names = "--persona", description = "基于人格 id copy-in 生成 Agent")
+    String persona;
+
+    @Option(names = "--provider", description = "使用的人格实例 provider 名（配合 --persona）")
+    String provider;
+
+    @Option(names = "--model", description = "使用的人格实例 model 名（配合 --persona）")
+    String model;
+
     @Override
     public void run() {
+      if (persona != null && !persona.isBlank()) {
+        createFromPersona();
+        return;
+      }
       Path dir;
       try {
         dir = agentDir(name);
@@ -130,6 +149,26 @@ public class ProfileCommand implements Runnable {
         System.out.printf("已创建 Agent 骨架：%s%n", markdown.toAbsolutePath());
       } catch (IOException e) {
         System.err.println("创建 Agent 失败: " + e.getMessage());
+      }
+    }
+
+    private void createFromPersona() {
+      try {
+        Set<String> providers =
+            provider == null || provider.isBlank() ? Set.of() : Set.of(provider);
+        PersonaInstantiateRequest request =
+            new PersonaInstantiateRequest(
+                name, new PersonaProviderSelection(provider, model), null, null, false);
+        PersonaInstantiation result =
+            PersonaCommand.personaService(providers)
+                .instantiate(Principal.ANONYMOUS, persona, request);
+        System.out.printf(
+            "已基于人格 %s 创建 Agent：%s（%s）%n",
+            result.personaId(), result.agentName(), agentDir(result.agentName()));
+      } catch (PersonaException e) {
+        System.err.println(e.code().name() + ": " + e.getMessage());
+      } catch (IllegalArgumentException e) {
+        System.err.println(e.getMessage());
       }
     }
   }

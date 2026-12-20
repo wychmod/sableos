@@ -20,6 +20,7 @@ public class InitCommand implements Runnable {
     try {
       boolean rootExisted = Files.isDirectory(root);
       Files.createDirectories(agents);
+      Files.createDirectories(root.resolve("personas"));
       if (rootExisted) {
         System.out.printf("工作区已存在，补齐骨架：%s%n", root.toAbsolutePath());
       } else {

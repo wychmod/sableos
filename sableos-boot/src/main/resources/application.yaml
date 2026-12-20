@@ -462,6 +462,14 @@ sableos:
     mtls:
       enabled: false
 
+  # --- 人格库（062）---
+  # 自定义人格以普通文件保存在工作区中，无数据库表 / Flyway 迁移；内置 12 个预设随 JAR 只读。
+  # max-file-bytes 同时约束 PERSONA.md 与内置预设的启动期加载。
+  persona:
+    dir: ${sableos.root:.sableos}/personas
+    max-file-bytes: 262144
+    custom-write-enabled: true
+
   # --- 沙箱白名单管理接口（008-sandbox-whitelist-admin）---
   # 等价 root 权限：可以加任意目录、任意解释器。默认开启（产品决策），必须只绑回环
   # 或置于认证反向代理之后；不需要时设为 false，该路径即不存在（404）。
