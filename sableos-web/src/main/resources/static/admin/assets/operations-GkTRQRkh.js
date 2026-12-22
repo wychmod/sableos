@@ -1,1 +1,0 @@
-import{aa as s}from"./index-B6XQr-GK.js";const t=()=>s("/hooks"),a=(o,e)=>s(e?"/hooks/"+encodeURIComponent(e):"/hooks",{method:e?"PUT":"POST",body:o}),r=o=>s("/hooks/"+encodeURIComponent(o),{method:"DELETE"});function c(o,e){return s("/runs/"+encodeURIComponent(o)+"/"+e)}export{r as d,t as l,c as r,a as s};

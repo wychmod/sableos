@@ -14,6 +14,7 @@ import com.sableos.core.knowledge.KnowledgeSearchRequest;
 import com.sableos.core.knowledge.KnowledgeSearchResult;
 import com.sableos.core.tool.SideEffectClass;
 import com.sableos.core.tool.ToolAttributes;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -39,6 +40,11 @@ public class KnowledgeTools {
   private final int defaultTopK;
   private final int maxTopK;
 
+  @SuppressFBWarnings(
+      value = "EI_EXPOSE_REP2",
+      justification =
+          "确认误报：KnowledgeBackend 是 Boot 注入的共享协作者，本类只调用其方法、不返回该字段，也不修改其内部状态。"
+              + "撤销条件：新增返回 backend 的访问器或在本类替换 backend 引用。")
   public KnowledgeTools(
       KnowledgeBackend backend, KnowledgeBindingService bindings, int defaultTopK, int maxTopK) {
     this.backend = backend;

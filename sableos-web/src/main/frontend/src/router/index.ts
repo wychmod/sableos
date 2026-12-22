@@ -59,6 +59,12 @@ const router = createRouter({
       meta: { title: '记忆' },
     },
     {
+      path: '/knowledge',
+      name: 'knowledge',
+      component: () => import('../pages/KnowledgePage.vue'),
+      meta: { title: '知识库' },
+    },
+    {
       path: '/notify-channels',
       name: 'notify-channels',
       component: () => import('../pages/NotifyChannelsPage.vue'),

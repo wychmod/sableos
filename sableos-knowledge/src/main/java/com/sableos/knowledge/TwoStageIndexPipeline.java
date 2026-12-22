@@ -77,8 +77,17 @@ public final class TwoStageIndexPipeline {
 
   public KnowledgeIngestResult ingest(String kbId, Path source) {
     KnowledgeBase knowledgeBase = requireBase(kbId);
-    ValidatedDocument validated = validator.validate(source);
+    return ingestValidated(knowledgeBase, validator.validate(source));
+  }
 
+  public KnowledgeIngestResult ingestBytes(String kbId, String fileName, byte[] content) {
+    KnowledgeBase knowledgeBase = requireBase(kbId);
+    return ingestValidated(knowledgeBase, validator.validateUpload(fileName, content));
+  }
+
+  private KnowledgeIngestResult ingestValidated(
+      KnowledgeBase knowledgeBase, ValidatedDocument validated) {
+    String kbId = knowledgeBase.id();
     Optional<KnowledgeDocument> duplicate = store.findDocumentBySha256(kbId, validated.sha256());
     if (duplicate.isPresent()) {
       return deduplicated(knowledgeBase, duplicate.get());
@@ -153,14 +162,14 @@ public final class TwoStageIndexPipeline {
   }
 
   /** 以当前 ACTIVE 代的文本分块为输入创建下一代并异步重建向量。 */
-  public void rebuild(String kbId) {
+  public KnowledgeGeneration rebuild(String kbId) {
     KnowledgeBase base = requireBase(kbId);
     KnowledgeGeneration active =
         store
             .activeGeneration(kbId)
             .orElseThrow(
                 () -> new KnowledgeException(KnowledgeErrorCode.INDEX_NOT_READY, "知识库尚无 ACTIVE 代"));
-    createGenerationFrom(
+    return createGenerationFrom(
         active, expectedDimension(base, embeddingProvider(base).orElse(null)), Set.of());
   }
 
@@ -179,6 +188,39 @@ public final class TwoStageIndexPipeline {
     KnowledgeBase base = requireBase(source.kbId());
     createGenerationFrom(
         source, expectedDimension(base, embeddingProvider(base).orElse(null)), Set.of());
+  }
+
+  /** 删除文档：新代复制其余分块；构建并原子切代成功后才删除文档清单行。 */
+  public KnowledgeGeneration deleteDocument(String kbId, String documentId) {
+    KnowledgeBase base = requireBase(kbId);
+    KnowledgeDocument document =
+        store
+            .findDocument(kbId, documentId)
+            .orElseThrow(
+                () ->
+                    new KnowledgeException(
+                        KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId));
+    Optional<KnowledgeGeneration> active = store.activeGeneration(kbId);
+    if (active.isEmpty()) {
+      store.deleteDocument(kbId, documentId);
+      return null;
+    }
+    List<KnowledgeChunk> copied = new ArrayList<>();
+    for (KnowledgeChunk chunk : store.listChunks(active.get().id())) {
+      if (!document.id().equals(chunk.docId())) {
+        copied.add(chunk);
+      }
+    }
+    KnowledgeGeneration target =
+        store.createGeneration(kbId, expectedDimension(base, embeddingProvider(base).orElse(null)));
+    List<KnowledgeChunk> next = new ArrayList<>(copied.size());
+    for (KnowledgeChunk chunk : copied) {
+      next.add(withGeneration(chunk, target.id()));
+    }
+    saveChunks(next);
+    scheduleBuild(
+        target, distinctDocIds(next), Set.of(), true, () -> store.deleteDocument(kbId, documentId));
+    return target;
   }
 
   /** 等待异步构建收口并返回最新状态；构建失败以 FAILED 代状态表达，而不是把工具调用线程炸掉。 */
@@ -217,7 +259,7 @@ public final class TwoStageIndexPipeline {
     }
   }
 
-  private void createGenerationFrom(
+  private KnowledgeGeneration createGenerationFrom(
       KnowledgeGeneration source, Integer expectedDim, Set<String> pendingDocumentIds) {
     List<KnowledgeChunk> chunks = copyChunks(source.id(), null);
     if (chunks.isEmpty()) {
@@ -229,11 +271,21 @@ public final class TwoStageIndexPipeline {
       copied.add(withGeneration(chunk, target.id()));
     }
     saveChunks(copied);
-    scheduleBuild(target, distinctDocIds(copied), pendingDocumentIds);
+    scheduleBuild(target, distinctDocIds(copied), pendingDocumentIds, false, null);
+    return target;
   }
 
   private void scheduleBuild(
       KnowledgeGeneration generation, Set<String> docIds, Set<String> pendingDocumentIds) {
+    scheduleBuild(generation, docIds, pendingDocumentIds, false, null);
+  }
+
+  private void scheduleBuild(
+      KnowledgeGeneration generation,
+      Set<String> docIds,
+      Set<String> pendingDocumentIds,
+      boolean allowEmpty,
+      Runnable afterActivate) {
     RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
     CompletableFuture<Void> future = new CompletableFuture<>();
     builds.put(generation.id(), future);
@@ -244,21 +296,28 @@ public final class TwoStageIndexPipeline {
             snapshot.wrapRunnable(
                 () -> {
                   try {
-                    build(generation, docIds, pendingDocumentIds);
-                  } finally {
+                    build(generation, docIds, pendingDocumentIds, allowEmpty);
+                    if (afterActivate != null) {
+                      afterActivate.run();
+                    }
                     future.complete(null);
+                  } catch (RuntimeException failure) {
+                    future.completeExceptionally(failure);
                   }
                 }));
   }
 
   private void build(
-      KnowledgeGeneration generation, Set<String> docIds, Set<String> pendingDocumentIds) {
+      KnowledgeGeneration generation,
+      Set<String> docIds,
+      Set<String> pendingDocumentIds,
+      boolean allowEmpty) {
     try {
       KnowledgeBase base = requireBase(generation.kbId());
       Optional<EmbeddingProvider> provider = embeddingProvider(base);
       Integer expectedDim = expectedDimension(base, provider.orElse(null));
       List<KnowledgeChunk> chunks = store.listChunks(generation.id());
-      if (chunks.isEmpty()) {
+      if (chunks.isEmpty() && !allowEmpty) {
         throw new KnowledgeException(KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引代没有文本分块");
       }
       if (provider.isPresent()) {

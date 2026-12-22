@@ -18,6 +18,8 @@ public interface KnowledgeGenerationRepository
   Optional<KnowledgeGenerationEntity> findFirstByKbIdAndStatusOrderByGenerationNoDesc(
       String kbId, String status);
 
+  void deleteByKbId(String kbId);
+
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query(
       "update KnowledgeGenerationEntity g set g.status = 'RETIRED' "

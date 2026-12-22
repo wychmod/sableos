@@ -18,4 +18,8 @@ public interface KnowledgeEmbeddingRepository
   @Modifying(clearAutomatically = true, flushAutomatically = true)
   @Query("delete from KnowledgeEmbeddingEntity e where e.generationId = :generationId")
   int deleteByGenerationId(@Param("generationId") String generationId);
+
+  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  @Query("delete from KnowledgeEmbeddingEntity e where e.kbId = :kbId")
+  int deleteByKbId(@Param("kbId") String kbId);
 }

@@ -779,3 +779,102 @@ export interface PreflightReportView {
   stepsTruncated: boolean
   updatedAt: string
 }
+
+// ---------------------------------------------------------------- 063 知识库
+export interface KnowledgeBaseView {
+  id: string
+  name: string
+  description: string | null
+  embeddingProvider: string | null
+  embeddingModel: string | null
+  embeddingDim: number | null
+  chunkSize: number
+  chunkOverlap: number
+  activeGenerationId: string | null
+  status: string
+  createdAt: string | null
+  updatedAt: string | null
+  documentCount: number
+  totalBytes: number
+  chunkCount: number
+  generationStatus: string | null
+  generationNo: number | null
+}
+
+export interface KnowledgeCreatePayload {
+  id?: string | null
+  name: string
+  description?: string | null
+  embeddingProvider?: string | null
+  embeddingModel?: string | null
+  embeddingDim?: number | null
+  chunkSize?: number | null
+  chunkOverlap?: number | null
+}
+
+export interface KnowledgeDocumentView {
+  id: string
+  kbId: string
+  path: string
+  title: string | null
+  contentType: string | null
+  sha256: string
+  sizeBytes: number
+  status: string
+  errorSummary: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface KnowledgeGenerationView {
+  id: string
+  kbId: string
+  generationNo: number
+  status: string
+  embeddingDim: number | null
+  docCount: number
+  chunkCount: number
+  errorSummary: string | null
+  createdAt: string | null
+  activatedAt: string | null
+}
+
+export interface KnowledgeIngestView {
+  kbId: string
+  documentId: string
+  sha256: string
+  deduplicated: boolean
+  generationId: string | null
+  generationStatus: string
+  chunkCount: number
+}
+
+export interface KnowledgeHitView {
+  citation: string
+  kbId: string
+  docId: string
+  docPath: string
+  title: string | null
+  headingPath: string | null
+  chunkIndex: number
+  startLine: number
+  endLine: number
+  startPage: number | null
+  endPage: number | null
+  content: string
+  tokenEstimate: number
+  score: number
+  keywordRank: number | null
+  vectorRank: number | null
+  explanation: string | null
+}
+
+export interface KnowledgeSearchView {
+  kbId: string
+  generationId: string | null
+  degraded: boolean
+  degradeReason: string | null
+  hits: KnowledgeHitView[]
+  elapsedMs: number
+  message: string
+}

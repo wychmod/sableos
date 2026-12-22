@@ -27,6 +27,11 @@ public interface ChunkStore {
   KnowledgeDocument updateDocumentStatus(
       String documentId, KnowledgeDocumentStatus status, String errorSummary);
 
+  /** 仅删除文档清单行；按代隔离的历史分块保留给审计，ACTIVE 新代已剔除该文档。 */
+  default void deleteDocument(String kbId, String documentId) {
+    throw new UnsupportedOperationException("当前存储不支持删除文档");
+  }
+
   KnowledgeGeneration createGeneration(String kbId, Integer embeddingDim);
 
   Optional<KnowledgeGeneration> findGeneration(String generationId);
@@ -49,6 +54,11 @@ public interface ChunkStore {
 
   /** 单事务：旧 ACTIVE 置 RETIRED、目标 READY 置 ACTIVE、知识库指针原子切换。 */
   void activateGeneration(String kbId, String generationId);
+
+  /** 级联删除该知识库的文档、分块、向量、索引代与元数据。 */
+  default void deleteKnowledgeBase(String kbId) {
+    throw new UnsupportedOperationException("当前存储不支持删除知识库");
+  }
 
   List<KeywordMatch> keywordSearch(String kbId, String query, int limit);
 

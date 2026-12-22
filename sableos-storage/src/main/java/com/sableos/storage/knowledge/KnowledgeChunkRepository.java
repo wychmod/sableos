@@ -7,4 +7,6 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface KnowledgeChunkRepository extends JpaRepository<KnowledgeChunkEntity, String> {
 
   List<KnowledgeChunkEntity> findByGenerationIdOrderByDocPathAscChunkIndexAsc(String generationId);
+
+  void deleteByKbId(String kbId);
 }

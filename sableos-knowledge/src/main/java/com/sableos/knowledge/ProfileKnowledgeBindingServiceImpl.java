@@ -7,7 +7,10 @@ import com.sableos.core.knowledge.KnowledgeException;
 import com.sableos.core.profile.Profile;
 import com.sableos.core.profile.ProfileRegistry;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -43,6 +46,25 @@ public final class ProfileKnowledgeBindingServiceImpl implements KnowledgeBindin
   @Override
   public boolean isBound(String agentName, String kbId) {
     return kbId != null && boundKnowledgeBases(agentName).contains(kbId);
+  }
+
+  @Override
+  public List<String> boundAgents(String kbId) {
+    if (kbId == null || kbId.isBlank()) {
+      return List.of();
+    }
+    ProfileRegistry registry = profiles.get();
+    if (registry == null) {
+      return List.of();
+    }
+    List<String> agents = new ArrayList<>();
+    for (Profile profile : registry.all()) {
+      if (profile.knowledgeBases().contains(kbId)) {
+        agents.add(profile.name());
+      }
+    }
+    agents.sort(Comparator.naturalOrder());
+    return List.copyOf(agents);
   }
 
   /** 启动期全量校验：任一 Agent 引用了不存在的知识库即快速失败（坏 Agent 由 AgentLoader 先丢弃）。 */

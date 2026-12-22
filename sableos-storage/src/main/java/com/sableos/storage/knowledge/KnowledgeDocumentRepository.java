@@ -13,4 +13,6 @@ public interface KnowledgeDocumentRepository
   Optional<KnowledgeDocumentEntity> findByIdAndKbId(String id, String kbId);
 
   List<KnowledgeDocumentEntity> findByKbIdOrderByCreatedAtDesc(String kbId);
+
+  void deleteByKbId(String kbId);
 }

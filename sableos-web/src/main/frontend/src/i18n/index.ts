@@ -1,5 +1,6 @@
 import { ref, watchEffect } from 'vue'
 import { en } from './messages/en'
+import { zh } from './messages/zh'
 
 /** 管理台支持的界面语言。 */
 export type Locale = 'zh' | 'en'
@@ -37,7 +38,7 @@ export function toggleLocale(): void {
  * <p>中文以**源文本身**作键，所以 zh 不需要额外维护一份映射——少一份迟早会写漏的表；
  * 英文查 en 表，缺条目时自动回落中文，保证新加文案不会显示成空白或键名。
  */
-const dictionaries: Record<Locale, Record<string, string>> = { zh: {}, en }
+const dictionaries: Record<Locale, Record<string, string>> = { zh, en }
 
 function interpolate(template: string, params: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (whole, name: string) =>

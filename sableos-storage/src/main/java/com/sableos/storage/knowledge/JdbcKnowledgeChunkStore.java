@@ -174,6 +174,20 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
   }
 
   @Override
+  @Transactional(rollbackFor = Exception.class)
+  public void deleteDocument(String kbId, String documentId) {
+    KnowledgeDocumentEntity entity =
+        documents
+            .findByIdAndKbId(documentId, kbId)
+            .orElseThrow(
+                () ->
+                    new KnowledgeException(
+                        KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId));
+    documents.delete(entity);
+    documents.flush();
+  }
+
+  @Override
   public KnowledgeGeneration createGeneration(String kbId, Integer embeddingDim) {
     long next =
         generations
@@ -251,6 +265,7 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
   }
 
   @Override
+  @Transactional(rollbackFor = Exception.class)
   public void deleteEmbeddingsForGeneration(String generationId) {
     embeddings.deleteByGenerationId(generationId);
   }
@@ -311,6 +326,24 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     knowledgeBase.setActiveGenerationId(generationId);
     knowledgeBase.setUpdatedAt(Instant.now());
     knowledgeBases.saveAndFlush(knowledgeBase);
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public void deleteKnowledgeBase(String kbId) {
+    KnowledgeBaseEntity base =
+        knowledgeBases
+            .findById(kbId)
+            .orElseThrow(
+                () ->
+                    new KnowledgeException(
+                        KnowledgeErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在：" + kbId));
+    embeddings.deleteByKbId(kbId);
+    chunks.deleteByKbId(kbId);
+    documents.deleteByKbId(kbId);
+    generations.deleteByKbId(kbId);
+    knowledgeBases.delete(base);
+    knowledgeBases.flush();
   }
 
   @Override

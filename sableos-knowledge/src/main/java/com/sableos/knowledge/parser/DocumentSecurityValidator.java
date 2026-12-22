@@ -23,6 +23,8 @@ public final class DocumentSecurityValidator {
 
   public static final long DEFAULT_MAX_FILE_BYTES = 20L * 1024L * 1024L;
 
+  private static final int MAX_SINGLE_FILE_NAME_LENGTH = 255;
+
   private final Path importRoot;
   private final long maxFileBytes;
 
@@ -40,6 +42,32 @@ public final class DocumentSecurityValidator {
 
   public long maxFileBytes() {
     return maxFileBytes;
+  }
+
+  /** 管理台上传的字节校验：只接受单个安全文件名，不允许任何路径分量或软链接语义。 */
+  public ValidatedDocument validateUpload(String fileName, byte[] content) {
+    String safeName = safeUploadName(fileName);
+    byte[] bytes = content == null ? new byte[0] : content.clone();
+    if (bytes.length > maxFileBytes) {
+      throw rejected(
+          KnowledgeErrorCode.DOCUMENT_TOO_LARGE,
+          "上传文档超过 " + maxFileBytes + " 字节上限：" + bytes.length);
+    }
+    DocumentKind kind =
+        DocumentKind.fromPath(Path.of(safeName))
+            .orElseThrow(
+                () ->
+                    rejected(
+                        KnowledgeErrorCode.UNSUPPORTED_DOCUMENT_TYPE,
+                        "不支持的扩展名；允许：" + String.join(", ", DocumentKind.allowedExtensions())));
+    if (kind == DocumentKind.PDF) {
+      verifyPdfMagic(bytes);
+    } else {
+      verifyUtf8Text(bytes);
+    }
+    Path logical = Path.of(safeName).toAbsolutePath().normalize();
+    return new ValidatedDocument(
+        logical, safeName, safeName, kind, bytes, KnowledgeHash.sha256Hex(bytes));
   }
 
   public ValidatedDocument validate(Path source) {
@@ -128,6 +156,31 @@ public final class DocumentSecurityValidator {
         throw rejected(KnowledgeErrorCode.SYMLINK_ESCAPE, "路径包含符号链接：" + current);
       }
     }
+  }
+
+  private static String safeUploadName(String fileName) {
+    if (fileName == null || fileName.isBlank()) {
+      throw rejected(KnowledgeErrorCode.DOCUMENT_REJECTED, "上传文件名不能为空");
+    }
+    String trimmed = fileName.trim();
+    if (trimmed.length() > MAX_SINGLE_FILE_NAME_LENGTH
+        || trimmed.contains("/")
+        || trimmed.contains("\\")
+        || trimmed.contains("..")
+        || trimmed.chars().anyMatch(Character::isISOControl)) {
+      throw rejected(KnowledgeErrorCode.PATH_TRAVERSAL, "上传文件名非法");
+    }
+    Path path;
+    try {
+      path = Path.of(trimmed);
+    } catch (RuntimeException invalid) {
+      throw rejected(KnowledgeErrorCode.DOCUMENT_REJECTED, "上传文件名非法", invalid);
+    }
+    Path base = path.getFileName();
+    if (base == null || !trimmed.equals(base.toString())) {
+      throw rejected(KnowledgeErrorCode.PATH_TRAVERSAL, "上传文件名不得包含路径");
+    }
+    return trimmed;
   }
 
   private static void verifyPdfMagic(byte[] bytes) {
