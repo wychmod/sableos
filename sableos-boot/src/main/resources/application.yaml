@@ -462,6 +462,14 @@ sableos:
     mtls:
       enabled: false
 
+  # --- 人格库（062）---
+  # 自定义人格以普通文件保存在工作区中，无数据库表 / Flyway 迁移；内置 12 个预设随 JAR 只读。
+  # max-file-bytes 同时约束 PERSONA.md 与内置预设的启动期加载。
+  persona:
+    dir: ${sableos.root:.sableos}/personas
+    max-file-bytes: 262144
+    custom-write-enabled: true
+
   # --- 沙箱白名单管理接口（008-sandbox-whitelist-admin）---
   # 等价 root 权限：可以加任意目录、任意解释器。默认开启（产品决策），必须只绑回环
   # 或置于认证反向代理之后；不需要时设为 false，该路径即不存在（404）。
@@ -540,6 +548,7 @@ sableos:
   #    type: openai              # openai | dashscope | mock，缺省 openai
   #    api-key: ${DEEPSEEK_API_KEY:}
   #    base-url: https://api.deepseek.com
+  #    default-model: deepseek-chat  # 可选：profile create 省略 --model 时使用
   #
   # 27 节：无 key 全链路自测 provider（不连模型、不耗 token）。
   # 配一个 provider.name=mock 的 Agent（如 .sableos/agents/mock-agent/AGENT.md）即可走通

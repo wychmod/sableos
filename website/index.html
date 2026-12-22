@@ -24,6 +24,7 @@
     <nav>
       <a href="#quickstart" data-en="Quick start">快速开始</a>
       <a href="#architecture" data-en="Architecture">架构</a>
+      <a href="#personas" data-en="Personas">人格库</a>
       <a href="#roadmap" data-en="Roadmap">路线图</a>
       <a href="#docs" data-en="Docs">文档</a>
     </nav>
@@ -113,21 +114,35 @@ py -3 verify.py sableos-boot-0.2.0.jar</code></pre>
         <article><small>03 &nbsp; CONTROL</small><h3 data-en="Approve tool calls">检查工具权限</h3><p data-en="ToolExecutor checks grants and allowlists. Actions requiring approval pause the run. Before dispatch the target and permissions are checked again.">ToolExecutor 检查授权与白名单。需要审批时挂起运行，批准后再核对目标和权限，复检通过才执行。</p></article>
         <article><small>04 &nbsp; TRACE</small><h3 data-en="Inspect the result">回查执行结果</h3><p data-en="Follow progress over SSE. Look up model and tool records by session or trace ID, and resume eligible runs from checkpoints.">通过 SSE 查看进度，按会话或 traceId 查询模型与工具审计。符合条件的运行可从检查点恢复。</p></article>
       </div>
-      <div class="detail"><span data-en="9 Maven modules · 1 process · SQLite by default · Flyway V22">9 个 Maven 模块 · 单进程 · 默认 SQLite · Flyway V22</span><a class="link" href="https://github.com/wychmod/sableos/blob/main/docs/TechnicalSolution.md" data-en="Technical design ↗">阅读技术方案 ↗</a></div>
+      <div class="detail"><span data-en="10 Maven modules · 1 process · SQLite by default · Flyway V22">10 个 Maven 模块 · 单进程 · 默认 SQLite · Flyway V22</span><a class="link" href="https://github.com/wychmod/sableos/blob/main/docs/TechnicalSolution.md" data-en="Technical design ↗">阅读技术方案 ↗</a></div>
+    </div>
+  </section>
+  <section id="personas" class="block">
+    <div class="wrap">
+      <div class="kicker">03 / PERSONAS</div>
+      <h2 data-en="Start from a proven role">从成熟角色开始</h2>
+      <p data-en="The JAR ships 12 read-only presets. Keep team-specific personas in .sableos/personas/ and copy one into an independent Agent; the source persona is not referenced at runtime.">随 JAR 提供 12 个只读预设。团队自定义人格存于 .sableos/personas/，再复制成独立 Agent；运行时不会引用源人格。</p>
+      <div class="flow" id="persona-features">
+        <article><small>01 &nbsp; PRESET</small><h3 data-en="12 built-in roles">12 个内置角色</h3><p data-en="Read-only presets cover engineering, data, product, research, security, operations, support, content and general work. Filter by source, category or keyword.">只读预设覆盖工程、数据、产品、研究、安全、运维、支持、内容与通用办公，可按来源、分类或关键词筛选。</p></article>
+        <article><small>02 &nbsp; CUSTOM</small><h3 data-en="Keep team templates">沉淀团队模板</h3><p data-en="Custom personas keep a Markdown body and YAML frontmatter in the workspace, including category, tags, recommended tools and settings. REST and the console provide CRUD.">自定义人格在工作区保存 Markdown 正文与 YAML frontmatter，包含分类、标签、推荐工具与运行参数；REST 与管理台提供增删改查。</p></article>
+        <article><small>03 &nbsp; COPY-IN</small><h3 data-en="Copy in, not link">复制，不引用</h3><p data-en="profile create --persona writes an independent AGENT.md. Editing or deleting the source later leaves the created Agent unchanged. The console previews before writing.">profile create --persona 写入独立的 AGENT.md；之后修改或删除源人格不会改变已创建的 Agent。管理台会先预览再落盘。</p></article>
+        <article><small>04 &nbsp; BOUNDARY</small><h3 data-en="One protection layer">同一套保护</h3><p data-en="Built-ins cannot be edited or deleted. Path traversal, symlink escapes and plaintext credential keys are rejected across CLI, REST and the console.">内置人格不可改删。路径穿越、软链越界与明文凭据键会被拒绝，CLI、REST 与管理台共用这些边界。</p></article>
+      </div>
+      <div class="detail"><span data-en="12 built-in presets · custom PERSONA.md · copy-in Agents">12 个内置预设 · 自定义 PERSONA.md · copy-in 生成 Agent</span><a class="link" href="https://github.com/wychmod/sableos/blob/main/specs/062-persona-library/acceptance-report.md" data-en="Persona library acceptance ↗">人格库验收 ↗</a></div>
     </div>
   </section>
   <section id="roadmap" class="block">
     <div class="wrap split">
       <div id="principles">
-        <div class="kicker">03 / SCOPE</div>
+        <div class="kicker">04 / SCOPE</div>
         <h2 data-en="Deployment boundaries">部署与验收范围</h2>
         <p data-en="Bind to loopback first. Session and run credentials do not protect every admin route. Restrict access to the whole service. External providers and tools may receive data.">先绑定回环地址。会话与运行认证未覆盖全部管理接口，请限制整站访问。使用外部模型、工具和通知渠道时，相应数据会发送到所配置的服务。</p>
         <a class="link" href="https://github.com/wychmod/sableos/blob/main/specs/060-single-node-release/acceptance-report.md" data-en="Acceptance checklist ↗">验收清单与优先级 ↗</a>
       </div>
       <dl id="ecosystem">
-        <dt data-en="v0.2.0 · Single node">v0.2.0 · 单机内核</dt><dd data-en="CLI, web console, REST, SSE, scheduling, memory, MCP, approvals, audit, checkpoints, cost estimates and fixed evaluations.">CLI、管理台、REST、SSE、调度、记忆、MCP、审批、审计、检查点、费用估算与固定评测。</dd>
+        <dt data-en="v0.2.0 · Single node">v0.2.0 · 单机内核</dt><dd data-en="CLI, persona library, web console, REST, SSE, scheduling, memory, MCP, approvals, audit, checkpoints, cost estimates and fixed evaluations.">CLI、人格库、管理台、REST、SSE、调度、记忆、MCP、审批、审计、检查点、费用估算与固定评测。</dd>
         <dt data-en="P1 · Verification pending">P1 · 待验证</dt><dd data-en="Live model tasks, two days of delivery to real channels, sustained load and PostgreSQL deployment need separate evidence.">真实模型任务、正式渠道连续两日收件、长时间负载和 PostgreSQL 实例部署仍需单独留证。</dd>
-        <dt data-en="P2 · Planned">P2 · 规划中</dt><dd data-en="Persona and knowledge libraries, inbound enterprise chat, SSO and multi-node coordination.">人格库、知识库、飞书 / 企微 / 钉钉入站、SSO 和多节点协作。</dd>
+        <dt data-en="P2 · Rolling out">P2 · 逐步交付</dt><dd data-en="The persona library is implemented; the knowledge library, inbound enterprise chat, SSO and multi-node coordination remain planned.">人格库已交付；知识库、飞书 / 企微 / 钉钉入站、SSO 和多节点协作仍在规划中。</dd>
       </dl>
     </div>
   </section>

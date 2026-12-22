@@ -28,6 +28,7 @@ const navItems = computed<NavItem[]>(() => [
   { label: t('总览'), path: '/', icon: 'overview' },
   { label: t('会话'), path: '/sessions', icon: 'sessions' },
   { label: 'Agents', path: '/agents', icon: 'agents' },
+  { label: t('人格库'), path: '/personas', icon: 'agents' },
   { label: t('定时任务'), path: '/schedules', icon: 'clock' },
   { label: t('工具'), path: '/tools', icon: 'tools' },
   { label: t('记忆'), path: '/memory', icon: 'memory' },

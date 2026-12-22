@@ -4,6 +4,7 @@ import com.sableos.cli.command.ChatCommand;
 import com.sableos.cli.command.EvalCommand;
 import com.sableos.cli.command.GatewayCommand;
 import com.sableos.cli.command.InitCommand;
+import com.sableos.cli.command.PersonaCommand;
 import com.sableos.cli.command.ProfileCommand;
 import com.sableos.cli.command.ProviderListCommand;
 import com.sableos.cli.command.RunCommand;
@@ -39,6 +40,7 @@ import picocli.CommandLine.Spec;
       InitCommand.class,
       StatusCommand.class,
       ProfileCommand.class,
+      PersonaCommand.class,
       ProviderListCommand.class,
       ToolListCommand.class,
       SessionListCommand.class,

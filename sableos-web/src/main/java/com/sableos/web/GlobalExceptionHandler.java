@@ -5,6 +5,8 @@ import com.sableos.core.provider.ProviderNotConfiguredException;
 import com.sableos.core.sandbox.WhitelistDuplicateException;
 import com.sableos.core.sandbox.WhitelistEntryNotFoundException;
 import com.sableos.core.sandbox.WhitelistValidationException;
+import com.sableos.persona.PersonaErrorCode;
+import com.sableos.persona.PersonaException;
 import com.sableos.web.common.ApiResponse;
 import com.sableos.web.error.AgentTimeoutException;
 import com.sableos.web.error.ConflictException;
@@ -88,6 +90,18 @@ public class GlobalExceptionHandler {
       com.sableos.core.provider.ModelCapabilityViolationException ex) {
     LOG.warn("Model capability violation: {}", sanitize(ex.getMessage()));
     return badRequest(ex.getMessage());
+  }
+
+  /** 062 — 人格库的稳定原因码：400 / 403 / 404 / 409 / 500。 */
+  @ExceptionHandler(PersonaException.class)
+  public ResponseEntity<ApiResponse<Void>> handlePersona(PersonaException ex) {
+    String code = ex.code().name();
+    LOG.warn("Persona request rejected: code={} reason={}", code, sanitize(ex.getMessage()));
+    String message = sanitize(ex.getMessage());
+    if (message.isBlank()) {
+      message = code;
+    }
+    return error(personaStatus(ex.code()), code + ": " + message);
   }
 
   /** 400 — 业务层可归因于请求的参数错误（缺参、格式非法、超长、provider 未注册等）。 */
@@ -543,6 +557,24 @@ public class GlobalExceptionHandler {
   private static ResponseEntity<ApiResponse<Void>> badRequest(String message) {
     return error(
         HttpStatus.BAD_REQUEST, message == null || message.isBlank() ? "Bad request" : message);
+  }
+
+  private static HttpStatus personaStatus(PersonaErrorCode code) {
+    if (code == PersonaErrorCode.PERSONA_IO_ERROR) {
+      return HttpStatus.INTERNAL_SERVER_ERROR;
+    }
+    if (code == PersonaErrorCode.PERSONA_NOT_FOUND) {
+      return HttpStatus.NOT_FOUND;
+    }
+    if (code == PersonaErrorCode.CUSTOM_WRITE_DISABLED) {
+      return HttpStatus.FORBIDDEN;
+    }
+    if (code == PersonaErrorCode.BUILTIN_READONLY
+        || code == PersonaErrorCode.PERSONA_ID_CONFLICT
+        || code == PersonaErrorCode.AGENT_ALREADY_EXISTS) {
+      return HttpStatus.CONFLICT;
+    }
+    return HttpStatus.BAD_REQUEST;
   }
 
   /**

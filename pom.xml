@@ -28,6 +28,7 @@
 
   <modules>
     <module>sableos-core</module>
+    <module>sableos-persona</module>
     <module>sableos-provider</module>
     <module>sableos-memory</module>
     <module>sableos-tool</module>
@@ -212,6 +213,11 @@
       <dependency>
         <groupId>com.sableos</groupId>
         <artifactId>sableos-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.sableos</groupId>
+        <artifactId>sableos-persona</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

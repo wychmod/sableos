@@ -676,6 +676,76 @@ export interface TraceAuditView {
   usage: AuditUsageView
 }
 
+// ---------------------------------------------------------------- 062：人格库
+
+export type PersonaSource = 'BUILTIN' | 'CUSTOM'
+
+export interface PersonaView {
+  id: string
+  name: string
+  category: string
+  summary: string
+  tags: string[]
+  version: number
+  recommendedTools: string[]
+  recommendedSettings: Record<string, unknown>
+  body: string
+  source: PersonaSource
+  readonly: boolean
+}
+
+export interface PersonaDiagnosticView {
+  id: string
+  code: string
+  message: string
+}
+
+export interface PersonaListResponse {
+  items: PersonaView[]
+  diagnostics: PersonaDiagnosticView[]
+}
+
+export interface PersonaQuery {
+  source?: PersonaSource | ''
+  category?: string
+  keyword?: string
+}
+
+export interface UpsertPersonaPayload {
+  id?: string
+  name: string
+  category: string
+  summary: string
+  tags: string[]
+  version: number
+  recommendedTools: string[]
+  recommendedSettings: Record<string, unknown>
+  body: string
+}
+
+export interface PersonaProviderSelection {
+  name: string
+  model: string
+}
+
+export interface PersonaInstantiatePayload {
+  agentName: string
+  provider: PersonaProviderSelection
+  tools: string[] | null
+  description: string | null
+  previewOnly: boolean
+}
+
+export interface PersonaInstantiationView {
+  personaId: string
+  source: PersonaSource
+  agentName: string
+  agentMarkdown: string
+  warnings: string[]
+  previewOnly: boolean
+  created: boolean
+}
+
 /** 审计查询的分页参数：两张表各有一套游标，互不影响。 */
 export interface AuditQueryOptions {
   llmLimit?: number

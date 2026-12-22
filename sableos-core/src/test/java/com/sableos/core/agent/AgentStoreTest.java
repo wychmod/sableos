@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -126,5 +127,68 @@ class AgentStoreTest {
         .containsEntry("AGENT.md", "body")
         .containsEntry("scripts/a.py", "code")
         .doesNotContainKey("sableos.db");
+  }
+
+  @Test
+  @DisplayName("writeAll 拒绝 agents/<name> 目录符号链接且不触碰外部文件")
+  void writeAll_rejectsSymlinkedAgentDirectory() throws IOException {
+    Path realAgents = Files.createDirectories(root.resolve("agents"));
+    Path outside = Files.createTempDirectory("sableos-agent-outside-");
+    outside.toFile().deleteOnExit();
+    Path outsideDefinition = outside.resolve("AGENT.md");
+    Files.writeString(outsideDefinition, "sentinel");
+    Path link = realAgents.resolve("evil");
+    try {
+      Files.createSymbolicLink(link, outside);
+    } catch (UnsupportedOperationException | IOException e) {
+      Assumptions.abort("当前文件系统不支持符号链接：" + e.getMessage());
+    }
+
+    assertThatThrownBy(() -> store().exists("evil"))
+        .isInstanceOf(AgentBoundaryException.class)
+        .extracting(error -> ((AgentBoundaryException) error).symlink())
+        .isEqualTo(true);
+    assertThatThrownBy(() -> store().writeAll("evil", java.util.Map.of("AGENT.md", "overwrite")))
+        .isInstanceOf(AgentBoundaryException.class)
+        .hasMessageContaining("符号链接");
+    assertThat(Files.readString(outsideDefinition)).isEqualTo("sentinel");
+    assertThat(outside.resolve("AGENT.md")).isRegularFile();
+  }
+
+  @Test
+  @DisplayName("writeAll 拒绝 agents 根本身是符号链接且不在外部落盘")
+  void writeAll_rejectsSymlinkedAgentsRoot() throws IOException {
+    Path outside = Files.createTempDirectory("sableos-agents-root-outside-");
+    outside.toFile().deleteOnExit();
+    try {
+      Files.createSymbolicLink(root.resolve("agents"), outside);
+    } catch (UnsupportedOperationException | IOException e) {
+      Assumptions.abort("当前文件系统不支持符号链接：" + e.getMessage());
+    }
+
+    assertThatThrownBy(() -> store().writeAll("demo", java.util.Map.of("AGENT.md", "x")))
+        .isInstanceOf(AgentBoundaryException.class)
+        .hasMessageContaining("Agent 根目录是符号链接");
+    assertThat(outside.resolve("demo")).doesNotExist();
+  }
+
+  @Test
+  @DisplayName("writeAll 拒绝 AGENT.md 符号链接且不覆盖链接目标")
+  void writeAll_rejectsSymlinkedDefinitionFile() throws IOException {
+    Path agentDir = Files.createDirectories(root.resolve("agents").resolve("demo"));
+    Path outside = Files.createTempDirectory("sableos-definition-outside-");
+    outside.toFile().deleteOnExit();
+    Path outsideDefinition = outside.resolve("AGENT.md");
+    Files.writeString(outsideDefinition, "sentinel");
+    try {
+      Files.createSymbolicLink(agentDir.resolve("AGENT.md"), outsideDefinition);
+    } catch (UnsupportedOperationException | IOException e) {
+      Assumptions.abort("当前文件系统不支持符号链接：" + e.getMessage());
+    }
+
+    assertThatThrownBy(() -> store().writeAll("demo", java.util.Map.of("AGENT.md", "overwrite")))
+        .isInstanceOf(AgentBoundaryException.class)
+        .hasMessageContaining("符号链接");
+    assertThat(Files.readString(outsideDefinition)).isEqualTo("sentinel");
   }
 }
