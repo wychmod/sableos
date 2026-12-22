@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sableos.core.interaction.CompositeTargetVersionResolver;
+import com.sableos.core.knowledge.KnowledgeHashes;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -244,6 +245,14 @@ public final class ToolAuditArgumentMinimizer {
       out.put(spec.field(), sanitizer.sanitize(stripQuery(value.asText(""))).text());
       return;
     }
+    if (spec.mode() == FieldMode.INTEGER) {
+      if (value.isIntegralNumber() && value.canConvertToInt()) {
+        out.put(spec.field(), value.intValue());
+      } else {
+        redactedKeys.add(spec.field());
+      }
+      return;
+    }
     out.put(spec.field(), sanitizer.sanitize(value.asText("")).text());
   }
 
@@ -279,6 +288,11 @@ public final class ToolAuditArgumentMinimizer {
     }
     if (spec.mode() == CountMode.LENGTH) {
       out.put(spec.outputKey(), value.isValueNode() ? value.asText("").length() : 0);
+      return;
+    }
+    if (spec.mode() == CountMode.HASH) {
+      out.put(
+          spec.outputKey(), value.isValueNode() ? KnowledgeHashes.sha256Hex(value.asText("")) : "");
       return;
     }
     if (spec.mode() == CountMode.BOOLEAN_FLAGS) {
@@ -381,6 +395,8 @@ public final class ToolAuditArgumentMinimizer {
   private enum FieldMode {
     /** 标量原值（脱敏后保留，截断到摘要上限）。 */
     PLAIN,
+    /** 整数标量：保留数字类型，供 topK 一类结构化审计字段使用。 */
+    INTEGER,
     /** 标量 URL：先去掉 query / fragment，再脱敏。 */
     STRIP_QUERY,
     /** 标量数组：逐项脱敏保留（如 shell 的 argv）。 */
@@ -391,6 +407,8 @@ public final class ToolAuditArgumentMinimizer {
   private enum CountMode {
     /** 文本字符数。 */
     LENGTH,
+    /** 文本 SHA-256（敏感或长文本只保留对账指纹）。 */
+    HASH,
     /** 数组条数。 */
     SIZE,
     /** 数组每条的布尔标志（只保留布尔值本身，见 {@link #booleanFlags}）。 */
@@ -455,6 +473,13 @@ public final class ToolAuditArgumentMinimizer {
         rule("save-memory", List.of(plain("scope")), List.of(length("content", "contentChars"))));
     rules.put("recall_memory", rule("recall-memory", List.of(plain("keyword")), List.of()));
     rules.put("web_search", rule("web-search", List.of(), List.of(length("query", "queryChars"))));
+    // 063：检索问题可能包含企业内部信息；只留可对账指纹，结果侧 hitCount/degraded 由工具输出记录。
+    rules.put(
+        "retrieve_knowledge",
+        rule(
+            "retrieve-knowledge",
+            List.of(plain("kbId"), integer("topK")),
+            List.of(hash("query", "queryHash"))));
     rules.put(
         "ask_user", rule("ask-user", List.of(), List.of(length("question", "questionChars"))));
     rules.put("todo_write", rule("todo-write", List.of(), List.of(size("todos", "todoCount"))));
@@ -512,6 +537,10 @@ public final class ToolAuditArgumentMinimizer {
     return new FieldSpec(field, FieldMode.PLAIN);
   }
 
+  private static FieldSpec integer(String field) {
+    return new FieldSpec(field, FieldMode.INTEGER);
+  }
+
   private static FieldSpec urlWithoutQuery(String field) {
     return new FieldSpec(field, FieldMode.STRIP_QUERY);
   }
@@ -526,6 +555,10 @@ public final class ToolAuditArgumentMinimizer {
 
   private static CountSpec size(String field, String outputKey) {
     return new CountSpec(field, outputKey, CountMode.SIZE);
+  }
+
+  private static CountSpec hash(String field, String outputKey) {
+    return new CountSpec(field, outputKey, CountMode.HASH);
   }
 
   private static CountSpec booleanFlags(String field, String outputKey) {

@@ -42,6 +42,7 @@ type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
 interface RequestOptions {
   method?: HttpMethod
   body?: unknown
+  form?: FormData
   timeoutMs?: number
   base?: string
 }
@@ -50,12 +51,14 @@ interface ApiErrorOptions {
   httpStatus?: number | null
   code?: number | null
   traceId?: string | null
+  data?: unknown
 }
 
 export class ApiError extends Error {
   readonly httpStatus: number | null
   readonly code: number | null
   readonly traceId: string | null
+  readonly data: unknown
 
   constructor(message: string, options: ApiErrorOptions = {}) {
     super(message)
@@ -63,6 +66,7 @@ export class ApiError extends Error {
     this.httpStatus = options.httpStatus ?? null
     this.code = options.code ?? null
     this.traceId = options.traceId ?? null
+    this.data = options.data ?? null
   }
 }
 
@@ -93,14 +97,20 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
   try {
     const headers: Record<string, string> = { ...authHeaders() }
-    if (options.body !== undefined) {
+    // FormData must let the browser set the multipart boundary; never set Content-Type here.
+    if (options.form === undefined && options.body !== undefined) {
       headers['Content-Type'] = 'application/json'
     }
 
     const response = await fetch(`${base}${path}`, {
       method,
       headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body:
+        options.form !== undefined
+          ? options.form
+          : options.body === undefined
+            ? undefined
+            : JSON.stringify(options.body),
       signal: controller.signal,
       credentials: 'same-origin',
     })
@@ -137,6 +147,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
         httpStatus: response.status,
         code: payload.code,
         traceId: payload.traceId,
+        data: payload.data,
       },
     )
   } catch (error) {

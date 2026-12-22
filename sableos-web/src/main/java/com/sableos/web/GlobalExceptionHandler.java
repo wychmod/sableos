@@ -1,5 +1,8 @@
 package com.sableos.web;
 
+import com.sableos.core.knowledge.KnowledgeBaseInUseException;
+import com.sableos.core.knowledge.KnowledgeErrorCode;
+import com.sableos.core.knowledge.KnowledgeException;
 import com.sableos.core.provider.ProviderFailureException;
 import com.sableos.core.provider.ProviderNotConfiguredException;
 import com.sableos.core.sandbox.WhitelistDuplicateException;
@@ -102,6 +105,33 @@ public class GlobalExceptionHandler {
       message = code;
     }
     return error(personaStatus(ex.code()), code + ": " + message);
+  }
+
+  /** 063 — 知识库稳定原因码：400 / 404 / 409 / 503。 */
+  @ExceptionHandler(KnowledgeException.class)
+  public ResponseEntity<ApiResponse<Void>> handleKnowledge(KnowledgeException ex) {
+    String code = ex.code().name();
+    LOG.warn("Knowledge request rejected: code={} reason={}", code, sanitize(ex.getMessage()));
+    String message = sanitize(ex.getMessage());
+    if (message.isBlank()) {
+      message = code;
+    }
+    return error(knowledgeStatus(ex.code()), code + ": " + message);
+  }
+
+  /** 063 — 删除仍被 Agent 引用的知识库：data 固定包含 boundAgents。 */
+  @ExceptionHandler(KnowledgeBaseInUseException.class)
+  public ResponseEntity<ApiResponse<java.util.Map<String, Object>>> handleKnowledgeInUse(
+      KnowledgeBaseInUseException ex) {
+    LOG.warn(
+        "Knowledge base in use: kbId={} agents={}", sanitize(ex.kbId()), ex.boundAgents().size());
+    java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+    data.put("errorCode", KnowledgeErrorCode.KNOWLEDGE_BASE_IN_USE.name());
+    data.put("kbId", ex.kbId());
+    data.put("boundAgents", ex.boundAgents());
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(ApiResponse.error(409, "KNOWLEDGE_BASE_IN_USE: 知识库仍被 Agent 引用", data));
   }
 
   /** 400 — 业务层可归因于请求的参数错误（缺参、格式非法、超长、provider 未注册等）。 */
@@ -589,6 +619,20 @@ public class GlobalExceptionHandler {
     return ResponseEntity.status(status)
         .contentType(MediaType.APPLICATION_JSON)
         .body(ApiResponse.error(status.value(), message));
+  }
+
+  private static HttpStatus knowledgeStatus(KnowledgeErrorCode code) {
+    return switch (code) {
+      case KNOWLEDGE_BASE_NOT_FOUND, DOCUMENT_NOT_FOUND -> HttpStatus.NOT_FOUND;
+      case KNOWLEDGE_BASE_NAME_CONFLICT,
+              KNOWLEDGE_BASE_IN_USE,
+              INDEX_NOT_READY,
+              INDEX_BUILD_FAILED ->
+          HttpStatus.CONFLICT;
+      case EMBEDDING_NOT_CONFIGURED, EMBEDDING_UNAVAILABLE, SEARCH_FAILED ->
+          HttpStatus.SERVICE_UNAVAILABLE;
+      default -> HttpStatus.BAD_REQUEST;
+    };
   }
 
   private static String readableClientMessage(Exception ex) {

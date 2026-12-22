@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" role="img" aria-labelledby="title desc">
   <title id="title">SableOS 架构：接入层 → 引擎层 → 能力层 → 基础层</title>
-  <desc id="desc">当前单机运行时。接入层是 CLI（chat / run / eval）、Web（REST、SSE、管理台）和定时调度。引擎层是 AgentService 与 ReActLoop，含上下文预算、审批、Hook、断点续执行和受控委派。能力层是 Provider、Memory、Tool 与 Notify。基础层是 SQLite 或 PostgreSQL，以及 .sableos/ 文件系统。人格库以 copy-in 模板生成独立 Agent；知识库和三个 IM 渠道尚未建库。</desc>
+  <desc id="desc">当前 11 个 Maven 模块的单机运行时。接入层是 CLI（chat / run / eval / kb）、Web（REST、SSE、管理台）和定时调度。引擎层是 AgentService 与 ReActLoop，含上下文预算、审批、Hook、断点续执行和受控委派。能力层是 Provider、Memory、Tool、Knowledge 与 Notify；知识库提供多格式摄取、两段式双缓冲索引、关键词与向量 RRF 混合召回。基础层是 SQLite 或 PostgreSQL，以及 .sableos/ 文件系统，Flyway 最高版本 V23。人格库以 copy-in 模板生成独立 Agent；三个 IM 渠道尚未建库。</desc>
   <rect width="1200" height="700" fill="#FBF8F4"/>
   <g font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif">
 
@@ -22,10 +22,11 @@
       <rect x="500" y="28" width="324" height="92" rx="12"/>
       <rect x="840" y="28" width="324" height="92" rx="12"/>
       <rect x="160" y="164" width="484" height="100" rx="12"/>
-      <rect x="160" y="316" width="242" height="108" rx="12"/>
-      <rect x="418" y="316" width="242" height="108" rx="12"/>
-      <rect x="676" y="316" width="242" height="108" rx="12"/>
-      <rect x="934" y="316" width="230" height="108" rx="12"/>
+      <rect x="160" y="316" width="184" height="108" rx="12"/>
+      <rect x="356" y="316" width="184" height="108" rx="12"/>
+      <rect x="552" y="316" width="184" height="108" rx="12"/>
+      <rect x="748" y="316" width="184" height="108" rx="12"/>
+      <rect x="944" y="316" width="220" height="108" rx="12"/>
       <rect x="160" y="476" width="492" height="104" rx="12"/>
       <rect x="668" y="476" width="496" height="104" rx="12"/>
     </g>
@@ -36,9 +37,10 @@
       <rect x="856" y="46" width="3" height="56" rx="1.5"/>
       <rect x="176" y="184" width="3" height="60" rx="1.5"/>
       <rect x="176" y="338" width="3" height="64" rx="1.5"/>
-      <rect x="434" y="338" width="3" height="64" rx="1.5"/>
-      <rect x="692" y="338" width="3" height="64" rx="1.5"/>
-      <rect x="950" y="338" width="3" height="64" rx="1.5"/>
+      <rect x="372" y="338" width="3" height="64" rx="1.5"/>
+      <rect x="568" y="338" width="3" height="64" rx="1.5"/>
+      <rect x="764" y="338" width="3" height="64" rx="1.5"/>
+      <rect x="960" y="338" width="3" height="64" rx="1.5"/>
       <rect x="176" y="498" width="3" height="60" rx="1.5"/>
       <rect x="684" y="498" width="3" height="60" rx="1.5"/>
     </g>
@@ -48,10 +50,11 @@
       <text x="662" y="68">Web Service</text>
       <text x="1002" y="68">AgentScheduler</text>
       <text x="402" y="206">AgentService</text>
-      <text x="281" y="358">ProviderService</text>
-      <text x="539" y="358">MemoryService</text>
-      <text x="797" y="358">Tool + Sandbox</text>
-      <text x="1049" y="358">Notify</text>
+      <text x="252" y="358">ProviderService</text>
+      <text x="448" y="358">MemoryService</text>
+      <text x="644" y="358">Tool + Sandbox</text>
+      <text x="840" y="358">KnowledgeService</text>
+      <text x="1054" y="358">Notify</text>
       <text x="406" y="520">SQLite / PostgreSQL</text>
       <text x="916" y="520">.sableos/ 文件系统</text>
     </g>
@@ -62,16 +65,18 @@
       <text x="662" y="94">REST · SSE · 管理台</text>
       <text x="1002" y="94">cron 定时触发</text>
       <text x="402" y="232">chat、serve、定时汇入同一次运行</text>
-      <text x="281" y="384">显式映射 · 故障恢复</text>
-      <text x="281" y="404">费用按用量估算</text>
-      <text x="539" y="384">会话记忆 + 长期记忆</text>
-      <text x="539" y="404">候选审核 · 按需召回</text>
-      <text x="797" y="384">28 个内置工具 · MCP</text>
-      <text x="797" y="404">Skill 正文与包内资料</text>
-      <text x="1049" y="384">全局 webhook</text>
-      <text x="1049" y="404">发前过沙箱</text>
+      <text x="252" y="384">显式映射 · 故障恢复</text>
+      <text x="252" y="404">费用按用量估算</text>
+      <text x="448" y="384">会话记忆 + 长期记忆</text>
+      <text x="448" y="404">候选审核 · 按需召回</text>
+      <text x="644" y="384">29 个内置工具 · MCP</text>
+      <text x="644" y="404">Skill 正文与包内资料</text>
+      <text x="840" y="384">关键词 + 向量 · RRF</text>
+      <text x="840" y="404">原子切代 · 显式降级</text>
+      <text x="1054" y="384">全局 webhook</text>
+      <text x="1054" y="404">发前过沙箱</text>
       <text x="406" y="546">会话 · 审计 · 运行检查点</text>
-      <text x="406" y="566">Flyway 双轨，默认 SQLite</text>
+      <text x="406" y="566">Flyway V23 双轨，默认 SQLite</text>
       <text x="916" y="546">Agent 目录 · Skill · 人格模板 · 记忆</text>
       <text x="916" y="566">一个目录定义一个 Agent</text>
     </g>
@@ -86,6 +91,6 @@
       <text x="600" y="454">↓</text>
     </g>
 
-    <text x="600" y="662" fill="#7A6E64" font-size="13" text-anchor="middle">人格库通过 copy-in 生成 Agent 目录；知识库和飞书 / 企微 / 钉钉仍是目标模块，不画进当前请求链路。</text>
+    <text x="600" y="662" fill="#7A6E64" font-size="13" text-anchor="middle">人格库通过 copy-in 生成 Agent 目录；知识库已接入检索与索引代管理，飞书 / 企微 / 钉钉入站仍待接入。</text>
   </g>
 </svg>

@@ -36,16 +36,18 @@ spring:
     dashscope:
       enabled: false
 
+  servlet:
+    multipart:
+      # 063：知识库文档上限 20 MiB；multipart 层留请求开销余量，让合法文档先到
+      # DocumentSecurityValidator 做精确的 20 MiB 校验。
+      # 028：Skill zip 的 5 MiB 整包上限仍由 SkillStagingValidator 在应用层强制。
+      max-file-size: 25MB
+      max-request-size: 28MB
+
 server:
   # 显式配置 SERVER_ADDRESS 才对其他主机开放管理台与 API。
   address: 127.0.0.1
   port: 8080
-  servlet:
-    multipart:
-      # 028：Skill zip 整包上限 5 MiB（SkillStagingValidator 的 maxPackageBytes），
-      # 这里留 1 MiB 余量；Boot 默认 1 MB 会把合法包直接拒掉并落到 500。
-      max-file-size: 6MB
-      max-request-size: 8MB
 
 # 工作区根（默认工作目录下 .sableos/）
 # 27 节：支持系统属性 sableos.root 覆盖（java -Dsableos.root=/tmp/ws ...），
@@ -121,6 +123,41 @@ sableos:
   # 会导致模型看到的「今天/明天」整体偏移（差 8 小时），部署到非本地时区机器时应显式填。
   # 非法 IANA 名直接启动失败（不静默回落 GMT）。
   timezone: ${SABLEOS_TIMEZONE:}
+
+  # --- 知识库（063）---
+  # 默认不配置向量模型：检索自动降级为关键词路并显式标记 degraded=true。
+  # providers 是显式「名称 -> 类型」映射，不做 classpath 类型扫描：
+  #   embedding:
+  #     enabled: true
+  #     default-provider: local-mock
+  #     providers:
+  #       local-mock:
+  #         type: mock
+  #         model: mock-embedding
+  #         dimension: 64
+  # openai / dashscope 使用兼容 /embeddings 协议；api-key 建议仅由环境变量注入。
+  embedding:
+    enabled: ${SABLEOS_EMBEDDING_ENABLED:false}
+    default-provider: ${SABLEOS_EMBEDDING_DEFAULT_PROVIDER:}
+    providers: {}
+
+  knowledge:
+    # 留空 = <workspace.root>/knowledge/imports；导入路径必须落在该根目录内且拒绝符号链接。
+    import-root: ""
+    max-file-bytes: 20971520
+    validate-bindings-on-startup: true
+    default-top-k: 5
+    max-top-k: 20
+    rrf-k: 60
+    keyword-weight: 1.0
+    vector-weight: 1.0
+    embedding-timeout: 10s
+    backend-timeout: 15s
+    embedding-concurrency: 4
+    max-pending-chunks: 256
+    build-wait-timeout: 5m
+    default-chunk-size: 800
+    default-chunk-overlap: 120
 
   # --- 022 人机交互（Web 交互运行）---
   interaction:

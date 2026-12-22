@@ -47,6 +47,19 @@ public class StorageTestApplication {
     return new JpaNotifyChannelStore(repository);
   }
 
+  /** 063：知识库双方言 ChunkStore 的 SQLite 契约测试入口。 */
+  @Bean
+  public com.sableos.storage.knowledge.JdbcKnowledgeChunkStore knowledgeChunkStore(
+      com.sableos.storage.knowledge.KnowledgeBaseRepository knowledgeBases,
+      com.sableos.storage.knowledge.KnowledgeGenerationRepository generations,
+      com.sableos.storage.knowledge.KnowledgeDocumentRepository documents,
+      com.sableos.storage.knowledge.KnowledgeChunkRepository chunks,
+      com.sableos.storage.knowledge.KnowledgeEmbeddingRepository embeddings,
+      org.springframework.jdbc.core.JdbcTemplate jdbcTemplate) {
+    return new com.sableos.storage.knowledge.JdbcKnowledgeChunkStore(
+        knowledgeBases, generations, documents, chunks, embeddings, jdbcTemplate);
+  }
+
   /** 019：工具结果引用存储（原文回退读取口复用 {@link JpaSessionManager}）。 */
   @Bean
   public com.sableos.storage.prompt.JpaToolResultRefStore toolResultRefStore(

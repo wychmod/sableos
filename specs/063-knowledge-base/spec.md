@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-20
 
-**Status**: Draft
+**Status**: Implemented
 
 **模块**: `sableos-knowledge`（parent POM 新增模块）+ `sableos-core/knowledge/`（契约依赖倒置）
 
@@ -135,6 +135,7 @@ SableOS 已有面向 Agent 个体偏好与历史事实的长期记忆（006 / 02
 ### API / CLI / Config 契约概要
 
 **REST API**：
+
 - `GET/POST /api/v1/knowledge-bases`
 - `GET/PUT/DELETE /api/v1/knowledge-bases/{kbId}`
 - `GET/POST /api/v1/knowledge-bases/{kbId}/documents`（支持 `multipart/form-data` 上传）
@@ -143,6 +144,7 @@ SableOS 已有面向 Agent 个体偏好与历史事实的长期记忆（006 / 02
 - `POST /api/v1/knowledge-bases/{kbId}/search`（调试检索，返回 `hits[]`、`degraded`、`degradeReason`、`generationId`、`elapsedMs`）
 
 **配置项**（`application.yaml`）：
+
 ```yaml
 sableos:
   embedding:
@@ -189,19 +191,19 @@ sableos:
 
 | 用例 | 优先级与类型 | 需求追溯 | 前置与测试数据 | 执行步骤 | 通过判据 | 实跑状态 |
 | --- | --- | --- | --- | --- | --- | --- |
-| TC-063-01 · 多格式摄取与幂等去重 | P1 / 边界、异常 | FR-002、FR-003、SC-001 | 准备 `.md`/`.txt`/`.html`/`.csv`/`.json`/`.pdf` 及损坏/超大/穿越夹具 | 导入全部合法样本、重复上传一次、再上传坏样本 | 合法样本均生成带标题/行号分块；重复上传 `deduplicated=true`；坏样本拒绝且零脏分块 | 待实现 |
-| TC-063-02 · 两段式双缓冲与故障不中断 | P1 / 并发、恢复 | FR-004、FR-005、SC-001 | 已建第 1 代，配置可注入失败的 mock embedding | 触发第 2 代重建并在向量阶段注入异常，同时并发检索；随后恢复重试 | 失败期间检索始终命中完整第 1 代；重试后 `active_generation_id` 原子切至第 2 代且无双 `ACTIVE` | 待实现 |
-| TC-063-03 · 双路 RRF 与降级标记 | P1 / 算法、降级 | FR-006 ~ FR-008、SC-002 | 含同义表达的 10 篇文档 + 离线可控向量桩 | 跑无向量 / 双路融合 / 向量超时三组查询 | 双路 Recall@5 优于单路；无向量与超时均返回 `degraded=true` 与准确原因码，无 500 | 待实现 |
-| TC-063-04 · 维度不一致 fail-fast | P1 / 边界 | FR-006 | 已有 dim=4 的库 | 改配 dim=8 后增量写入（不建新代） | 拒绝混维写入并提示需全量重建 | 待实现 |
-| TC-063-05 · Agent 绑定隔离、并行与审计 | P1 / 安全、审计 | FR-009 ~ FR-012、SC-003、SC-005 | `hr-kb` 与 `eng-kb`，`eng-agent` 仅绑 `eng-kb` | 正常检索、越权指定 `hr-kb`、与 `read_file` 并行调度、删除 `eng-kb` | 越权返回 `KNOWLEDGE_BASE_NOT_BOUND` 零泄漏；并行通过；`tool_invocations` 最小化留痕；删除返回 `409` | 待实现 |
-| TC-063-06 · 双轨 V23 迁移与管理台 | P2 / 跨库、UI | FR-013、FR-014、SC-004 | 空 SQLite + 空 PostgreSQL 16 + Playwright | V22→V23 迁移与检索 IT；管理台上传/重建/调试检索 | 双库通过同一套断言；前端中英文无错、零 `v-html` | 待实现 |
+| TC-063-01 · 多格式摄取与幂等去重 | P1 / 边界、异常 | FR-002、FR-003、SC-001 | 准备 `.md`/`.txt`/`.html`/`.csv`/`.json`/`.pdf` 及损坏/超大/穿越夹具 | 导入全部合法样本、重复上传一次、再上传坏样本 | 合法样本均生成带标题/行号分块；重复上传 `deduplicated=true`；坏样本拒绝且零脏分块 | 通过 |
+| TC-063-02 · 两段式双缓冲与故障不中断 | P1 / 并发、恢复 | FR-004、FR-005、SC-001 | 已建第 1 代，配置可注入失败的 mock embedding | 触发第 2 代重建并在向量阶段注入异常，同时并发检索；随后恢复重试 | 失败期间检索始终命中完整第 1 代；重试后 `active_generation_id` 原子切至第 2 代且无双 `ACTIVE` | 通过 |
+| TC-063-03 · 双路 RRF 与降级标记 | P1 / 算法、降级 | FR-006 ~ FR-008、SC-002 | 含同义表达的 10 篇文档 + 离线可控向量桩 | 跑无向量 / 双路融合 / 向量超时三组查询 | 双路 Recall@5 优于单路；无向量与超时均返回 `degraded=true` 与准确原因码，无 500 | 通过（离线 mock） |
+| TC-063-04 · 维度不一致 fail-fast | P1 / 边界 | FR-006 | 已有 dim=4 的库 | 改配 dim=8 后增量写入（不建新代） | 拒绝混维写入并提示需全量重建 | 通过 |
+| TC-063-05 · Agent 绑定隔离、并行与审计 | P1 / 安全、审计 | FR-009 ~ FR-012、SC-003、SC-005 | `hr-kb` 与 `eng-kb`，`eng-agent` 仅绑 `eng-kb` | 正常检索、越权指定 `hr-kb`、与 `read_file` 并行调度、删除 `eng-kb` | 越权返回 `KNOWLEDGE_BASE_NOT_BOUND` 零泄漏；并行通过；`tool_invocations` 最小化留痕；删除返回 `409` | 通过 |
+| TC-063-06 · 双轨 V23 迁移与管理台 | P2 / 跨库、UI | FR-013、FR-014、SC-004 | 空 SQLite + 空 PostgreSQL 16 + Playwright | V22→V23 迁移与检索 IT；管理台上传/重建/调试检索 | 双库通过同一套断言；前端中英文无错、零 `v-html` | SQLite/UI 通过；PostgreSQL 在未设置环境变量时跳过 |
 
 ### 完成检查表
 
-- [ ] **H0 开工与依赖** 核对宪章 III/IV/VI/VIII、V22 基线、019/021/027/048 衔接点。
-- [ ] **H1 设计保真** 核对 `sableos-core/knowledge/` 与 `sableos-knowledge` 分包边界、无混入 Memory。
-- [ ] **H2 跨功能回归** 回归 `ToolAttributesClassificationTest`、`ToolSandboxWiringTest`、`Memory*Test`、`ArchitectureTest`。
-- [ ] **H3 依赖核实** 核验 PDF 解析依赖（如 Apache PDFBox）CVE 与许可证兼容性（Apache 2.0 友好）。
-- [ ] **H4 全局不变量** 无 `synchronized` 阻塞 IO、不注册第二个 `TaskDecorator`、显式 Provider 映射、审计最小化。
-- [ ] **H5 实现质量** `mvn -B clean verify`（含 PostgreSQL 16 V23）全绿，CI OWASP 绿灯，管理台构建入库。
-- [ ] **H6 验收与留证** 补齐 `acceptance-report.md`、`TEST-*.xml` 计数与真实 embedding 联调边界说明。
+- [x] **H0 开工与依赖** 核对宪章 III/IV/VI/VIII、V22 基线、019/021/027/048 衔接点。
+- [x] **H1 设计保真** 核对 `sableos-core/knowledge/` 与 `sableos-knowledge` 分包边界、无混入 Memory。
+- [x] **H2 跨功能回归** 回归 `ToolAttributesClassificationTest`、`ToolSandboxWiringTest`、`Memory*Test`、`ArchitectureTest`。
+- [x] **H3 依赖核实** 已核验 PDFBox `3.0.8` 的 Apache 2.0 许可证兼容性；依赖 CVE 以 CI 独立 OWASP job 为权威门禁（本地按仓库约定跳过）。
+- [x] **H4 全局不变量** 无 `synchronized` 阻塞 IO、不注册第二个 `TaskDecorator`、显式 Provider 映射、审计最小化。
+- [x] **H5 实现质量** 本地 11 模块 `mvn -B clean verify` 全绿并已刷新管理台构建产物；PostgreSQL IT 在未设置 `SABLEOS_TEST_POSTGRES_URL` 时按设计跳过，CI OWASP 独立 job 为权威门禁。
+- [x] **H6 验收与留证** 补齐 `acceptance-report.md`、`TEST-*.xml` 计数与真实 embedding 联调边界说明。

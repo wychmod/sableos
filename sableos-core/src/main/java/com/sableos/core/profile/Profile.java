@@ -24,6 +24,7 @@ import java.util.Set;
  * @param delegation 受控子 Agent 委派配置（023，缺省 DISABLED，既有行为不变）
  * @param memoryExtraction 自动记忆候选提取配置（027，缺省 DISABLED，既有行为不变）
  * @param repeatedFailure 只读工具连续重复失败提前收尾配置（035，缺省 DISABLED，既有行为不变）
+ * @param knowledgeBases 可选的知识库绑定 ID 列表（063，缺省空集；仅允许引用已存在知识库）
  */
 public record Profile(
     String name,
@@ -39,7 +40,8 @@ public record Profile(
     ToolDiscoveryConfig toolDiscovery,
     DelegationConfig delegation,
     MemoryExtractionConfig memoryExtraction,
-    RepeatedFailureConfig repeatedFailure) {
+    RepeatedFailureConfig repeatedFailure,
+    List<String> knowledgeBases) {
 
   public Profile {
     // 内联 List.copyOf：SpotBugs 经 helper 间接调用无法识别不可变包装（EI_EXPOSE_REP），勿改回抽方法
@@ -54,6 +56,41 @@ public record Profile(
     memoryExtraction =
         (memoryExtraction == null) ? MemoryExtractionConfig.disabled() : memoryExtraction;
     repeatedFailure = (repeatedFailure == null) ? RepeatedFailureConfig.DISABLED : repeatedFailure;
+    knowledgeBases = (knowledgeBases == null) ? List.of() : List.copyOf(knowledgeBases);
+  }
+
+  /** 063 前既有 14 参构造：知识库绑定默认空集。 */
+  public Profile(
+      String name,
+      String description,
+      Identity identity,
+      ProviderRef provider,
+      List<String> tools,
+      List<String> mcpServers,
+      List<String> channels,
+      List<ScheduleConfig> schedules,
+      List<String> bootstrap,
+      Settings settings,
+      ToolDiscoveryConfig toolDiscovery,
+      DelegationConfig delegation,
+      MemoryExtractionConfig memoryExtraction,
+      RepeatedFailureConfig repeatedFailure) {
+    this(
+        name,
+        description,
+        identity,
+        provider,
+        tools,
+        mcpServers,
+        channels,
+        schedules,
+        bootstrap,
+        settings,
+        toolDiscovery,
+        delegation,
+        memoryExtraction,
+        repeatedFailure,
+        List.of());
   }
 
   /** 021 前既有 10 参构造：发现、委派与记忆提取默认关闭。 */

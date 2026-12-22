@@ -35,6 +35,7 @@
     <module>sableos-channel-cli</module>
     <module>sableos-web</module>
     <module>sableos-storage</module>
+    <module>sableos-knowledge</module>
     <module>sableos-cli</module>
     <module>sableos-boot</module>
   </modules>
@@ -87,6 +88,10 @@
     <!-- web_fetch 的 HTML 解析（唯一新增依赖）。1.24.1 无已知 CVE；
          CVE-2026-75140（XmlTreeBuilder 内存耗尽）已在 1.23.2 修复。 -->
     <jsoup.version>1.24.1</jsoup.version>
+
+    <!-- 知识库 PDF 解析：Apache PDFBox 3.0.8（Apache 2.0，JDK 21 兼容）。
+         3.x 的 Loader/API 与 2.x 不同，版本只在此处锁定；升级前须复核 CVE 与许可证。 -->
+    <pdfbox.version>3.0.8</pdfbox.version>
 
     <!-- 开发规范：Google 格式（Spotless）+ 阿里 P3C（PMD 6.x，2.1.1 为兼容线）+ Checkstyle 兜底 -->
     <spotless.version>2.43.0</spotless.version>
@@ -252,6 +257,11 @@
       </dependency>
       <dependency>
         <groupId>com.sableos</groupId>
+        <artifactId>sableos-knowledge</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.sableos</groupId>
         <artifactId>sableos-cli</artifactId>
         <version>${project.version}</version>
       </dependency>
@@ -285,6 +295,12 @@
         <groupId>org.jsoup</groupId>
         <artifactId>jsoup</artifactId>
         <version>${jsoup.version}</version>
+      </dependency>
+      <!-- PDFBox：知识库 PDF 文本抽取；版本与许可证集中在此管理。 -->
+      <dependency>
+        <groupId>org.apache.pdfbox</groupId>
+        <artifactId>pdfbox</artifactId>
+        <version>${pdfbox.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

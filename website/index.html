@@ -24,6 +24,7 @@
     <nav>
       <a href="#quickstart" data-en="Quick start">快速开始</a>
       <a href="#architecture" data-en="Architecture">架构</a>
+      <a href="#knowledge" data-en="Knowledge">知识库</a>
       <a href="#personas" data-en="Personas">人格库</a>
       <a href="#roadmap" data-en="Roadmap">路线图</a>
       <a href="#docs" data-en="Docs">文档</a>
@@ -63,7 +64,7 @@
             <figcaption><span data-en="A real save_memory call with a local mock model.">本地 mock 模型触发了一次真实的 save_memory 调用。</span><a href="assets/img/console-session.png" data-en="Full size ↗">查看原图 ↗</a></figcaption>
           </figure>
           <figure id="tools" hidden>
-            <a href="assets/img/console-tools.png"><img width="1360" height="880" loading="lazy" src="assets/img/console-tools.png" alt="工具页列出注册的 28 个工具" data-alt="The console lists 28 registered tools"></a>
+            <a href="assets/img/console-tools.png"><img width="1360" height="880" loading="lazy" src="assets/img/console-tools.png" alt="工具页列出注册的 29 个工具" data-alt="The console lists 29 registered tools"></a>
             <figcaption><span data-en="Inspect tool schemas. Agent permissions are checked separately.">查看工具与入参，实际可用范围取决于 Agent 授权。</span><a href="assets/img/console-tools.png" data-en="Full size ↗">查看原图 ↗</a></figcaption>
           </figure>
           <figure id="audit" hidden>
@@ -114,12 +115,26 @@ py -3 verify.py sableos-boot-0.2.0.jar</code></pre>
         <article><small>03 &nbsp; CONTROL</small><h3 data-en="Approve tool calls">检查工具权限</h3><p data-en="ToolExecutor checks grants and allowlists. Actions requiring approval pause the run. Before dispatch the target and permissions are checked again.">ToolExecutor 检查授权与白名单。需要审批时挂起运行，批准后再核对目标和权限，复检通过才执行。</p></article>
         <article><small>04 &nbsp; TRACE</small><h3 data-en="Inspect the result">回查执行结果</h3><p data-en="Follow progress over SSE. Look up model and tool records by session or trace ID, and resume eligible runs from checkpoints.">通过 SSE 查看进度，按会话或 traceId 查询模型与工具审计。符合条件的运行可从检查点恢复。</p></article>
       </div>
-      <div class="detail"><span data-en="10 Maven modules · 1 process · SQLite by default · Flyway V22">10 个 Maven 模块 · 单进程 · 默认 SQLite · Flyway V22</span><a class="link" href="https://github.com/wychmod/sableos/blob/main/docs/TechnicalSolution.md" data-en="Technical design ↗">阅读技术方案 ↗</a></div>
+      <div class="detail"><span data-en="11 Maven modules · 1 process · SQLite by default · Flyway V23">11 个 Maven 模块 · 单进程 · 默认 SQLite · Flyway V23</span><a class="link" href="https://github.com/wychmod/sableos/blob/main/docs/TechnicalSolution.md" data-en="Technical design ↗">阅读技术方案 ↗</a></div>
+    </div>
+  </section>
+  <section id="knowledge" class="block">
+    <div class="wrap">
+      <div class="kicker">03 / KNOWLEDGE</div>
+      <h2 data-en="Ground answers in your own documents">让 Agent 先查资料再回答</h2>
+      <p data-en="Knowledge bases stay local by default. Ingest six document formats, build a new index generation without interrupting reads, then retrieve through keyword and vector paths fused with RRF. Agents only search the knowledge bases explicitly bound to them.">知识库默认留在本地。摄取 6 类文档后，在不中断线上检索的前提下构建新一代索引，再用关键词与向量两路召回并经 RRF 融合。Agent 只能检索显式绑定给它的知识库。</p>
+      <div class="flow" id="knowledge-features">
+        <article><small>01 &nbsp; INGEST</small><h3 data-en="Six formats, guarded">六类格式，先过边界</h3><p data-en="Markdown, text, HTML, CSV, JSON and PDF pass extension, magic-byte, UTF-8, path and 20 MiB checks before parsing.">Markdown、文本、HTML、CSV、JSON 与 PDF 先过扩展名、魔数、UTF-8、路径与 20 MiB 上限校验，再进入解析。</p></article>
+        <article><small>02 &nbsp; INDEX</small><h3 data-en="Rebuild without a gap">重建不丢旧索引</h3><p data-en="SHA-256 dedupes documents. A STAGING generation finishes parsing, chunking and embedding first; only then is it switched to ACTIVE atomically. Failures leave the old generation online.">SHA-256 去重。新一代先在 STAGING 完成解析、切分与向量化，全部成功后才原子切换为 ACTIVE；失败时旧代继续在线。</p></article>
+        <article><small>03 &nbsp; RETRIEVE</small><h3 data-en="Hybrid, with honest degradation">混合召回，降级可见</h3><p data-en="Keyword and vector candidates run in parallel, then RRF merges ranks and deduplicates. Missing or failed embeddings return an explicit degraded result instead of pretending to be semantic search.">关键词与向量候选并行召回，再由 RRF 融合排名并去重。未配置或调用失败的 embedding 会返回显式降级结果，不伪装成语义检索。</p></article>
+        <article><small>04 &nbsp; USE</small><h3 data-en="One tool, stable citations">一个工具，稳定引用</h3><p data-en="sableos kb, REST and /admin/knowledge share the same backend. A bound Agent calls retrieve_knowledge and gets citations in [kbId:docPath#chunkIndex] form.">sableos kb、REST 与 /admin/knowledge 共用同一后端。已绑定 Agent 通过 retrieve_knowledge 检索，并使用 [kbId:docPath#chunkIndex] 形式的稳定引用。</p></article>
+      </div>
+      <div class="detail"><span data-en="list · create · import · search · rebuild · delete">list · create · import · search · rebuild · delete</span><a class="link" href="https://github.com/wychmod/sableos/blob/main/specs/063-knowledge-base/acceptance-report.md" data-en="Knowledge base acceptance ↗">知识库验收 ↗</a></div>
     </div>
   </section>
   <section id="personas" class="block">
     <div class="wrap">
-      <div class="kicker">03 / PERSONAS</div>
+      <div class="kicker">04 / PERSONAS</div>
       <h2 data-en="Start from a proven role">从成熟角色开始</h2>
       <p data-en="The JAR ships 12 read-only presets. Keep team-specific personas in .sableos/personas/ and copy one into an independent Agent; the source persona is not referenced at runtime.">随 JAR 提供 12 个只读预设。团队自定义人格存于 .sableos/personas/，再复制成独立 Agent；运行时不会引用源人格。</p>
       <div class="flow" id="persona-features">
@@ -134,15 +149,15 @@ py -3 verify.py sableos-boot-0.2.0.jar</code></pre>
   <section id="roadmap" class="block">
     <div class="wrap split">
       <div id="principles">
-        <div class="kicker">04 / SCOPE</div>
+        <div class="kicker">05 / SCOPE</div>
         <h2 data-en="Deployment boundaries">部署与验收范围</h2>
         <p data-en="Bind to loopback first. Session and run credentials do not protect every admin route. Restrict access to the whole service. External providers and tools may receive data.">先绑定回环地址。会话与运行认证未覆盖全部管理接口，请限制整站访问。使用外部模型、工具和通知渠道时，相应数据会发送到所配置的服务。</p>
         <a class="link" href="https://github.com/wychmod/sableos/blob/main/specs/060-single-node-release/acceptance-report.md" data-en="Acceptance checklist ↗">验收清单与优先级 ↗</a>
       </div>
       <dl id="ecosystem">
-        <dt data-en="v0.2.0 · Single node">v0.2.0 · 单机内核</dt><dd data-en="CLI, persona library, web console, REST, SSE, scheduling, memory, MCP, approvals, audit, checkpoints, cost estimates and fixed evaluations.">CLI、人格库、管理台、REST、SSE、调度、记忆、MCP、审批、审计、检查点、费用估算与固定评测。</dd>
+        <dt data-en="v0.2.0 · Single node">v0.2.0 · 单机内核</dt><dd data-en="CLI, persona library, local knowledge bases, web console, REST, SSE, scheduling, memory, MCP, approvals, audit, checkpoints, cost estimates and fixed evaluations.">CLI、人格库、本地知识库、管理台、REST、SSE、调度、记忆、MCP、审批、审计、检查点、费用估算与固定评测。</dd>
         <dt data-en="P1 · Verification pending">P1 · 待验证</dt><dd data-en="Live model tasks, two days of delivery to real channels, sustained load and PostgreSQL deployment need separate evidence.">真实模型任务、正式渠道连续两日收件、长时间负载和 PostgreSQL 实例部署仍需单独留证。</dd>
-        <dt data-en="P2 · Rolling out">P2 · 逐步交付</dt><dd data-en="The persona library is implemented; the knowledge library, inbound enterprise chat, SSO and multi-node coordination remain planned.">人格库已交付；知识库、飞书 / 企微 / 钉钉入站、SSO 和多节点协作仍在规划中。</dd>
+        <dt data-en="P2 · Rolling out">P2 · 逐步交付</dt><dd data-en="The persona library and knowledge base are implemented; inbound enterprise chat, SSO and multi-node coordination remain planned.">人格库与知识库已交付；飞书 / 企微 / 钉钉入站、SSO 和多节点协作仍在规划中。</dd>
       </dl>
     </div>
   </section>

@@ -56,8 +56,12 @@ Agent 通过工具操作外部世界。内置文件、Shell、HTTP 等基础工�
 - 同一个 Agent 的只读委派可以接着做，并回传结论、依据和未验证项。跨 Agent 和异步委派默认关闭
 - 审批、Hook、沙箱白名单、审计查询和管理台，与 API 在同一个进程里
 - `persona` 提供 12 个内置只读预设；自定义人格存于 `.sableos/personas/<id>/PERSONA.md`，通过 copy-in 生成独立 Agent
+- `kb` 提供本地知识库管理与检索：6 类文档解析、标题感知切分、SHA-256 去重、两段式双缓冲索引与原子切代；关键词和向量两路召回经 RRF 融合，未配置向量时显式降级
+- 管理台 `/admin/knowledge`、REST `/api/v1/knowledge-bases` 与 `sableos kb list/create/import/search/rebuild/delete` 共用同一套知识库能力；Agent 绑定知识库后可在 ReAct 中调用 `retrieve_knowledge`
 
-知识库、飞书、企微、钉钉还没有模块目录。
+当前父 POM 包含 11 个 Maven 模块，Flyway 最高版本为 V23；知识库新增五张表与关键词 / 向量索引。
+
+飞书、企微、钉钉入站还没有模块目录，多节点协作仍在规划中。
 
 ## 7. 核心特性
 
@@ -69,6 +73,7 @@ Agent 通过工具操作外部世界。内置文件、Shell、HTTP 等基础工�
 - 🔌 **对接开放标准**：工具用 MCP、跨节点 A2A 仍在规划、Agent 目录借 Anthropic Agent Skills 的形态，与生态协同不另立协议
 - 🧩 **三档工具扩展**：从零代码 Agent 目录到自写 MCP server 到原生方法，按门槛自由选择
 - 💾 **跨对话记忆**：会话加长期两层记忆，让 Agent 记得住上下文
+- 📚 **本地知识库**：多格式摄取、双缓冲索引、关键词与向量混合召回；检索结果保留 `[kbId:docPath#chunkIndex]` 稳定引用
 - 🌐 **本地持久化**：默认 SQLite 和工作区文件，升级前需一起备份
 
 ## 8. 路线图
@@ -79,6 +84,7 @@ Agent 通过工具操作外部世界。内置文件、Shell、HTTP 等基础工�
   - 五大核心能力，加上审批、沙箱、管理台、单次运行、断点续执行、费用估算和固定评测
   - 配置即 Agent、多 Agent 并存、REST API、对接 MCP
   - 12 个内置只读人格预设、自定义 `PERSONA.md` 与 copy-in 生成 Agent
+  - 本地知识库、两段式双缓冲索引、RRF 混合召回、`sableos kb`、管理台 `/admin/knowledge` 与 `retrieve_knowledge` 工具
 - **阶段二（规划）底座分布式**
   - 节点无状态化、状态外置、多副本部署
   - 支撑更大规模与高可用
@@ -86,7 +92,7 @@ Agent 通过工具操作外部世界。内置文件、Shell、HTTP 等基础工�
   - 引入 Agent 通信底座，对接 A2A
   - 让多节点上的 Agent 跨节点发现、委托、可靠异步协同
 - **仍留在后续阶段**
-  - 多租户、SSO、知识库、飞书 / 企微 / 钉钉
+  - 多租户、SSO、飞书 / 企微 / 钉钉入站、多节点协作
   - 审计查询、工具治理、管理台和基础可观测已经在单机内核里
 
 ## 9. 设计原则
