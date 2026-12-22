@@ -250,6 +250,52 @@ class KnowledgeLifecycleConcurrencyTest {
   }
 
   @Test
+  @DisplayName("删除知识库等待进行中的摄取完成，完成后不留下分块、向量或索引代")
+  void deleteKnowledgeBaseWaitsForInFlightIngestAndLeavesNoOrphans() throws Exception {
+    ControlledEmbeddingProvider provider = new ControlledEmbeddingProvider("gate", "v1", 8);
+    KnowledgeTestSupport.Fixture fixture =
+        KnowledgeTestSupport.fixtureWithProviders(temp, Map.of("gate", provider), WAIT);
+    KnowledgeBase kb =
+        KnowledgeTestSupport.createKnowledgeBase(fixture.backend(), "delete-kb-lock", "gate");
+    Path source = KnowledgeTestSupport.write(temp, "locked.md", "# Locked\n\nbody");
+    provider.blockNext();
+
+    ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    try {
+      Future<KnowledgeIngestResult> ingest =
+          executor.submit(() -> fixture.backend().ingest(kb.id(), source));
+      assertThat(provider.awaitEmbedding()).isTrue();
+      List<String> generationIds =
+          fixture.store().listGenerations(kb.id()).stream().map(KnowledgeGeneration::id).toList();
+
+      Future<Boolean> deletion =
+          executor.submit(
+              () -> {
+                fixture.backend().delete(kb.id());
+                return Boolean.TRUE;
+              });
+      Thread.sleep(150L);
+      assertThat(deletion.isDone()).isFalse();
+      assertThat(fixture.store().findKnowledgeBase(kb.id())).isPresent();
+
+      provider.releaseEmbedding();
+      assertThat(ingest.get(WAIT.toSeconds(), TimeUnit.SECONDS).generationId()).isNotBlank();
+      assertThat(deletion.get(WAIT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+
+      assertThat(fixture.store().findKnowledgeBase(kb.id())).isEmpty();
+      assertThat(fixture.store().listDocuments(kb.id())).isEmpty();
+      assertThat(fixture.store().listGenerations(kb.id())).isEmpty();
+      for (String generationId : generationIds) {
+        assertThat(fixture.store().listChunks(generationId)).isEmpty();
+        assertThat(fixture.store().embeddingsCount(generationId)).isZero();
+      }
+    } finally {
+      provider.releaseEmbedding();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
   @DisplayName("并发上传串行化：不发生 stale ACTIVE 覆盖，最终 ACTIVE 含全部文档")
   void concurrentIngestsDoNotLoseDocuments() throws Exception {
     ControlledEmbeddingProvider provider = new ControlledEmbeddingProvider("gate", "v1", 8);

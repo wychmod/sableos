@@ -60,7 +60,7 @@
 - **内置人格库（12 预设 + 自定义）**：覆盖工程、数据、产品、研究、安全、运维、支持、内容与通用办公 9 个分类，支持 CLI / REST / 管理台以 copy-in 模式预览并实例化为独立 Agent。
 - **本地知识库（063）**：支持 6 类文档解析、标题感知切分、SHA-256 去重与两段式双缓冲索引，提供关键词 + 向量 RRF 混合召回；Agent 绑定知识库后可通过 `retrieve_knowledge` 工具检索，未绑定知识库默认拒绝。
 - **自研可控 ReAct 引擎**：禁用 Spring AI 自动工具执行，由运行时显式控制上下文预算、迭代上限、工具调度、费用估算与检查点恢复（`--resume`）。
-- **28 个内置工具 + MCP 接入**：涵盖文件读写与检索、Shell、HTTP/Web、记忆、通知、人工交互、待办与只读工单委派，并支持标准 MCP Server 扩展。
+- **29 个内置工具 + MCP 接入**：涵盖文件读写与检索、Shell、HTTP/Web、记忆、通知、人工交互、待办与只读工单委派，并支持标准 MCP Server 扩展。
 - **应用层沙箱与审批复检**：路径、命令、网络白名单校验；敏感操作可挂起等待审批，在批准后执行前进行二次目标与权限复检。
 - **单 JAR 同进程托管三面**：同一进程同时提供终端 CLI（`chat` / `run` / `eval`）、REST + SSE + OpenAPI 与内嵌 Vue 3 管理台（`/admin/`）。
 - **双层记忆与全链路审计**：会话历史与长期记忆（Markdown / SQLite / Mem0）分离；全部模型调用（`llm_calls`）与工具调用（`tool_invocations`）落库，支持按运行、会话或 `traceId` 回查及固定题库回归评测（`eval`）。
@@ -71,7 +71,7 @@
 
 | 会话与流式运行 | 工具清单与入参契约 |
 | --- | --- |
-| ![会话页：在管理台直接与 Agent 对话并查看执行过程](website/assets/img/console-session.png) | ![工具页：列出 28 个已注册工具与入参结构](website/assets/img/console-tools.png) |
+| ![会话页：在管理台直接与 Agent 对话并查看执行过程](website/assets/img/console-session.png) | ![工具页：列出 29 个已注册工具与入参结构](website/assets/img/console-tools.png) |
 
 ![审计页：按会话回查模型调用、工具调用与用量统计](website/assets/img/console-audit.png)
 
@@ -163,7 +163,7 @@ CLI、HTTP 与调度共享同一进程。加载器把 `.sableos/agents/<name>/AG
 | `sableos-core` | Agent 与 Skill 加载、运行协调、ReAct 引擎、上下文预算、审批、委派、检查点与调度 |
 | `sableos-persona` | 12 个内置只读人格预设、自定义 `PERSONA.md` CRUD 与 copy-in 实例化 |
 | `sableos-knowledge` | 6 类格式解析、标题感知切分、两段式双缓冲索引、关键词 + 向量 RRF 检索与 `retrieve_knowledge` 工具 |
-| `sableos-provider`、`sableos-tool`、`sableos-memory` | 显式模型映射、28 个内置工具与 MCP Client、应用层沙箱、长期记忆（Markdown / SQLite / Mem0） |
+| `sableos-provider`、`sableos-tool`、`sableos-memory` | 显式模型映射、29 个内置工具与 MCP Client、应用层沙箱、长期记忆（Markdown / SQLite / Mem0） |
 | `sableos-storage`、`sableos-boot` | JPA 与 Flyway 双轨迁移（至 V23）、依赖装配与单可执行 JAR |
 
 ### 人格库与 Agent / Skill 关系
@@ -186,16 +186,18 @@ REST 提供 `GET /api/v1/personas`（支持 `source`、`category`、`keyword` �
 
 ### 本地知识库
 
-知识库把文档与索引代分开：先在 `STAGING` 代完成解析、切分和向量化，全部成功后再原子切换 `ACTIVE`，失败不会清空旧索引。默认离线 `mock` embedding 可验证链路；配置真实 embedding provider 后沿用同一摄取与检索协议。每个 Agent 的 `knowledge_bases` 绑定是检索边界，`retrieve_knowledge` 返回稳定引用 `[kbId:docPath#chunkIndex]`，并区分空命中、未绑定与降级结果。
+知识库把文档与索引代分开：先在 `STAGING` 代完成解析、切分和向量化，全部成功后再原子切换 `ACTIVE`，失败不会清空旧索引。默认 `sableos.embedding.enabled=false`，开箱即用以关键词检索降级运行；在配置中启用 embedding provider（`openai`、`dashscope` 或离线 `mock`）后激活语义 / 混合检索。每个 Agent 的 `knowledge_bases` 绑定是检索边界，`retrieve_knowledge` 返回稳定引用 `[kbId:docPath#chunkIndex]`，并区分空命中、未绑定与降级结果。
 
 ```bash
 sableos kb list
-sableos kb create --name team-docs --embedding-provider mock
-sableos kb import kb_xxx ./docs/guide.md
+sableos kb create --name team-docs
+sableos kb import kb_xxx .sableos/knowledge/imports/guide.md
 sableos kb search kb_xxx "部署步骤"
 sableos kb rebuild kb_xxx
 sableos kb delete kb_xxx --yes
 ```
+
+导入路径必须位于默认导入根 `<workspace>/knowledge/imports/` 内（默认工作区为 `.sableos/`）；根目录外的路径会被拒绝，以防路径穿越。仅当配置中启用了 `mock` provider 时，才需要 `--embedding-provider mock`。
 
 REST 提供知识库 CRUD、文档上传与删除、`rebuild`、`generations` 和调试检索；被 Agent 引用时删除返回 `409 KNOWLEDGE_BASE_IN_USE` 与 `boundAgents`。管理台 `/admin/knowledge` 支持 EN/ZH、容量与索引代状态、上传、重建、调试检索和引用阻止提示，并保持零 `v-html`。
 
@@ -215,7 +217,7 @@ REST 提供知识库 CRUD、文档上传与删除、`rebuild`、`generations` �
 
 | 阶段 | 状态 | 内容 |
 | --- | --- | --- |
-| **v0.2.0 + 062 单机内核** | 已交付 | CLI、Vue 3 管理台、REST/SSE、定时调度、双层记忆、28 内置工具 + MCP、审批复检、审计、检查点恢复、费用估算、回归评测、10 模块含人格库（Flyway V22） |
+| **v0.2.0 + 062 单机内核** | 已交付 | CLI、Vue 3 管理台、REST/SSE、定时调度、双层记忆、29 内置工具 + MCP、审批复检、审计、检查点恢复、费用估算、回归评测、10 模块含人格库（Flyway V22） |
 | **063 本地知识库** | 已交付 | 第 11 个 Maven 模块 `sableos-knowledge`（Flyway V23）、CLI / REST / 管理台知识库管理、两段式双缓冲索引与按 Agent 绑定的 `retrieve_knowledge` 检索 |
 | **P1 · 现场验收跟进** | 进行中 | 真实模型任务、正式渠道连续两日收件、长时间负载稳定性、PostgreSQL 实例部署留证与依赖升级 |
 | **P2 · 能力与多节点扩展** | 规划中 | 飞书 / 企微 / 钉钉企业 IM 入站、多租户与 SSO、分布式调度与跨节点协作（A2A） |

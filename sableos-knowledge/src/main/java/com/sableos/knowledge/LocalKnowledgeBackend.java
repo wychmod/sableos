@@ -291,8 +291,13 @@ public final class LocalKnowledgeBackend implements KnowledgeBackend {
 
   @Override
   public void delete(String kbId) {
-    requireBase(kbId);
-    store.deleteKnowledgeBase(kbId);
+    pipeline.withMutationLock(
+        kbId,
+        () -> {
+          requireBase(kbId);
+          store.deleteKnowledgeBase(kbId);
+          return Boolean.TRUE;
+        });
   }
 
   private EmbeddingProvider providerFor(KnowledgeBase base, KnowledgeGeneration active) {

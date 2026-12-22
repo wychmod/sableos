@@ -27,6 +27,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementSetter;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -50,6 +54,12 @@ class JdbcKnowledgeChunkStoreTest {
   }
 
   @Autowired private JdbcKnowledgeChunkStore store;
+  @Autowired private KnowledgeBaseRepository knowledgeBases;
+  @Autowired private KnowledgeGenerationRepository generations;
+  @Autowired private KnowledgeDocumentRepository documents;
+  @Autowired private KnowledgeChunkRepository chunks;
+  @Autowired private KnowledgeEmbeddingRepository embeddings;
+  @Autowired private JdbcTemplate jdbc;
 
   @Test
   @DisplayName("markGenerationFailed 对 ACTIVE 代是 no-op")
@@ -265,6 +275,32 @@ class JdbcKnowledgeChunkStoreTest {
         .isEqualTo(KnowledgeGenerationStatus.ACTIVE);
     assertThat(store.findGeneration(second.id()).orElseThrow().status())
         .isEqualTo(KnowledgeGenerationStatus.READY);
+  }
+
+  @Test
+  @DisplayName("FTS 与 LIKE 都因数据库错误失败时，keywordSearch 抛 SEARCH_FAILED 而不是空命中")
+  void keywordSearchPropagatesLikeFallbackDatabaseFailure() {
+    JdbcTemplate failing =
+        new JdbcTemplate(jdbc.getDataSource()) {
+          @Override
+          public <T> List<T> query(String sql, Object[] args, RowMapper<T> rowMapper) {
+            throw new DataAccessResourceFailureException("forced keyword failure");
+          }
+
+          @Override
+          public <T> List<T> query(
+              String sql, PreparedStatementSetter pss, RowMapper<T> rowMapper) {
+            throw new DataAccessResourceFailureException("forced keyword failure");
+          }
+        };
+    JdbcKnowledgeChunkStore failingStore =
+        new JdbcKnowledgeChunkStore(
+            knowledgeBases, generations, documents, chunks, embeddings, failing);
+
+    assertThatThrownBy(() -> failingStore.keywordSearch("kb_search_fail", "alpha", 5))
+        .isInstanceOfSatisfying(
+            KnowledgeException.class,
+            error -> assertThat(error.code()).isEqualTo(KnowledgeErrorCode.SEARCH_FAILED));
   }
 
   @Test

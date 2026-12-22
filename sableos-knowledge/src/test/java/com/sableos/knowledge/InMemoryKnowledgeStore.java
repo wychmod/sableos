@@ -277,6 +277,34 @@ final class InMemoryKnowledgeStore implements ChunkStore {
   }
 
   @Override
+  public void deleteKnowledgeBase(String kbId) {
+    lock.lock();
+    try {
+      requireBaseLocked(kbId);
+      List<String> generationIds =
+          generations.values().stream()
+              .filter(value -> value.kbId().equals(kbId))
+              .map(KnowledgeGeneration::id)
+              .toList();
+      documents.values().removeIf(value -> value.kbId().equals(kbId));
+      for (String generationId : generationIds) {
+        List<KnowledgeChunk> generationChunks = chunks.remove(generationId);
+        if (generationChunks != null) {
+          for (KnowledgeChunk chunk : generationChunks) {
+            embeddings.remove(chunk.id());
+          }
+        }
+        generations.remove(generationId);
+      }
+      embeddings.values().removeIf(value -> generationIds.contains(value.generationId()));
+      generationSequence.remove(kbId);
+      bases.remove(kbId);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  @Override
   public void deleteDocument(String kbId, String documentId) {
     lock.lock();
     try {

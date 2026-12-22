@@ -563,8 +563,8 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
             statement.setInt(index, limit);
           },
           (rs, row) -> new KeywordMatch(toChunk(rs), 1.0d));
-    } catch (DataAccessException ignored) {
-      return List.of();
+    } catch (DataAccessException failure) {
+      throw new KnowledgeException(KnowledgeErrorCode.SEARCH_FAILED, "关键词检索失败", true, failure);
     }
   }
 

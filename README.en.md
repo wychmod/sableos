@@ -60,7 +60,7 @@ SableOS owns the **runtime (Agent Harness OS)** layer in the AI stack:
 - **Built-in Persona Library (12 presets + custom)**: Covers 9 categories (engineering, data, product, research, security, ops, support, content, general) with CLI, REST, and Web Console management plus copy-in instantiation into standalone Agents.
 - **Local Knowledge Base (063)**: Parses 6 document formats, splits with heading awareness, deduplicates by SHA-256, and builds a two-stage double-buffered index. Retrieval is hybrid keyword + vector RRF. After an Agent binds a knowledge base, it can search with the `retrieve_knowledge` tool; unbound knowledge bases are denied by default.
 - **Custom, Controllable ReAct Loop**: Spring AI automatic tool execution is intentionally disabled. SableOS explicitly manages context budgets, iteration limits, tool dispatch, cost estimation, and checkpoint resumption (`--resume`).
-- **28 Built-in Tools + MCP**: File I/O and search, shell, HTTP/web, memory, notifications, human-in-the-loop prompts, task tracking, and read-only delegation — plus external MCP Server integration.
+- **29 Built-in Tools + MCP**: File I/O and search, shell, HTTP/web, memory, notifications, human-in-the-loop prompts, task tracking, and read-only delegation — plus external MCP Server integration.
 - **Application-Layer Sandbox & Approval Recheck**: File path, shell command, and network allowlists; sensitive tool calls can pause for approval and are re-verified for target and permission drift right before execution.
 - **Single-JAR Triple Surface**: One process delivers the CLI (`chat` / `run` / `eval`), REST + SSE + OpenAPI, and an embedded Vue 3 console (`/admin/`).
 - **Two-Layer Memory & Full Audit Trail**: Separate session history and pluggable long-term memory (Markdown / SQLite / Mem0); every model call (`llm_calls`) and tool call (`tool_invocations`) is persisted and queryable by run, session, or `traceId`, paired with baseline regression evaluations (`eval`).
@@ -71,7 +71,7 @@ The embedded Vue 3 console is served at `/admin/` in the same process as the RES
 
 | Sessions & Streaming Runs | Registered Tools & Schemas |
 | --- | --- |
-| ![Session console view](website/assets/img/console-session.png) | ![Tools console view listing 28 registered tools](website/assets/img/console-tools.png) |
+| ![Session console view](website/assets/img/console-session.png) | ![Tools console view listing 29 registered tools](website/assets/img/console-tools.png) |
 
 ![Audit console view showing model and tool calls for a session](website/assets/img/console-audit.png)
 
@@ -163,7 +163,7 @@ The parent POM currently includes 11 modules. The persona library stores files i
 | `sableos-core` | Agent & Skill loading, run orchestration, ReAct loop, context budgeting, approvals, delegation, checkpoints, and scheduling |
 | `sableos-persona` | 12 built-in read-only persona presets, custom `PERSONA.md` CRUD, and copy-in instantiation |
 | `sableos-knowledge` | Six-format parsing, heading-aware chunking, two-stage double-buffered indexing, hybrid keyword + vector RRF retrieval, and the `retrieve_knowledge` tool |
-| `sableos-provider`, `sableos-tool`, `sableos-memory` | Explicit model mapping, 28 built-in tools + MCP client, application-layer sandbox, and pluggable long-term memory (Markdown / SQLite / Mem0) |
+| `sableos-provider`, `sableos-tool`, `sableos-memory` | Explicit model mapping, 29 built-in tools + MCP client, application-layer sandbox, and pluggable long-term memory (Markdown / SQLite / Mem0) |
 | `sableos-storage`, `sableos-boot` | JPA + dual-track Flyway migrations (up to V23), auto-configuration, and fat JAR assembly |
 
 ### Persona Library & Agent vs. Skill
@@ -186,16 +186,18 @@ REST endpoints include `GET /api/v1/personas` (filterable by `source`, `category
 
 ### Local Knowledge Base
 
-The knowledge base keeps documents and index generations separate: parsing, chunking, and embedding happen in a `STAGING` generation, and the runtime atomically switches to `ACTIVE` only after every step succeeds. A failed build leaves the previous index intact. The default offline `mock` embedding provider can verify the pipeline; a real embedding provider uses the same ingest and retrieval protocol. Each Agent's `knowledge_bases` binding is the retrieval boundary. `retrieve_knowledge` returns stable citations `[kbId:docPath#chunkIndex]` and distinguishes empty hits, unbound knowledge bases, and degraded results.
+The knowledge base keeps documents and index generations separate: parsing, chunking, and embedding happen in a `STAGING` generation, and the runtime atomically switches to `ACTIVE` only after every step succeeds. A failed build leaves the previous index intact. By default `sableos.embedding.enabled=false`, so the out-of-the-box path runs in keyword-retrieval fallback mode; semantic / hybrid retrieval activates after an embedding provider (`openai`, `dashscope`, or offline `mock`) is enabled in config. Each Agent's `knowledge_bases` binding is the retrieval boundary. `retrieve_knowledge` returns stable citations `[kbId:docPath#chunkIndex]` and distinguishes empty hits, unbound knowledge bases, and degraded results.
 
 ```bash
 sableos kb list
-sableos kb create --name team-docs --embedding-provider mock
-sableos kb import kb_xxx ./docs/guide.md
+sableos kb create --name team-docs
+sableos kb import kb_xxx .sableos/knowledge/imports/guide.md
 sableos kb search kb_xxx "deployment steps"
 sableos kb rebuild kb_xxx
 sableos kb delete kb_xxx --yes
 ```
+
+Import paths must stay inside the default import root `<workspace>/knowledge/imports/` (the default workspace is `.sableos/`); paths outside that root are rejected for path-traversal protection. Pass `--embedding-provider mock` only when the `mock` provider is enabled in config.
 
 REST covers knowledge-base CRUD, document upload and deletion, `rebuild`, `generations`, and debug search. Deleting a knowledge base that an Agent still references returns `409 KNOWLEDGE_BASE_IN_USE` with `boundAgents`. The `/admin/knowledge` console supports EN/ZH, capacity and generation status, upload, rebuild, debug search, and in-use deletion warnings, and does not use `v-html`.
 
@@ -215,7 +217,7 @@ Release gates, pending field verification items, and future extensions are track
 
 | Stage | Status | Scope |
 | --- | --- | --- |
-| **v0.2.0 + 062 Single-Node Kernel** | Delivered | CLI, Vue 3 console, REST/SSE, cron scheduling, two-layer memory, 28 built-in tools + MCP, approval recheck, auditing, checkpoints, cost estimates, evals, and 10 modules including Persona Library (Flyway V22) |
+| **v0.2.0 + 062 Single-Node Kernel** | Delivered | CLI, Vue 3 console, REST/SSE, cron scheduling, two-layer memory, 29 built-in tools + MCP, approval recheck, auditing, checkpoints, cost estimates, evals, and 10 modules including Persona Library (Flyway V22) |
 | **063 Local Knowledge Base** | Delivered | 11th Maven module `sableos-knowledge` (Flyway V23), CLI / REST / console knowledge-base management, two-stage double-buffered indexing, and Agent-bound `retrieve_knowledge` retrieval |
 | **P1 · Field Verification** | In Progress | Live LLM tasks, two-day real notification delivery, sustained load testing, PostgreSQL deployment evidence, and dependency upgrades |
 | **P2 · Extensions & Multi-Node** | Planned | Feishu / WeCom / DingTalk inbound channels, multi-tenancy & SSO, distributed scheduling, and cross-node collaboration (A2A) |
