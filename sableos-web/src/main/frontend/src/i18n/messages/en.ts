@@ -829,6 +829,7 @@ export const en: Record<string, string> = {
   '提示词正文不能为空。': 'Prompt body is required.',
   '版本必须是正整数。': 'Version must be a positive integer.',
   'max_iterations 必须是正整数。': 'max_iterations must be a positive integer.',
+  'max_history_turns 必须是正整数。': 'max_history_turns must be a positive integer.',
   'temperature 必须是数字。': 'temperature must be a number.',
   '自定义人格已创建': 'Custom persona created',
   '自定义人格已更新': 'Custom persona updated',
@@ -847,4 +848,8 @@ export const en: Record<string, string> = {
   '{count} 条告警': '{count} warnings',
   '预览': 'Preview',
   '预览中…': 'Previewing…',
+  '创建前需要先预览当前表单；任何字段变更都会使旧预览失效。':
+    'Preview the current form before creating. Any field change invalidates the previous preview.',
+  '表单已变更，请重新预览后再创建。':
+    'The form changed. Preview again before creating the Agent.',
 }

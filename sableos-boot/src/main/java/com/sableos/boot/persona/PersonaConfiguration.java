@@ -10,7 +10,10 @@ import com.sableos.persona.PersonaInstantiator;
 import com.sableos.persona.PersonaPresetCatalog;
 import com.sableos.persona.PersonaService;
 import com.sableos.persona.PersonaStore;
+import com.sableos.provider.ProvidersProperties;
 import com.sableos.tool.ToolRegistry;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,10 +44,17 @@ public class PersonaConfiguration {
   }
 
   @Bean
-  public PersonaInstantiator personaInstantiator(ToolRegistry toolRegistry) {
+  public PersonaInstantiator personaInstantiator(
+      ToolRegistry toolRegistry, ProvidersProperties providersProperties) {
     Set<String> knownTools =
         toolRegistry.all().stream().map(SableTool::getName).collect(Collectors.toSet());
-    return new PersonaInstantiator(knownTools);
+    Map<String, String> providerDefaults = new LinkedHashMap<>();
+    for (ProvidersProperties.Provider provider : providersProperties.providers()) {
+      if (provider.name() != null && !provider.name().isBlank()) {
+        providerDefaults.put(provider.name().trim(), provider.defaultModel());
+      }
+    }
+    return new PersonaInstantiator(knownTools, providerDefaults);
   }
 
   @Bean

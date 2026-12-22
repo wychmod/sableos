@@ -117,6 +117,7 @@ public record ProvidersProperties(List<Provider> providers) {
    * 单条 provider 声明。
    *
    * @param models 020 起可选的按模型能力覆写；省略时全部走内置基线或保守兜底
+   * @param defaultModel 可选默认模型名；供轻命令行/实例化在未显式给 model 时解析
    */
   @edu.umd.cs.findbugs.annotations.SuppressFBWarnings(
       value = "EI_EXPOSE_REP",
@@ -124,16 +125,28 @@ public record ProvidersProperties(List<Provider> providers) {
           "确认误报：构造器把 models 折成 LinkedHashMap 副本（仅纳入自身），Spring Boot 配置绑定需要读访问器；"
               + "不可变性与 @ConfigurationProperties 的访问语义一致。撤销条件：改为保存并返回外部可变 Map。")
   public record Provider(
-      String name, String type, String apiKey, String baseUrl, Map<String, ModelConfig> models) {
+      String name,
+      String type,
+      String apiKey,
+      String baseUrl,
+      Map<String, ModelConfig> models,
+      String defaultModel) {
 
     @ConstructorBinding
     public Provider {
       models = (models == null) ? Map.of() : new LinkedHashMap<>(models);
+      defaultModel = (defaultModel == null) ? "" : defaultModel.trim();
+    }
+
+    /** 兼容 020 的 5 参构造（无默认模型）。 */
+    public Provider(
+        String name, String type, String apiKey, String baseUrl, Map<String, ModelConfig> models) {
+      this(name, type, apiKey, baseUrl, models, "");
     }
 
     /** 兼容旧 4 参构造（无能力覆写）。 */
     public Provider(String name, String type, String apiKey, String baseUrl) {
-      this(name, type, apiKey, baseUrl, Map.of());
+      this(name, type, apiKey, baseUrl, Map.of(), "");
     }
 
     /** 有效协议类型：缺省 openai。 */

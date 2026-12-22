@@ -1,5 +1,6 @@
 package com.sableos.persona;
 
+import com.sableos.core.agent.AgentBoundaryException;
 import com.sableos.core.agent.AgentLifecycleService;
 import com.sableos.core.agent.AgentLoader;
 import com.sableos.core.agent.AgentStore;
@@ -215,38 +216,46 @@ public final class PersonaService {
     ReentrantLock lock = agentLocks.computeIfAbsent(agentName, ignored -> new ReentrantLock());
     lock.lock();
     try {
-      if (agentAlreadyExists(agentName)) {
-        throw new PersonaException(PersonaErrorCode.AGENT_ALREADY_EXISTS, "Agent 已存在：" + agentName);
-      }
-      Path agentDir;
       try {
-        agentDir =
-            agentStore.writeAll(
-                agentName,
-                Map.of(
-                    com.sableos.core.agent.AgentDefinitionFile.FILE_NAME, preview.agentMarkdown()));
-      } catch (RuntimeException e) {
-        throw new PersonaException(PersonaErrorCode.PERSONA_IO_ERROR, "写入 Agent 目录失败", e);
-      }
-      try {
-        if (lifecycleService == null) {
-          agentLoader.deriveProfile(agentDir);
-        } else {
-          lifecycleService.register(agentDir);
+        if (agentAlreadyExists(agentName)) {
+          throw new PersonaException(
+              PersonaErrorCode.AGENT_ALREADY_EXISTS, "Agent 已存在：" + agentName);
         }
-      } catch (IOException | RuntimeException e) {
-        agentStore.delete(agentDir);
-        throw new PersonaException(
-            PersonaErrorCode.INVALID_PERSONA_DEFINITION, "Agent 登记失败：" + safe(e.getMessage()), e);
+        Path agentDir;
+        try {
+          agentDir =
+              agentStore.writeAll(
+                  agentName,
+                  Map.of(
+                      com.sableos.core.agent.AgentDefinitionFile.FILE_NAME,
+                      preview.agentMarkdown()));
+        } catch (AgentBoundaryException e) {
+          throw boundaryFailure(e);
+        } catch (RuntimeException e) {
+          throw new PersonaException(PersonaErrorCode.PERSONA_IO_ERROR, "写入 Agent 目录失败", e);
+        }
+        try {
+          if (lifecycleService == null) {
+            agentLoader.deriveProfile(agentDir);
+          } else {
+            lifecycleService.register(agentDir);
+          }
+        } catch (IOException | RuntimeException e) {
+          agentStore.delete(agentDir);
+          throw new PersonaException(
+              PersonaErrorCode.INVALID_PERSONA_DEFINITION, "Agent 登记失败：" + safe(e.getMessage()), e);
+        }
+        return new PersonaInstantiation(
+            preview.personaId(),
+            preview.source(),
+            preview.agentName(),
+            preview.agentMarkdown(),
+            preview.warnings(),
+            false,
+            true);
+      } catch (AgentBoundaryException e) {
+        throw boundaryFailure(e);
       }
-      return new PersonaInstantiation(
-          preview.personaId(),
-          preview.source(),
-          preview.agentName(),
-          preview.agentMarkdown(),
-          preview.warnings(),
-          false,
-          true);
     } finally {
       lock.unlock();
     }
@@ -265,10 +274,20 @@ public final class PersonaService {
   }
 
   private boolean agentAlreadyExists(String agentName) {
-    if (agentStore.exists(agentName)) {
-      return true;
+    try {
+      if (agentStore.exists(agentName)) {
+        return true;
+      }
+    } catch (AgentBoundaryException e) {
+      throw boundaryFailure(e);
     }
     return lifecycleService != null && lifecycleService.get(agentName).isPresent();
+  }
+
+  private static PersonaException boundaryFailure(AgentBoundaryException error) {
+    PersonaErrorCode code =
+        error.symlink() ? PersonaErrorCode.SYMLINK_ESCAPE : PersonaErrorCode.PATH_OUTSIDE_BOUNDARY;
+    return new PersonaException(code, safe(error.getMessage()), error);
   }
 
   private static boolean matches(Persona persona, PersonaQuery query) {

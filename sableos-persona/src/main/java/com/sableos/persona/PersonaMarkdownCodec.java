@@ -4,8 +4,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,11 +36,61 @@ public final class PersonaMarkdownCodec {
   private static final String FENCE = "---";
   private static final String LINE_BREAK = "\n";
   private static final int MIN_FENCE_LINES = 3;
-  private static final Set<String> FORBIDDEN_KEY_NAMES =
-      Set.of("apikey", "token", "secret", "password", "credential", "credentials");
-  private static final String[] FORBIDDEN_KEY_FRAGMENTS = {
-    "apikey", "secretkey", "privatekey", "accesskey", "accesstoken", "clientsecret"
-  };
+  private static final int MAX_YAML_DEPTH = 64;
+  private static final int MAX_YAML_ALIASES = 50;
+  private static final int MAX_YAML_CODE_POINTS = DEFAULT_MAX_FILE_BYTES;
+  private static final Set<String> CREDENTIAL_SEGMENTS =
+      Set.of(
+          "token",
+          "tokens",
+          "secret",
+          "secrets",
+          "password",
+          "passwords",
+          "passwd",
+          "credential",
+          "credentials",
+          "passphrase",
+          "passphrases",
+          "apikey",
+          "privatekey");
+  private static final Set<String> CREDENTIAL_COMPOSITES =
+      Set.of("apikey", "secretkey", "privatekey", "accesskey", "clientsecret");
+  private static final Set<String> CREDENTIAL_SUFFIXES =
+      Set.of(
+          "token",
+          "secret",
+          "password",
+          "passwd",
+          "credential",
+          "credentials",
+          "apikey",
+          "privatekey",
+          "passphrase");
+  private static final Set<String> TOKEN_COUNT_QUALIFIERS =
+      Set.of(
+          "max",
+          "min",
+          "limit",
+          "budget",
+          "num",
+          "number",
+          "total",
+          "output",
+          "input",
+          "prompt",
+          "completion",
+          "context",
+          "reserved",
+          "available",
+          "window",
+          "usage",
+          "used",
+          "count");
+  private static final Set<String> TOKEN_CREDENTIAL_QUALIFIERS =
+      Set.of(
+          "api", "auth", "access", "refresh", "bearer", "id", "session", "csrf", "oauth", "client",
+          "webhook", "signing");
 
   /** 解析字节内容；先做大小与严格 UTF-8 校验，再解析 frontmatter。 */
   public Persona parse(byte[] bytes, PersonaSource source, int maxBytes) {
@@ -151,7 +204,10 @@ public final class PersonaMarkdownCodec {
     }
     LoaderOptions options = new LoaderOptions();
     options.setAllowDuplicateKeys(false);
-    options.setMaxAliasesForCollections(50);
+    options.setAllowRecursiveKeys(false);
+    options.setMaxAliasesForCollections(MAX_YAML_ALIASES);
+    options.setNestingDepthLimit(MAX_YAML_DEPTH);
+    options.setCodePointLimit(MAX_YAML_CODE_POINTS);
     try {
       Object loaded = new Yaml(new SafeConstructor(options)).load(frontmatter);
       if (!(loaded instanceof Map<?, ?> map)) {
@@ -160,6 +216,9 @@ public final class PersonaMarkdownCodec {
       return stringKeyedMap(map, "frontmatter");
     } catch (PersonaException e) {
       throw e;
+    } catch (StackOverflowError e) {
+      throw new PersonaException(
+          PersonaErrorCode.INVALID_PERSONA_DEFINITION, "frontmatter YAML 嵌套过深或存在循环引用", e);
     } catch (RuntimeException e) {
       throw new PersonaException(
           PersonaErrorCode.INVALID_PERSONA_DEFINITION, "frontmatter YAML 解析失败", e);
@@ -232,27 +291,44 @@ public final class PersonaMarkdownCodec {
   }
 
   private static Map<String, Object> immutableStringMap(Map<?, ?> map, String field) {
+    return immutableStringMap(map, field, newIdentitySet(), 0);
+  }
+
+  private static Map<String, Object> immutableStringMap(
+      Map<?, ?> map, String field, Set<Object> active, int depth) {
+    requireDepth(depth, field);
+    enterContainer(map, active, field);
     Map<String, Object> copy = new LinkedHashMap<>();
-    for (Map.Entry<?, ?> entry : map.entrySet()) {
-      if (!(entry.getKey() instanceof String key) || key.isBlank()) {
-        throw invalid(field + " 的键必须是非空字符串");
+    try {
+      for (Map.Entry<?, ?> entry : map.entrySet()) {
+        if (!(entry.getKey() instanceof String key) || key.isBlank()) {
+          throw invalid(field + " 的键必须是非空字符串");
+        }
+        copy.put(key, immutableValue(entry.getValue(), field, active, depth + 1));
       }
-      copy.put(key, immutableValue(entry.getValue(), field));
+    } finally {
+      active.remove(map);
     }
     return Collections.unmodifiableMap(copy);
   }
 
-  private static Object immutableValue(Object value, String field) {
+  private static Object immutableValue(Object value, String field, Set<Object> active, int depth) {
+    requireDepth(depth, field);
     if (value == null) {
       throw invalid(field + " 不允许 null 值");
     }
     if (value instanceof Map<?, ?> map) {
-      return immutableStringMap(map, field);
+      return immutableStringMap(map, field, active, depth);
     }
     if (value instanceof List<?> list) {
+      enterContainer(list, active, field);
       List<Object> copy = new ArrayList<>();
-      for (Object element : list) {
-        copy.add(immutableValue(element, field));
+      try {
+        for (Object element : list) {
+          copy.add(immutableValue(element, field, active, depth + 1));
+        }
+      } finally {
+        active.remove(list);
       }
       return List.copyOf(copy);
     }
@@ -300,38 +376,121 @@ public final class PersonaMarkdownCodec {
 
   /** 递归拒绝常见的明文凭据键；值不会被记录或回显。 */
   public static void rejectCredentialKeys(Object node) {
-    if (node instanceof Map<?, ?> map) {
-      for (Map.Entry<?, ?> entry : map.entrySet()) {
-        if (entry.getKey() instanceof String key && isCredentialKey(key)) {
-          throw new PersonaException(
-              PersonaErrorCode.CREDENTIAL_KEY_FORBIDDEN,
-              "frontmatter 不允许明文凭据键：" + key.replaceAll("[\r\n]", "_"));
-        }
-        rejectCredentialKeys(entry.getValue());
+    Deque<Traversal> stack = new ArrayDeque<>();
+    Set<Object> active = newIdentitySet();
+    stack.push(new Traversal(node, 0, false));
+    while (!stack.isEmpty()) {
+      Traversal frame = stack.pop();
+      Object value = frame.value();
+      if (frame.leaving()) {
+        active.remove(value);
+        continue;
       }
-      return;
-    }
-    if (node instanceof List<?> list) {
-      for (Object element : list) {
-        rejectCredentialKeys(element);
+      if (!(value instanceof Map<?, ?>) && !(value instanceof List<?>)) {
+        continue;
+      }
+      requireDepth(frame.depth(), "frontmatter");
+      enterContainer(value, active, "frontmatter");
+      stack.push(new Traversal(value, frame.depth(), true));
+      if (value instanceof Map<?, ?> map) {
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+          if (entry.getKey() instanceof String key && isCredentialKey(key)) {
+            throw new PersonaException(
+                PersonaErrorCode.CREDENTIAL_KEY_FORBIDDEN,
+                "frontmatter 不允许明文凭据键：" + key.replaceAll("[\r\n]", "_"));
+          }
+          stack.push(new Traversal(entry.getValue(), frame.depth() + 1, false));
+        }
+      } else {
+        for (Object element : (List<?>) value) {
+          stack.push(new Traversal(element, frame.depth() + 1, false));
+        }
       }
     }
   }
 
   private static boolean isCredentialKey(String key) {
-    String normalized =
-        key.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "").replace(" ", "");
-    if (FORBIDDEN_KEY_NAMES.contains(normalized)) {
-      return true;
-    }
-    for (String fragment : FORBIDDEN_KEY_FRAGMENTS) {
-      if (normalized.contains(fragment)) {
+    List<String> segments = keySegments(key);
+    String collapsed = String.join("", segments);
+    for (String composite : CREDENTIAL_COMPOSITES) {
+      if (collapsed.contains(composite)) {
         return true;
       }
     }
-    return normalized.startsWith("token")
-        || normalized.startsWith("secret")
-        || normalized.startsWith("password");
+    for (String suffix : CREDENTIAL_SUFFIXES) {
+      if (collapsed.endsWith(suffix)) {
+        return true;
+      }
+    }
+    boolean containsCredentialSegment = false;
+    boolean containsNonTokenCredentialSegment = false;
+    boolean containsTokenSegment = false;
+    boolean containsCountQualifier = false;
+    boolean containsTokenCredentialQualifier = false;
+    for (String segment : segments) {
+      containsCredentialSegment |= CREDENTIAL_SEGMENTS.contains(segment);
+      boolean tokenSegment = "token".equals(segment) || "tokens".equals(segment);
+      containsTokenSegment |= tokenSegment;
+      containsNonTokenCredentialSegment |= CREDENTIAL_SEGMENTS.contains(segment) && !tokenSegment;
+      containsCountQualifier |= TOKEN_COUNT_QUALIFIERS.contains(segment);
+      containsTokenCredentialQualifier |= TOKEN_CREDENTIAL_QUALIFIERS.contains(segment);
+    }
+    if (containsTokenSegment
+        && containsCountQualifier
+        && !containsTokenCredentialQualifier
+        && !containsNonTokenCredentialSegment) {
+      return false;
+    }
+    return containsCredentialSegment;
+  }
+
+  private static List<String> keySegments(String key) {
+    List<String> segments = new ArrayList<>();
+    StringBuilder current = new StringBuilder();
+    for (int index = 0; index < key.length(); index++) {
+      char character = key.charAt(index);
+      if (!Character.isLetterOrDigit(character)) {
+        addSegment(segments, current);
+        continue;
+      }
+      if (Character.isUpperCase(character) && current.length() > 0) {
+        char previous = key.charAt(index - 1);
+        boolean afterLowerOrDigit = Character.isLowerCase(previous) || Character.isDigit(previous);
+        boolean acronymBoundary =
+            Character.isUpperCase(previous)
+                && index + 1 < key.length()
+                && Character.isLowerCase(key.charAt(index + 1));
+        if (afterLowerOrDigit || acronymBoundary) {
+          addSegment(segments, current);
+        }
+      }
+      current.append(Character.toLowerCase(character));
+    }
+    addSegment(segments, current);
+    return segments;
+  }
+
+  private static void addSegment(List<String> segments, StringBuilder current) {
+    if (current.length() > 0) {
+      segments.add(current.toString().toLowerCase(Locale.ROOT));
+      current.setLength(0);
+    }
+  }
+
+  private static Set<Object> newIdentitySet() {
+    return Collections.newSetFromMap(new IdentityHashMap<>());
+  }
+
+  private static void enterContainer(Object value, Set<Object> active, String field) {
+    if (!active.add(value)) {
+      throw invalid(field + " 存在循环引用");
+    }
+  }
+
+  private static void requireDepth(int depth, String field) {
+    if (depth > MAX_YAML_DEPTH) {
+      throw invalid(field + " 嵌套层级过深");
+    }
   }
 
   private static PersonaException invalid(String message) {
@@ -339,4 +498,6 @@ public final class PersonaMarkdownCodec {
   }
 
   private record ParsedMarkdown(String frontmatter, String body) {}
+
+  private record Traversal(Object value, int depth, boolean leaving) {}
 }

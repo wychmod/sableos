@@ -140,4 +140,51 @@ class PersonaInstantiatorTest {
     assertThat(profile.tools()).containsExactly("shell", "unknown_tool");
     assertThat(result.warnings()).containsExactly("tool not registered: unknown_tool");
   }
+
+  @Test
+  @DisplayName("配置目录提供默认模型时，省略 model 可解析；未知 provider 与无默认模型均拒绝")
+  void resolvesConfiguredDefaultModelAndRejectsIndeterminateProviders() {
+    Persona preset = new PersonaPresetCatalog().find("general-assistant").orElseThrow();
+    PersonaInstantiator instantiator =
+        new PersonaInstantiator(Set.of(), java.util.Map.of("mock", "mock-default", "bare", ""));
+    AgentLoader loader = new AgentLoader(root.resolve("agents"), Set.of("mock", "bare"), Set.of());
+
+    PersonaInstantiation resolved =
+        instantiator.build(
+            preset,
+            new PersonaInstantiateRequest(
+                "default-model-agent", new PersonaProviderSelection("mock", " "), null, null, true),
+            loader);
+    assertThat(resolved.agentMarkdown()).contains("model: mock-default");
+
+    assertThatThrownBy(
+            () ->
+                instantiator.build(
+                    preset,
+                    new PersonaInstantiateRequest(
+                        "unknown-provider-agent",
+                        new PersonaProviderSelection("ghost", "ghost-model"),
+                        null,
+                        null,
+                        true),
+                    loader))
+        .isInstanceOf(PersonaException.class)
+        .extracting(error -> ((PersonaException) error).code())
+        .isEqualTo(PersonaErrorCode.PROVIDER_REQUIRED);
+
+    assertThatThrownBy(
+            () ->
+                instantiator.build(
+                    preset,
+                    new PersonaInstantiateRequest(
+                        "no-default-agent",
+                        new PersonaProviderSelection("bare", ""),
+                        null,
+                        null,
+                        true),
+                    loader))
+        .isInstanceOf(PersonaException.class)
+        .extracting(error -> ((PersonaException) error).code())
+        .isEqualTo(PersonaErrorCode.PROVIDER_REQUIRED);
+  }
 }

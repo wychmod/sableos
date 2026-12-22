@@ -27,13 +27,34 @@ public final class PersonaInstantiator {
 
   private final Set<String> knownTools;
   private final boolean toolKnowledgeAvailable;
+  private final Map<String, String> providerDefaultModels;
 
   /**
    * @param knownTools 已注册工具；null 表示当前上下文无法得知注册表，不产生工具告警
    */
   public PersonaInstantiator(Set<String> knownTools) {
+    this(knownTools, null);
+  }
+
+  /**
+   * @param knownTools 已注册工具；null 表示当前上下文无法得知注册表，不产生工具告警
+   * @param providerDefaultModels 已配置 provider → 默认模型；null 表示不校验证书清单，非 null 时未知 provider
+   *     或空默认模型都会在渲染前拒绝
+   */
+  public PersonaInstantiator(Set<String> knownTools, Map<String, String> providerDefaultModels) {
     this.toolKnowledgeAvailable = knownTools != null;
     this.knownTools = knownTools == null ? Set.of() : Set.copyOf(knownTools);
+    if (providerDefaultModels == null) {
+      this.providerDefaultModels = null;
+    } else {
+      Map<String, String> copy = new LinkedHashMap<>();
+      for (Map.Entry<String, String> entry : providerDefaultModels.entrySet()) {
+        if (!isBlank(entry.getKey())) {
+          copy.put(entry.getKey().trim(), isBlank(entry.getValue()) ? "" : entry.getValue().trim());
+        }
+      }
+      this.providerDefaultModels = Map.copyOf(copy);
+    }
   }
 
   /** 生成预览或最终写盘内容；不读写文件系统。 */
@@ -76,12 +97,27 @@ public final class PersonaInstantiator {
     return agentName;
   }
 
-  private static PersonaProviderSelection requireProvider(PersonaProviderSelection provider) {
-    if (provider == null || isBlank(provider.name()) || isBlank(provider.model())) {
-      throw new PersonaException(
-          PersonaErrorCode.PROVIDER_REQUIRED, "实例化必须显式提供 provider.name 与 provider.model");
+  private PersonaProviderSelection requireProvider(PersonaProviderSelection provider) {
+    if (provider == null || isBlank(provider.name())) {
+      throw new PersonaException(PersonaErrorCode.PROVIDER_REQUIRED, "实例化必须显式提供 provider.name");
     }
-    return new PersonaProviderSelection(provider.name().trim(), provider.model().trim());
+    String name = provider.name().trim();
+    if (providerDefaultModels != null && !providerDefaultModels.containsKey(name)) {
+      throw new PersonaException(
+          PersonaErrorCode.PROVIDER_REQUIRED, "provider 未在 sableos.providers 清单登记：" + safe(name));
+    }
+    String model = isBlank(provider.model()) ? null : provider.model().trim();
+    if (model == null) {
+      if (providerDefaultModels == null) {
+        throw new PersonaException(PersonaErrorCode.PROVIDER_REQUIRED, "实例化必须提供 provider.model");
+      }
+      model = providerDefaultModels.get(name);
+      if (isBlank(model)) {
+        throw new PersonaException(
+            PersonaErrorCode.PROVIDER_REQUIRED, "provider 未配置默认 model，请显式传入 model：" + safe(name));
+      }
+    }
+    return new PersonaProviderSelection(name, model);
   }
 
   private static List<String> finalTools(Persona persona, List<String> overrides) {

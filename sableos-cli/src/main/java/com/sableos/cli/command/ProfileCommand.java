@@ -11,8 +11,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
-import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.stream.Stream;
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
@@ -63,27 +64,29 @@ public class ProfileCommand implements Runnable {
   }
 
   @Command(name = "list", description = "列出所有 Agent", mixinStandardHelpOptions = true)
-  static class ListCommand implements Runnable {
+  static class ListCommand implements Callable<Integer> {
     @Override
-    public void run() {
+    public Integer call() {
       Path agents = Workspace.agentsDir();
       if (!Files.isDirectory(agents)) {
         System.out.println("暂无 Agent（先运行 sableos init，再在 .sableos/agents/ 下建目录）。");
-        return;
+        return CommandLine.ExitCode.OK;
       }
       try (Stream<Path> list = Files.list(agents)) {
         java.util.List<Path> dirs =
             list.filter(Files::isDirectory).sorted().collect(java.util.stream.Collectors.toList());
         if (dirs.isEmpty()) {
           System.out.println("暂无 Agent。");
-          return;
+          return CommandLine.ExitCode.OK;
         }
         for (Path p : dirs) {
           System.out.println(p.getFileName());
         }
+        return CommandLine.ExitCode.OK;
       } catch (IOException e) {
         System.err.println("读取 agents 目录失败: " + e.getMessage());
       }
+      return CommandLine.ExitCode.SOFTWARE;
     }
   }
 
@@ -91,7 +94,7 @@ public class ProfileCommand implements Runnable {
       name = "create",
       description = "新建一个 Agent 目录（含 AGENT.md 骨架）",
       mixinStandardHelpOptions = true)
-  static class CreateCommand implements Runnable {
+  static class CreateCommand implements Callable<Integer> {
     @Parameters(index = "0", description = "Agent 名（目录名）")
     String name;
 
@@ -101,26 +104,27 @@ public class ProfileCommand implements Runnable {
     @Option(names = "--provider", description = "使用的人格实例 provider 名（配合 --persona）")
     String provider;
 
-    @Option(names = "--model", description = "使用的人格实例 model 名（配合 --persona）")
+    @Option(
+        names = "--model",
+        description = "使用的人格实例 model 名；省略时使用 provider 的 default-model（配合 --persona）")
     String model;
 
     @Override
-    public void run() {
+    public Integer call() {
       if (persona != null && !persona.isBlank()) {
-        createFromPersona();
-        return;
+        return createFromPersona();
       }
       Path dir;
       try {
         dir = agentDir(name);
       } catch (IllegalArgumentException e) {
         System.err.println(e.getMessage());
-        return;
+        return CommandLine.ExitCode.SOFTWARE;
       }
       Path markdown = dir.resolve(AgentDefinitionFile.FILE_NAME);
       if (AgentDefinitionFile.existsIn(dir)) {
         System.out.printf("Agent 已存在，不覆盖：%s%n", markdown.toAbsolutePath());
-        return;
+        return CommandLine.ExitCode.SOFTWARE;
       }
       String skeleton =
           "---\n"
@@ -147,15 +151,16 @@ public class ProfileCommand implements Runnable {
         Files.createDirectories(dir);
         Files.writeString(markdown, skeleton, StandardCharsets.UTF_8);
         System.out.printf("已创建 Agent 骨架：%s%n", markdown.toAbsolutePath());
+        return CommandLine.ExitCode.OK;
       } catch (IOException e) {
         System.err.println("创建 Agent 失败: " + e.getMessage());
+        return CommandLine.ExitCode.SOFTWARE;
       }
     }
 
-    private void createFromPersona() {
+    private Integer createFromPersona() {
       try {
-        Set<String> providers =
-            provider == null || provider.isBlank() ? Set.of() : Set.of(provider);
+        CliProviders providers = CliProviders.load();
         PersonaInstantiateRequest request =
             new PersonaInstantiateRequest(
                 name, new PersonaProviderSelection(provider, model), null, null, false);
@@ -165,21 +170,29 @@ public class ProfileCommand implements Runnable {
         System.out.printf(
             "已基于人格 %s 创建 Agent：%s（%s）%n",
             result.personaId(), result.agentName(), agentDir(result.agentName()));
+        return CommandLine.ExitCode.OK;
       } catch (PersonaException e) {
-        System.err.println(e.code().name() + ": " + e.getMessage());
+        System.err.println(e.code().name() + ": " + safe(e.getMessage()));
+      } catch (IllegalStateException e) {
+        System.err.println(safe(e.getMessage()));
       } catch (IllegalArgumentException e) {
-        System.err.println(e.getMessage());
+        System.err.println(safe(e.getMessage()));
       }
+      return CommandLine.ExitCode.SOFTWARE;
     }
   }
 
+  private static String safe(String value) {
+    return value == null ? "" : value.replaceAll("[\r\n]", "_");
+  }
+
   @Command(name = "show", description = "打印指定 Agent 的 AGENT.md", mixinStandardHelpOptions = true)
-  static class ShowCommand implements Runnable {
+  static class ShowCommand implements Callable<Integer> {
     @Parameters(index = "0", description = "Agent 名")
     String name;
 
     @Override
-    public void run() {
+    public Integer call() {
       Path markdown;
       try {
         markdown =
@@ -187,19 +200,21 @@ public class ProfileCommand implements Runnable {
                 .orElseGet(() -> agentDir(name).resolve(AgentDefinitionFile.FILE_NAME));
       } catch (IllegalArgumentException e) {
         System.err.println(e.getMessage());
-        return;
+        return CommandLine.ExitCode.SOFTWARE;
       } catch (IOException e) {
         System.err.println("读取 Agent 定义失败: " + e.getMessage());
-        return;
+        return CommandLine.ExitCode.SOFTWARE;
       }
       if (!Files.isRegularFile(markdown)) {
         System.out.printf("未找到 Agent：%s（%s 不存在）%n", name, markdown);
-        return;
+        return CommandLine.ExitCode.SOFTWARE;
       }
       try {
         System.out.print(Files.readString(markdown, StandardCharsets.UTF_8));
+        return CommandLine.ExitCode.OK;
       } catch (IOException e) {
         System.err.println("读取 Agent 定义失败: " + e.getMessage());
+        return CommandLine.ExitCode.SOFTWARE;
       }
     }
   }
@@ -208,7 +223,7 @@ public class ProfileCommand implements Runnable {
       name = "delete",
       description = "删除一个 Agent 目录（需 --yes 确认）",
       mixinStandardHelpOptions = true)
-  static class DeleteCommand implements Runnable {
+  static class DeleteCommand implements Callable<Integer> {
     @Parameters(index = "0", description = "Agent 名")
     String name;
 
@@ -218,21 +233,21 @@ public class ProfileCommand implements Runnable {
     boolean confirmed;
 
     @Override
-    public void run() {
+    public Integer call() {
       Path dir;
       try {
         dir = agentDir(name);
       } catch (IllegalArgumentException e) {
         System.err.println(e.getMessage());
-        return;
+        return CommandLine.ExitCode.SOFTWARE;
       }
       if (!Files.isDirectory(dir)) {
         System.out.printf("未找到 Agent：%s（%s 不存在）%n", name, dir);
-        return;
+        return CommandLine.ExitCode.SOFTWARE;
       }
       if (!confirmed) {
         System.out.printf("将删除整个目录：%s%n重新运行并加 --yes 确认删除。%n", dir.toAbsolutePath());
-        return;
+        return CommandLine.ExitCode.OK;
       }
       try (Stream<Path> walk = Files.walk(dir)) {
         walk.sorted(Comparator.reverseOrder())
@@ -245,8 +260,10 @@ public class ProfileCommand implements Runnable {
                   }
                 });
         System.out.printf("已删除 Agent：%s%n", dir.toAbsolutePath());
+        return CommandLine.ExitCode.OK;
       } catch (IOException | java.io.UncheckedIOException e) {
         System.err.println("删除 Agent 失败: " + e.getMessage());
+        return CommandLine.ExitCode.SOFTWARE;
       }
     }
   }

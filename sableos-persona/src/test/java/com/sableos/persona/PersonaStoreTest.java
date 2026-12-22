@@ -200,6 +200,41 @@ class PersonaStoreTest {
   }
 
   @Test
+  @DisplayName("递归 YAML 别名坏文件被诊断隔离，合法人格仍返回")
+  void recursiveYamlIsIsolated() throws IOException {
+    PersonaStore store = store();
+    store.create(PersonaTestFixtures.draft("valid-persona"));
+    Path dir = root.resolve("personas").resolve("bad-alias");
+    Files.createDirectories(dir);
+    Files.writeString(
+        dir.resolve("PERSONA.md"),
+        """
+        ---
+        id: bad-alias
+        name: bad
+        category: bad
+        summary: bad
+        recommended_settings: &a
+          self: *a
+        ---
+
+        正文
+        """);
+
+    PersonaListing listing = store.list();
+
+    assertThat(listing.items()).extracting(Persona::id).containsExactly("valid-persona");
+    assertThat(listing.diagnostics())
+        .singleElement()
+        .satisfies(
+            diagnostic -> {
+              assertThat(diagnostic.id()).isEqualTo("bad-alias");
+              assertThat(diagnostic.code())
+                  .isEqualTo(PersonaErrorCode.INVALID_PERSONA_DEFINITION.name());
+            });
+  }
+
+  @Test
   @DisplayName("单文件超过上限时读取被拒绝")
   void oversizedFileIsRejected() throws IOException {
     PersonaStore store =

@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
@@ -68,7 +69,13 @@ public class AgentStore {
 
   /** 该 Agent 目录是否已存在（不要求已注册）。 */
   public boolean exists(String name) {
-    return Files.isDirectory(agentDir(name), LinkOption.NOFOLLOW_LINKS);
+    Path dir = agentDir(name);
+    Path realAgents = realAgentsDirForRead();
+    if (realAgents == null || !Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+      return false;
+    }
+    verifyAgentDirectory(dir, realAgents);
+    return true;
   }
 
   /**
@@ -84,8 +91,12 @@ public class AgentStore {
   public Path writeAll(String name, Map<String, String> files) {
     Path dir = agentDir(name);
     try {
-      Files.createDirectories(dir);
+      Path realAgents = ensureAgentsDirForWrite();
+      prepareAgentDirectory(dir, realAgents);
       Path existingDefinition = existingDefinition(dir);
+      if (existingDefinition != null) {
+        verifyDefinitionFile(existingDefinition, realAgents);
+      }
       for (Map.Entry<String, String> entry : files.entrySet()) {
         Path target = writableTarget(dir, entry.getKey());
         // 大小写敏感文件系统上 AGENT.md 与 agent.md 是两个文件：目录里已有变体时按变体写，
@@ -93,15 +104,162 @@ public class AgentStore {
         if (existingDefinition != null && isDefinitionTarget(dir, target)) {
           target = existingDefinition;
         }
-        Path parent = target.getParent();
-        if (parent != null) {
-          Files.createDirectories(parent);
-        }
-        Files.writeString(target, entry.getValue() == null ? "" : entry.getValue());
+        prepareParentDirectories(dir, target.getParent(), realAgents);
+        verifyAgentDirectory(dir, realAgents);
+        verifyWritableFile(target, realAgents);
+        Files.writeString(
+            target,
+            entry.getValue() == null ? "" : entry.getValue(),
+            StandardCharsets.UTF_8,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS);
       }
       return dir;
     } catch (IOException e) {
       throw new UncheckedIOException("写入 Agent 目录失败：" + name, e);
+    }
+  }
+
+  /** 创建或确认 {@code agents/} 根，并返回其真实路径作为所有写入的边界。 */
+  private Path ensureAgentsDirForWrite() throws IOException {
+    if (Files.exists(agentsDir, LinkOption.NOFOLLOW_LINKS)) {
+      rejectAgentsRootSymlink();
+      requireAgentsRootDirectory();
+    } else {
+      Files.createDirectories(agentsDir);
+      rejectAgentsRootSymlink();
+      requireAgentsRootDirectory();
+    }
+    return agentsDir.toRealPath();
+  }
+
+  /** 只读存在的 {@code agents/} 根；不存在返回 null。 */
+  private Path realAgentsDirForRead() {
+    if (!Files.exists(agentsDir, LinkOption.NOFOLLOW_LINKS)) {
+      return null;
+    }
+    rejectAgentsRootSymlink();
+    requireAgentsRootDirectory();
+    try {
+      return agentsDir.toRealPath();
+    } catch (IOException e) {
+      throw new UncheckedIOException("读取 Agent 根目录失败", e);
+    }
+  }
+
+  private void rejectAgentsRootSymlink() {
+    if (Files.isSymbolicLink(agentsDir)) {
+      throw AgentBoundaryException.symlink("Agent 根目录是符号链接，已拒绝：" + agentsDir);
+    }
+  }
+
+  private void requireAgentsRootDirectory() {
+    if (!Files.isDirectory(agentsDir, LinkOption.NOFOLLOW_LINKS)) {
+      throw AgentBoundaryException.outside("Agent 根路径不是目录：" + agentsDir);
+    }
+  }
+
+  /** Agent 目录必须已存在、不是符号链接，且真实路径严格位于 {@code agents/} 内。 */
+  private static void verifyAgentDirectory(Path dir, Path realAgents) {
+    if (Files.isSymbolicLink(dir)) {
+      throw AgentBoundaryException.symlink("Agent 目录是符号链接，已拒绝：" + dir);
+    }
+    if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+      throw AgentBoundaryException.outside("Agent 路径不是目录：" + dir);
+    }
+    verifyRealInside(dir, realAgents, "Agent 目录越出 agents 根目录", false);
+  }
+
+  private static void prepareAgentDirectory(Path dir, Path realAgents) throws IOException {
+    if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+      verifyAgentDirectory(dir, realAgents);
+      return;
+    }
+    verifyNearestExistingAncestor(dir, realAgents);
+    Files.createDirectory(dir);
+    verifyAgentDirectory(dir, realAgents);
+  }
+
+  private static void prepareParentDirectories(Path agentDir, Path parent, Path realAgents)
+      throws IOException {
+    if (parent == null || parent.equals(agentDir)) {
+      verifyAgentDirectory(agentDir, realAgents);
+      return;
+    }
+    if (!parent.startsWith(agentDir)) {
+      throw AgentBoundaryException.outside("文件父目录越出 Agent 目录：" + parent);
+    }
+    Path current = agentDir;
+    for (Path segment : agentDir.relativize(parent)) {
+      Path next = current.resolve(segment);
+      verifyNearestExistingAncestor(next, realAgents);
+      if (Files.exists(next, LinkOption.NOFOLLOW_LINKS)) {
+        verifyChildDirectory(next, realAgents);
+      } else {
+        Files.createDirectory(next);
+        verifyChildDirectory(next, realAgents);
+      }
+      current = next;
+    }
+    verifyAgentDirectory(agentDir, realAgents);
+  }
+
+  private static void verifyChildDirectory(Path dir, Path realAgents) {
+    if (Files.isSymbolicLink(dir)) {
+      throw AgentBoundaryException.symlink("Agent 子目录是符号链接，已拒绝：" + dir);
+    }
+    if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+      throw AgentBoundaryException.outside("Agent 子路径不是目录：" + dir);
+    }
+    verifyRealInside(dir, realAgents, "Agent 子目录越出 agents 根目录", false);
+  }
+
+  private static void verifyNearestExistingAncestor(Path path, Path realAgents) {
+    Path current = path;
+    while (current != null && !Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+      current = current.getParent();
+    }
+    if (current == null) {
+      throw AgentBoundaryException.outside("无法解析 Agent 路径的已存在祖先：" + path);
+    }
+    if (Files.isSymbolicLink(current)) {
+      throw AgentBoundaryException.symlink("Agent 路径的已存在祖先是符号链接：" + current);
+    }
+    verifyRealInside(current, realAgents, "Agent 路径祖先越出 agents 根目录", true);
+  }
+
+  private static void verifyDefinitionFile(Path file, Path realAgents) {
+    if (Files.isSymbolicLink(file)) {
+      throw AgentBoundaryException.symlink("Agent 定义文件是符号链接，已拒绝：" + file);
+    }
+    verifyRealInside(file, realAgents, "Agent 定义文件越出 agents 根目录", false);
+  }
+
+  private static void verifyWritableFile(Path target, Path realAgents) {
+    if (Files.isSymbolicLink(target)) {
+      throw AgentBoundaryException.symlink("Agent 目标文件是符号链接，已拒绝：" + target);
+    }
+    verifyNearestExistingAncestor(target, realAgents);
+    if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+        && !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+      throw AgentBoundaryException.outside("Agent 目标路径不是普通文件：" + target);
+    }
+  }
+
+  private static void verifyRealInside(
+      Path path, Path boundary, String message, boolean allowBoundary) {
+    try {
+      Path real = path.toRealPath();
+      if (!real.startsWith(boundary)) {
+        throw AgentBoundaryException.outside(message + "：" + path);
+      }
+      if (!allowBoundary && real.equals(boundary)) {
+        throw AgentBoundaryException.outside(message + "：" + path);
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException("解析 Agent 边界路径失败：" + path, e);
     }
   }
 

@@ -17,6 +17,14 @@ import {
 } from '../api/personas'
 import { refreshTick } from '../composables/useRefreshSignal'
 import { openDiagnostics, pushToast, reportError } from '../composables/useUiFeedback'
+import {
+  instantiationSignature,
+  previewMatches,
+} from '../utils/personaInstantiation'
+import {
+  cloneRecommendedSettings,
+  mergeRecommendedSettings,
+} from '../utils/personaSettings'
 import type {
   PersonaDiagnosticView,
   PersonaInstantiationView,
@@ -52,7 +60,9 @@ const formTags = ref('')
 const formVersion = ref('1')
 const formTools = ref('')
 const formMaxIterations = ref('')
+const formMaxHistoryTurns = ref('')
 const formTemperature = ref('')
+const formSettingsBase = ref<Record<string, unknown>>({})
 const formBody = ref('')
 
 const deleteTarget = ref<PersonaView | null>(null)
@@ -70,6 +80,7 @@ const previewPending = ref(false)
 const createPending = ref(false)
 const instantiateError = shallowRef<ApiError | null>(null)
 const previewResult = ref<PersonaInstantiationView | null>(null)
+const previewSignature = ref('')
 
 const builtinCount = computed(
   () => personas.value.filter((persona) => persona.source === 'BUILTIN').length,
@@ -89,6 +100,9 @@ const canSubmit = computed(
     formCategory.value.trim().length > 0 &&
     formSummary.value.trim().length > 0 &&
     formBody.value.trim().length > 0,
+)
+const previewFresh = computed(() =>
+  previewMatches(previewSignature.value, instantiateSignature()),
 )
 
 async function load(force = false): Promise<void> {
@@ -153,7 +167,9 @@ function resetForm(): void {
   formVersion.value = '1'
   formTools.value = ''
   formMaxIterations.value = ''
+  formMaxHistoryTurns.value = ''
   formTemperature.value = ''
+  formSettingsBase.value = {}
   formBody.value = ''
   formError.value = null
   formFieldError.value = ''
@@ -177,8 +193,11 @@ function openEdit(persona: PersonaView): void {
   formVersion.value = String(persona.version)
   formTools.value = persona.recommendedTools.join(', ')
   const maxIterations = persona.recommendedSettings.max_iterations
+  const maxHistoryTurns = persona.recommendedSettings.max_history_turns
   const temperature = persona.recommendedSettings.temperature
+  formSettingsBase.value = cloneRecommendedSettings(persona.recommendedSettings)
   formMaxIterations.value = maxIterations === undefined ? '' : String(maxIterations)
+  formMaxHistoryTurns.value = maxHistoryTurns === undefined ? '' : String(maxHistoryTurns)
   formTemperature.value = temperature === undefined ? '' : String(temperature)
   formBody.value = persona.body
   formOpen.value = true
@@ -214,14 +233,26 @@ function buildPayload(): UpsertPersonaPayload | null {
     formFieldError.value = t('版本必须是正整数。')
     return null
   }
-  const recommendedSettings: Record<string, unknown> = {}
+  const settingUpdates: Record<string, unknown | null> = {}
   if (formMaxIterations.value.trim()) {
     const parsed = Number.parseInt(formMaxIterations.value, 10)
     if (!Number.isInteger(parsed) || parsed < 1) {
       formFieldError.value = t('max_iterations 必须是正整数。')
       return null
     }
-    recommendedSettings.max_iterations = parsed
+    settingUpdates.max_iterations = parsed
+  } else {
+    settingUpdates.max_iterations = null
+  }
+  if (formMaxHistoryTurns.value.trim()) {
+    const parsed = Number.parseInt(formMaxHistoryTurns.value, 10)
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      formFieldError.value = t('max_history_turns 必须是正整数。')
+      return null
+    }
+    settingUpdates.max_history_turns = parsed
+  } else {
+    settingUpdates.max_history_turns = null
   }
   if (formTemperature.value.trim()) {
     const parsed = Number.parseFloat(formTemperature.value)
@@ -229,7 +260,9 @@ function buildPayload(): UpsertPersonaPayload | null {
       formFieldError.value = t('temperature 必须是数字。')
       return null
     }
-    recommendedSettings.temperature = parsed
+    settingUpdates.temperature = parsed
+  } else {
+    settingUpdates.temperature = null
   }
   return {
     id,
@@ -239,7 +272,7 @@ function buildPayload(): UpsertPersonaPayload | null {
     tags: splitList(formTags.value),
     version,
     recommendedTools: splitList(formTools.value),
-    recommendedSettings,
+    recommendedSettings: mergeRecommendedSettings(formSettingsBase.value, settingUpdates),
     body: formBody.value,
   }
 }
@@ -300,6 +333,7 @@ function openInstantiate(persona: PersonaView): void {
   instantiateTools.value = persona.recommendedTools.join(', ')
   instantiateDescription.value = persona.summary
   previewResult.value = null
+  previewSignature.value = ''
   instantiateError.value = null
 }
 
@@ -307,6 +341,7 @@ function closeInstantiate(): void {
   if (!previewPending.value && !createPending.value) {
     instantiateTarget.value = null
     previewResult.value = null
+    previewSignature.value = ''
   }
 }
 
@@ -323,15 +358,31 @@ function instantiatePayload(previewOnly: boolean) {
   }
 }
 
+function instantiateSignature(): string {
+  if (!instantiateTarget.value) return ''
+  const payload = instantiatePayload(false)
+  return instantiationSignature({
+    personaId: instantiateTarget.value.id,
+    agentName: payload.agentName,
+    providerName: payload.provider.name,
+    providerModel: payload.provider.model,
+    tools: payload.tools,
+    description: payload.description,
+  })
+}
+
 async function previewInstantiation(): Promise<void> {
   if (!instantiateTarget.value) return
+  const targetId = instantiateTarget.value.id
+  const signature = instantiateSignature()
   previewPending.value = true
   instantiateError.value = null
   try {
-    previewResult.value = await instantiatePersona(
-      instantiateTarget.value.id,
-      instantiatePayload(true),
-    )
+    const result = await instantiatePersona(targetId, instantiatePayload(true))
+    if (instantiateTarget.value?.id === targetId && instantiateSignature() === signature) {
+      previewResult.value = result
+      previewSignature.value = signature
+    }
   } catch (caught) {
     instantiateError.value = normalizeError(caught)
     reportError(instantiateError.value, { toast: false })
@@ -342,16 +393,23 @@ async function previewInstantiation(): Promise<void> {
 
 async function confirmInstantiation(): Promise<void> {
   if (!instantiateTarget.value) return
+  if (!previewFresh.value) {
+    pushToast(t('表单已变更，请重新预览后再创建。'), 'info')
+    return
+  }
+  const targetId = instantiateTarget.value.id
+  const payload = instantiatePayload(false)
+  const signature = instantiateSignature()
   createPending.value = true
   instantiateError.value = null
   try {
-    const result = await instantiatePersona(
-      instantiateTarget.value.id,
-      instantiatePayload(false),
-    )
+    const result = await instantiatePersona(targetId, payload)
     pushToast(t('Agent {name} 已创建', { name: result.agentName }), 'success')
-    instantiateTarget.value = null
-    previewResult.value = null
+    if (instantiateTarget.value?.id === targetId && instantiateSignature() === signature) {
+      instantiateTarget.value = null
+      previewResult.value = null
+      previewSignature.value = ''
+    }
   } catch (caught) {
     instantiateError.value = normalizeError(caught)
     reportError(instantiateError.value, { toast: false })
@@ -362,6 +420,12 @@ async function confirmInstantiation(): Promise<void> {
 
 watch(refreshTick, () => {
   void load(true)
+})
+
+watch(instantiateSignature, () => {
+  previewResult.value = null
+  previewSignature.value = ''
+  instantiateError.value = null
 })
 
 onMounted(() => {
@@ -659,6 +723,10 @@ onMounted(() => {
             <input id="persona-max-iterations" v-model="formMaxIterations" class="input mono" inputmode="numeric" :disabled="formPending" />
           </div>
           <div class="form-field">
+            <label class="form-label" for="persona-max-history-turns">max_history_turns</label>
+            <input id="persona-max-history-turns" v-model="formMaxHistoryTurns" class="input mono" inputmode="numeric" :disabled="formPending" />
+          </div>
+          <div class="form-field">
             <label class="form-label" for="persona-temperature">temperature</label>
             <input id="persona-temperature" v-model="formTemperature" class="input mono" inputmode="decimal" :disabled="formPending" />
           </div>
@@ -737,6 +805,10 @@ onMounted(() => {
           <AppIcon name="alert" size="15" />
           <span>{{ instantiateError.message }} <span class="inline-alert__trace">traceId: {{ instantiateError.traceId || '—' }}</span></span>
         </div>
+        <p v-if="!previewFresh" class="form-note">
+          <AppIcon name="info" size="14" />
+          {{ t('创建前需要先预览当前表单；任何字段变更都会使旧预览失效。') }}
+        </p>
         <div v-if="previewResult" class="preview-stack">
           <div class="preview-head">
             <div class="detail-label">{{ t('预览 AGENT.md') }}</div>
@@ -754,7 +826,7 @@ onMounted(() => {
           <AppIcon name="search" size="14" />
           {{ previewPending ? t('预览中…') : t('预览') }}
         </button>
-        <button type="button" class="btn btn--primary" :disabled="previewPending || createPending" @click="confirmInstantiation">
+        <button type="button" class="btn btn--primary" :disabled="previewPending || createPending || !previewFresh" @click="confirmInstantiation">
           <AppIcon name="play" size="14" />
           {{ createPending ? t('创建中…') : t('创建 Agent') }}
         </button>

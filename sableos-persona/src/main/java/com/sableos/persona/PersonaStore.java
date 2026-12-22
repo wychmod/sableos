@@ -96,6 +96,8 @@ public final class PersonaStore {
                         diagnostic(name, PersonaErrorCode.PERSONA_NOT_FOUND, "目录下缺少 PERSONA.md")));
       } catch (PersonaException e) {
         diagnostics.add(diagnostic(name, e.code(), safe(e.getMessage())));
+      } catch (StackOverflowError e) {
+        diagnostics.add(diagnostic(name, PersonaErrorCode.INVALID_PERSONA_DEFINITION, "人格文件嵌套过深"));
       } catch (RuntimeException e) {
         diagnostics.add(diagnostic(name, PersonaErrorCode.INVALID_PERSONA_DEFINITION, "人格文件读取失败"));
       }

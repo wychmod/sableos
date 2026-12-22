@@ -19,7 +19,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.Set;
+import java.util.concurrent.Callable;
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.Parameters;
@@ -42,17 +43,22 @@ public class PersonaCommand implements Runnable {
     new picocli.CommandLine(this).usage(System.out);
   }
 
-  static PersonaService personaService(Set<String> providers) {
+  static PersonaService personaService(CliProviders providers) {
     Path workspace = Workspace.root();
     PersonaPresetCatalog catalog = new PersonaPresetCatalog();
     PersonaBoundaryValidator validator =
         new PersonaBoundaryValidator(
             workspace.resolve("personas"), PersonaMarkdownCodec.DEFAULT_MAX_FILE_BYTES);
     PersonaStore store = new PersonaStore(validator);
-    PersonaInstantiator instantiator = new PersonaInstantiator(null);
-    AgentLoader agentLoader = new AgentLoader(workspace.resolve("agents"), providers, Set.of());
+    PersonaInstantiator instantiator = new PersonaInstantiator(null, providers.defaultModels());
+    AgentLoader agentLoader =
+        new AgentLoader(workspace.resolve("agents"), providers.names(), java.util.Set.of());
     AgentStore agentStore = new AgentStore(workspace);
     return PersonaService.local(catalog, store, instantiator, agentLoader, agentStore);
+  }
+
+  static PersonaService personaService() {
+    return personaService(CliProviders.of(java.util.List.of()));
   }
 
   private static PersonaSource parseSource(String value) {
@@ -75,7 +81,7 @@ public class PersonaCommand implements Runnable {
   }
 
   @Command(name = "list", description = "列出内置与自定义人格", mixinStandardHelpOptions = true)
-  static class ListCommand implements Runnable {
+  static class ListCommand implements Callable<Integer> {
 
     @Option(names = "--source", description = "来源：builtin 或 custom")
     String source;
@@ -87,10 +93,10 @@ public class PersonaCommand implements Runnable {
     String keyword;
 
     @Override
-    public void run() {
+    public Integer call() {
       try {
         PersonaQuery query = new PersonaQuery(parseSource(source), category, keyword);
-        PersonaListing listing = personaService(Set.of()).list(Principal.ANONYMOUS, query);
+        PersonaListing listing = personaService().list(Principal.ANONYMOUS, query);
         System.out.printf(
             "%-22s %-14s %-8s %-9s %s%n", "ID", "CATEGORY", "SOURCE", "READONLY", "NAME");
         for (Persona persona : listing.items()) {
@@ -107,24 +113,26 @@ public class PersonaCommand implements Runnable {
               "WARN %s %s: %s%n",
               safe(diagnostic.id()), safe(diagnostic.code()), safe(diagnostic.message()));
         }
+        return CommandLine.ExitCode.OK;
       } catch (PersonaException e) {
         printFailure(e);
       } catch (IllegalArgumentException e) {
         System.err.println(safe(e.getMessage()));
       }
+      return CommandLine.ExitCode.SOFTWARE;
     }
   }
 
   @Command(name = "show", description = "显示人格详情与模板正文", mixinStandardHelpOptions = true)
-  static class ShowCommand implements Runnable {
+  static class ShowCommand implements Callable<Integer> {
 
     @Parameters(index = "0", description = "人格 id")
     String id;
 
     @Override
-    public void run() {
+    public Integer call() {
       try {
-        Persona persona = personaService(Set.of()).get(Principal.ANONYMOUS, id);
+        Persona persona = personaService().get(Principal.ANONYMOUS, id);
         System.out.printf("id: %s%n", persona.id());
         System.out.printf("name: %s%n", persona.name());
         System.out.printf("category: %s%n", persona.category());
@@ -137,9 +145,11 @@ public class PersonaCommand implements Runnable {
         System.out.printf("recommended_settings: %s%n", persona.recommendedSettings());
         System.out.println();
         System.out.println(persona.body());
+        return CommandLine.ExitCode.OK;
       } catch (PersonaException e) {
         printFailure(e);
       }
+      return CommandLine.ExitCode.SOFTWARE;
     }
   }
 
@@ -147,7 +157,7 @@ public class PersonaCommand implements Runnable {
       name = "create",
       description = "从一份完整 PERSONA.md 创建自定义人格",
       mixinStandardHelpOptions = true)
-  static class CreateCommand implements Runnable {
+  static class CreateCommand implements Callable<Integer> {
 
     @Parameters(index = "0", description = "人格 id（必须与 frontmatter.id 一致）")
     String id;
@@ -156,22 +166,23 @@ public class PersonaCommand implements Runnable {
     Path file;
 
     @Override
-    public void run() {
+    public Integer call() {
       try {
         String content = Files.readString(file, StandardCharsets.UTF_8);
-        Persona persona =
-            personaService(Set.of()).createFromMarkdown(Principal.ANONYMOUS, id, content);
+        Persona persona = personaService().createFromMarkdown(Principal.ANONYMOUS, id, content);
         System.out.printf("已创建自定义人格：%s（%s）%n", persona.id(), persona.name());
+        return CommandLine.ExitCode.OK;
       } catch (IOException e) {
         System.err.println("读取人格文件失败: " + safe(e.getMessage()));
       } catch (PersonaException e) {
         printFailure(e);
       }
+      return CommandLine.ExitCode.SOFTWARE;
     }
   }
 
   @Command(name = "delete", description = "删除自定义人格（需 --yes 确认）", mixinStandardHelpOptions = true)
-  static class DeleteCommand implements Runnable {
+  static class DeleteCommand implements Callable<Integer> {
 
     @Parameters(index = "0", description = "人格 id")
     String id;
@@ -182,17 +193,19 @@ public class PersonaCommand implements Runnable {
     boolean confirmed;
 
     @Override
-    public void run() {
+    public Integer call() {
       if (!confirmed) {
         System.out.printf("将删除自定义人格 %s。重新运行并加 --yes 确认。%n", safe(id));
-        return;
+        return CommandLine.ExitCode.OK;
       }
       try {
-        personaService(Set.of()).delete(Principal.ANONYMOUS, id);
+        personaService().delete(Principal.ANONYMOUS, id);
         System.out.printf("已删除自定义人格：%s%n", id);
+        return CommandLine.ExitCode.OK;
       } catch (PersonaException e) {
         printFailure(e);
       }
+      return CommandLine.ExitCode.SOFTWARE;
     }
   }
 }

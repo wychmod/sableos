@@ -23,6 +23,11 @@
       <groupId>com.sableos</groupId>
       <artifactId>sableos-persona</artifactId>
     </dependency>
+    <!-- 轻命令需要读取与运行期一致的 sableos.providers 配置（名字与默认模型） -->
+    <dependency>
+      <groupId>com.sableos</groupId>
+      <artifactId>sableos-provider</artifactId>
+    </dependency>
     <!-- 18 节：cli 升为聚合入口——SableOsRuntime 装配根需引用持久化实现与 chat 交互通道。
          不依赖 sableos-boot（boot→cli 单向，无环）；provider/memory/tool 等 bean 运行期由组件扫描从 boot 的 @Configuration 收编。 -->
     <dependency>

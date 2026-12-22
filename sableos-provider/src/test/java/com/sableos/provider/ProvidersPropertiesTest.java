@@ -1,5 +1,6 @@
 package com.sableos.provider;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -21,6 +22,16 @@ class ProvidersPropertiesTest {
   void validate_emptyList_passes() {
     assertThatCode(() -> new ProvidersProperties(List.of()).validate()).doesNotThrowAnyException();
     assertThatCode(() -> new ProvidersProperties(null).validate()).doesNotThrowAnyException();
+  }
+
+  @Test
+  @DisplayName("可选 default-model 规范化后保留，供 CLI 省略 --model 时解析")
+  void provider_defaultModel_isNormalized() {
+    ProvidersProperties.Provider provider =
+        new ProvidersProperties.Provider("mock", "mock", null, null, Map.of(), "  mock-model  ");
+
+    assertThat(provider.defaultModel()).isEqualTo("mock-model");
+    assertThat(provider("mock", "mock", null, null).defaultModel()).isEmpty();
   }
 
   @Test

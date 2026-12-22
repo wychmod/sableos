@@ -25,7 +25,7 @@ class ProfileCommandTest {
     try {
       ProfileCommand.CreateCommand command = new ProfileCommand.CreateCommand();
       command.name = "plan-demo";
-      command.run();
+      assertThat(command.call()).isZero();
     } finally {
       if (previous == null) {
         System.clearProperty(Workspace.ROOT_PROPERTY);

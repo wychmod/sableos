@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -239,6 +240,38 @@ class PersonaServiceTest {
         .extracting(error -> ((PersonaException) error).code())
         .isEqualTo(PersonaErrorCode.PROVIDER_REQUIRED);
     assertThat(root.resolve("agents").resolve("agent-no-provider")).doesNotExist();
+  }
+
+  @Test
+  @DisplayName("实例化拒绝 agents/<name> 符号链接，映射 SYMLINK_ESCAPE 且外部零写入")
+  void instantiateRejectsSymlinkedAgentDirectory() throws Exception {
+    PersonaService service = localService(true);
+    Path agents = Files.createDirectories(root.resolve("agents"));
+    Path outside = Files.createTempDirectory("sableos-persona-outside-");
+    outside.toFile().deleteOnExit();
+    Path outsideDefinition = outside.resolve("AGENT.md");
+    Files.writeString(outsideDefinition, "sentinel");
+    try {
+      Files.createSymbolicLink(agents.resolve("evil-agent"), outside);
+    } catch (UnsupportedOperationException | IOException e) {
+      Assumptions.abort("当前文件系统不支持符号链接：" + e.getMessage());
+    }
+
+    assertThatThrownBy(
+            () ->
+                service.instantiate(
+                    Principal.ANONYMOUS,
+                    "general-assistant",
+                    new PersonaInstantiateRequest(
+                        "evil-agent",
+                        new PersonaProviderSelection("mock", "mock-model"),
+                        null,
+                        null,
+                        false)))
+        .isInstanceOf(PersonaException.class)
+        .extracting(error -> ((PersonaException) error).code())
+        .isEqualTo(PersonaErrorCode.SYMLINK_ESCAPE);
+    assertThat(Files.readString(outsideDefinition)).isEqualTo("sentinel");
   }
 
   @Test

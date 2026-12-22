@@ -548,6 +548,7 @@ sableos:
   #    type: openai              # openai | dashscope | mock，缺省 openai
   #    api-key: ${DEEPSEEK_API_KEY:}
   #    base-url: https://api.deepseek.com
+  #    default-model: deepseek-chat  # 可选：profile create 省略 --model 时使用
   #
   # 27 节：无 key 全链路自测 provider（不连模型、不耗 token）。
   # 配一个 provider.name=mock 的 Agent（如 .sableos/agents/mock-agent/AGENT.md）即可走通

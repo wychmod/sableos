@@ -114,7 +114,7 @@
 - **FR-005** 内置预设恒为 `readonly=true`，任何 `update` / `delete` / 覆盖同名 `create` 均须显式拒绝并返回稳定原因码（`BUILTIN_READONLY` / `PERSONA_ID_CONFLICT`）。
 - **FR-006** 严格路径与内容安全校验：`id` 匹配 `^[a-z0-9][a-z0-9-]{1,62}$`（小写字母、数字、连字符，防大小写冲突与路径穿越）；做 `toRealPath` 边界复检；拒绝 symlink 逃逸；frontmatter 禁止包含 `api-key`、`apiKey`、`token`、`secret`、`password` 等凭据键；日志输出动态字符串必须执行 `replaceAll("[\r\n]", "_")` 净化。
 - **FR-007** `instantiate(personaId, request)` 采用严格 **copy-in 语义**：生成独立 `.sableos/agents/<agentName>/AGENT.md`（写入来源备注注释如 `<!-- instantiated-from: ... -->`，但不写入运行时引用字段），生成后必须调用既有 `AgentLoader.deriveProfile` 校验并通过 `AgentLifecycleService` 注册；源人格后续变更/删除对已创建 Agent 零影响。
-- **FR-008** `instantiate` 支持 `previewOnly=true` 只读预览合并后的 `AGENT.md` 与 `warnings`；默认禁止覆盖已有 Agent（冲突返回 `409`）。创建时允许调用方显式覆写 `provider.name`、`provider.model`、`tools` 与描述字段，未指定 `provider` 时返回 `400` 要求显式指定（禁止猜测或静默回落）。
+- **FR-008** `instantiate` 支持 `previewOnly=true` 只读预览合并后的 `AGENT.md` 与 `warnings`；默认禁止覆盖已有 Agent（冲突返回 `409`）。创建时允许调用方显式覆写 `provider.name`、`provider.model`、`tools` 与描述字段；`provider.name` 必须显式指定且已登记在 `sableos.providers`，`provider.model` 省略时只从该 provider 的 `default-model` 解析，未登记或无默认模型时返回 `400`，禁止猜测或静默回落。
 - **FR-009** 暴露 REST API（沿用 5 字段 `ApiResponse` 契约，含 `traceId`）与 CLI 子命令，复用 018 `AccessAuthorizer`：`enforced` 模式下写操作（创建/更新/删除/实例化）要求已认证管理员主体，只读查询按安全模式约束。
 - **FR-010** 管理台新增 `/admin/personas` 路由（同步更新 `en.ts` 双语文案并手工执行 `npm ci && npm run build` 刷新 `static/admin/**`），复用既有布局、弹窗、表单与空/错态组件，严禁使用 `v-html`。
 
@@ -177,11 +177,14 @@ recommended_settings:
 - `sableos persona create <id> --file <PERSONA.md>`
 - `sableos persona delete <id> [--yes]`
 - `sableos profile create <agentName> --persona <id> --provider <name> [--model <model>]`
+  - `--provider` 必须引用 `sableos.providers` 中已登记的 provider；未登记时在写盘前拒绝并返回非零退出码。
+  - `--model` 可省略：省略时使用该 provider 的 `default-model`；显式值时优先使用显式值。provider 未配置默认模型时拒绝并返回非零退出码。
 
 **配置项**（`application.yaml`）：
 - `sableos.persona.dir`: 默认 `${sableos.root:.sableos}/personas`
 - `sableos.persona.max-file-bytes`: 默认 `262144`（256 KiB）
 - `sableos.persona.custom-write-enabled`: 默认 `true`
+- `sableos.providers[].default-model`: 可选；`profile create --persona` 省略 `--model` 时的唯一回落来源
 
 ---
 
