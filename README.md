@@ -12,7 +12,7 @@
 
 [官网](https://wychmod.github.io/sableos/) · [下载 v0.2.0](https://github.com/wychmod/sableos/releases/tag/v0.2.0) · [快速开始](#快速开始) · [架构](#架构) · [验收与优先级](specs/060-single-node-release/acceptance-report.md) · [贡献](CONTRIBUTING.md)
 
-**v0.2.0 单机内核**，JDK 21、Spring Boot 3.x、Apache 2.0。默认使用 SQLite 和本地工作区。外部模型、MCP 工具和通知会把相应数据发送到配置的服务，部署前请核对数据流向。多租户、SSO、分布式调度和企业 IM 入站仍在规划中。
+**v0.2.0 单机内核**，JDK 21、Spring Boot 3.x、Apache 2.0。默认使用 SQLite 和本地工作区，内置人格库与本地知识库。外部模型、MCP 工具和通知会把相应数据发送到配置的服务，部署前请核对数据流向。多租户、SSO、分布式调度和企业 IM 入站仍在规划中。
 
 ## 快速开始
 
@@ -41,6 +41,7 @@ python3 examples/quickstart/verify.py sableos-boot/target/sableos-boot-0.2.0.jar
 | 交互与单次执行 | `chat` 交互，`run -a <name> -m <message> --output json2` 返回结构化终态。`--skill` 点名已绑定的 Skill，`--cost` 按配置估算费用，`--resume` 从符合条件的检查点恢复。 |
 | 管理与集成 | `serve` 同时提供 [/admin/](http://127.0.0.1:8080/admin/)（含 Hook 规则 `/admin/hooks` 与运行详情 `/admin/operations`）、REST、运行事件 SSE 和 [Swagger UI](http://127.0.0.1:8080/swagger-ui.html)。`gateway` 当前同样启动 Web 和调度，未接入企业 IM。 |
 | 人格库 | 内置 12 个只读预设。自定义人格存于 `.sableos/personas/<id>/PERSONA.md`，可用 `persona list/show/create/delete`、`/api/v1/personas` 或 [/admin/personas](http://127.0.0.1:8080/admin/personas) 管理。`profile create <agentName> --persona <id> --provider <name> [--model <model>]` 以 copy-in 写入独立 `AGENT.md`；内置不可改删，路径 / 软链越界与明文凭据会被拒绝。 |
+| 知识库 | `sableos kb list/create/import/search/rebuild/delete`、`/api/v1/knowledge-bases` 与 [/admin/knowledge](http://127.0.0.1:8080/admin/knowledge) 管理本地知识库。支持 6 类文档、标题感知切分、SHA-256 去重、两段式双缓冲索引、关键词 + 向量 RRF 混合召回；Agent 绑定后可通过 `retrieve_knowledge` 工具检索，未绑定知识库默认拒绝。 |
 | 定时工作 | 在 `AGENT.md` 中声明 cron，按注册名引用通知渠道。管理台可试跑、启停和查看历史。见[天气、科技和 GitHub 日报](examples/lesson31/README.md)。 |
 | 审批、委派与审计 | 工具调用受授权和白名单约束，可挂起等待审批并在执行前复检。同 Agent 可委派只读工单，跨 Agent 与异步委派默认关闭。按运行、会话或 traceId 回查审计。 |
 | 回归评测 | `eval --suite evals/suite-001/questions.yaml --agent <name>` 可与基线对照。须另外配置可读测试数据的 Agent 和工作区权限，见[题库说明](evals/suite-001/README.md)。 |
@@ -49,7 +50,7 @@ python3 examples/quickstart/verify.py sableos-boot/target/sableos-boot-0.2.0.jar
 
 ## 架构
 
-CLI、HTTP 与调度共享同一进程。加载器把 `.sableos/agents/<name>/AGENT.md` 解析为 Profile。运行时组装上下文和记忆，自研 ReAct 循环显式调用 Provider，工具由 ToolExecutor 调度，禁用 Spring AI 自动执行工具。模型调用写入 `llm_calls`，工具调用写入 `tool_invocations`。会话历史和长期记忆独立管理。
+CLI、HTTP 与调度共享同一进程。加载器把 `.sableos/agents/<name>/AGENT.md` 解析为 Profile。运行时组装上下文、记忆和按 Agent 绑定的知识库检索结果，自研 ReAct 循环显式调用 Provider，工具由 ToolExecutor 调度，禁用 Spring AI 自动执行工具。模型调用写入 `llm_calls`，工具调用写入 `tool_invocations`。会话历史、长期记忆和索引代独立管理。
 
 ![SableOS 单机架构](docs/images/architecture.svg)
 
@@ -58,10 +59,11 @@ CLI、HTTP 与调度共享同一进程。加载器把 `.sableos/agents/<name>/AG
 | `cli`、`channel-cli`、`web` | Picocli 命令、终端交互、HTTP 接口与 Vue 管理台 |
 | `core` | Agent 与 Skill 加载、运行协调、ReAct、上下文、审批、委派、检查点和调度 |
 | `persona` | 12 个内置只读人格预设、自定义 `PERSONA.md` CRUD 与 copy-in 实例化 |
+| `knowledge` | 6 类格式解析、标题感知切分、两段式双缓冲索引、关键词 + 向量 RRF 检索与 `retrieve_knowledge` 工具 |
 | `provider`、`tool`、`memory` | 显式模型映射、内置和 MCP 工具、应用层沙箱、长期记忆（Markdown / SQLite / Mem0） |
-| `storage`、`boot` | JPA 和 Flyway 双轨迁移至 V22、依赖装配与可执行 JAR |
+| `storage`、`boot` | JPA 和 Flyway 双轨迁移至 V23、依赖装配与可执行 JAR |
 
-父 POM 当前包含 10 个模块。人格库只使用工作区文件，不新增数据库迁移，Flyway 最高版本仍为 V22。
+父 POM 当前包含 11 个模块。人格库只使用工作区文件；知识库新增 V23 五表与 SQLite FTS5 / PostgreSQL `tsvector` 索引，Flyway 最高版本为 V23。
 
 内置预设为 `code-reviewer`、`data-analyst`、`general-assistant`、`product-analyst`、`qa-engineer`、`research-assistant`、`security-auditor`、`software-engineer`、`sre-troubleshooter`、`support-specialist`、`system-architect` 和 `technical-writer`，覆盖工程、数据、产品、研究、安全、运维、支持、内容与通用办公 9 个分类。自定义人格以 YAML frontmatter 描述分类、标签、推荐工具与参数，Markdown 正文保存任务指令。
 
@@ -78,6 +80,19 @@ sableos persona delete team-reviewer --yes
 
 REST 提供 `GET /api/v1/personas`（`source`、`category`、`keyword` 筛选）、`GET /api/v1/personas/{id}`、`POST /api/v1/personas`、`PUT /api/v1/personas/{id}`、`DELETE /api/v1/personas/{id}` 与 `POST /api/v1/personas/{id}/instantiate`；实例化请求带 `previewOnly: true` 时只返回生成的 `AGENT.md`，不写盘。CLI 的校验或领域错误返回非零退出码，实际删除自定义人格需执行 `persona delete <id> --yes`。管理台 `/admin/personas` 支持 EN/ZH、筛选、自定义人格 CRUD 与预览后创建。
 
+知识库把文档与索引代分开：先在 `STAGING` 代完成解析、切分和向量化，全部成功后再原子切换 `ACTIVE`，失败不会清空旧索引。默认离线 `mock` embedding 可验证链路；配置真实 embedding provider 后沿用同一摄取与检索协议。每个 Agent 的 `knowledge_bases` 绑定是检索边界，`retrieve_knowledge` 返回稳定引用 `[kbId:docPath#chunkIndex]`，并区分空命中、未绑定与降级结果。
+
+```bash
+sableos kb list
+sableos kb create --name team-docs --embedding-provider mock
+sableos kb import kb_xxx ./docs/guide.md
+sableos kb search kb_xxx "部署步骤"
+sableos kb rebuild kb_xxx
+sableos kb delete kb_xxx --yes
+```
+
+REST 提供知识库 CRUD、文档上传与删除、`rebuild`、`generations` 和调试检索；被 Agent 引用时删除返回 `409 KNOWLEDGE_BASE_IN_USE` 与 `boundAgents`。管理台 `/admin/knowledge` 支持 EN/ZH、容量与索引代状态、上传、重建、调试检索和引用阻止提示，并保持零 `v-html`。
+
 ![Agent 和 Skill 的关系](docs/images/docs-agent-vs-skill.svg)
 
 更多细节见[技术方案](docs/TechnicalSolution.md)和[需求与验收目标](docs/DemandAnalysis.md)。管理台源码位于 `sableos-web/src/main/frontend/`，改动后需在该目录执行 `npm ci` 和 `npm run build` 并提交静态产物。Maven 打包时直接使用这些文件。
@@ -90,6 +105,6 @@ REST 提供 `GET /api/v1/personas`（`source`、`category`、`keyword` 筛选）
 
 ## 路线图
 
-[P0 发布门槛、P1 待验与 P2 扩展](specs/060-single-node-release/acceptance-report.md)分开记录。真实收件、模型现场验证、性能与依赖升级优先跟进。人格库已在 062 批次交付为第 10 个 Maven 模块（Flyway 仍为 V22）；知识库、飞书、企微、钉钉入站尚未建立。设计背景见[项目简介](docs/sableos.md)、[行业调研](docs/IndustryResearch.md)和[社区说明](docs/sable-labs.md)。
+[P0 发布门槛、P1 待验与 P2 扩展](specs/060-single-node-release/acceptance-report.md)分开记录。真实收件、模型现场验证、性能与依赖升级优先跟进。人格库已在 062 批次交付为第 10 个 Maven 模块；知识库已在 063 批次交付为第 11 个模块（Flyway V23）。飞书、企微、钉钉入站与多节点协作尚未建立。设计背景见[项目简介](docs/sableos.md)、[行业调研](docs/IndustryResearch.md)和[社区说明](docs/sable-labs.md)。
 
 按 [Apache License 2.0](LICENSE) 发布。

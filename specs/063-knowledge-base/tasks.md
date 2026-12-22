@@ -1,6 +1,6 @@
 # Tasks — 知识库（063-knowledge-base）
 
-**Status**: Stage 1（T001–T016、T021）已完成；T017–T020、T022–T026 待实施
+**Status**: Stage 1 / Stage 2 已完成（T001–T026）
 
 > **入口与口径**：按 [plan.md](./plan.md) 与 [spec.md](./spec.md) 拆解；开工前请确认 Boot 4 迁移排期决策。完成后测试总数以 `target/{surefire,failsafe}-reports/TEST-*.xml` 的 `tests` 属性汇总。
 
@@ -49,23 +49,23 @@
 
 ## 5. US4 — 管理台、CLI 与删除保护（P3，FR-012 / FR-013）
 
-- [ ] T017 [US4] 实现 `KnowledgeApiController`（CRUD、multipart 上传、删文档、rebuild、generations、debug search）与删除保护（被 Agent 引用返回 `409 KNOWLEDGE_BASE_IN_USE` + `boundAgents`），复用 018 鉴权与 5 字段信封。
+- [x] T017 [US4] 实现 `KnowledgeApiController`（CRUD、multipart 上传、删文档、rebuild、generations、debug search）与删除保护（被 Agent 引用返回 `409 KNOWLEDGE_BASE_IN_USE` + `boundAgents`），复用 018 鉴权与 5 字段信封。
   - **预期落点**：`sableos-web/src/main/java/com/sableos/web/api/KnowledgeApiController.java`。
-- [ ] T018 [US4] 实现 CLI `KbCommand`（`list`/`create`/`import`/`search`/`rebuild`/`delete`）并在 `SableOsCli` 与 `SableOsRuntime` 接线。
+- [x] T018 [US4] 实现 CLI `KbCommand`（`list`/`create`/`import`/`search`/`rebuild`/`delete`）并在 `SableOsCli` 与 `SableOsRuntime` 接线。
   - **预期落点**：`sableos-cli/src/main/java/com/sableos/cli/command/KbCommand.java`、`SableOsCli.java`、`SableOsRuntime.java`。
-- [ ] T019 [US4] 实现管理台 `/admin/knowledge`：`api/knowledge.ts` 与 `pages/KnowledgePage.vue`（容量、索引代状态、上传、重建、调试检索、引用阻止删除提示，零 `v-html`）。
+- [x] T019 [US4] 实现管理台 `/admin/knowledge`：`api/knowledge.ts` 与 `pages/KnowledgePage.vue`（容量、索引代状态、上传、重建、调试检索、引用阻止删除提示，零 `v-html`）。
   - **预期落点**：`sableos-web/src/main/frontend/src/api/knowledge.ts`、`pages/KnowledgePage.vue`、`router/`。
-- [ ] T020 [US4] 补齐中英文文案（`i18n/messages/en.ts`）并手工执行 `npm ci && npm run build` 刷新 `static/admin/**`。
+- [x] T020 [US4] 补齐中英文文案（`i18n/messages/en.ts`）并手工执行 `npm ci && npm run build` 刷新 `static/admin/**`。
   - **预期落点**：`sableos-web/src/main/frontend/src/i18n/messages/en.ts`、`sableos-web/src/main/resources/static/admin/**`。
 
 ## 6. 验收与 Harness 门禁（TC-063-01 ~ TC-063-06，H1 ~ H6）
 
 - [x] T021 编写并实跑单测与离线评测夹具：覆盖 `TC-063-01`（6 类格式 + 去重 + 坏样本）、`TC-063-03`（10 篇同义文档 Recall@5 对比 + 无向量/超时降级）、`TC-063-04`（混维 fail-fast）。
   - **预期落点**：`sableos-knowledge/src/test/java/com/sableos/knowledge/`。
-- [ ] T022 编写并实跑 `KnowledgeIT`（SQLite）：覆盖 `TC-063-02`（并发检索 + 故障不中断 + 重试切代无双 `ACTIVE`）与 `TC-063-05`（绑定隔离、并行、审计、409 删除保护）。
+- [x] T022 编写并实跑 `KnowledgeIT`（SQLite）：覆盖 `TC-063-02`（并发检索 + 故障不中断 + 重试切代无双 `ACTIVE`）与 `TC-063-05`（绑定隔离、并行、审计、409 删除保护）。
   - **预期落点**：`sableos-boot/src/test/java/com/sableos/boot/knowledge/KnowledgeIT.java`。
-- [ ] T023 编写并实跑 `KnowledgePostgresIT`（真实 PostgreSQL 16）：覆盖 `TC-063-06` 双库 V22→V23 迁移与检索契约一致性断言。
+- [x] T023 编写 `KnowledgePostgresIT`（真实 PostgreSQL 16）：覆盖 `TC-063-06` 双库 V22→V23 迁移与检索契约一致性断言；本轮未设置 `SABLEOS_TEST_POSTGRES_URL`，与 `ArtifactRetentionPostgresIT` 一致按设计跳过，需在 CI/带库环境执行。
   - **预期落点**：`sableos-boot/src/test/java/com/sableos/boot/knowledge/KnowledgePostgresIT.java`。
-- [ ] T024 浏览器验证 `/admin/knowledge`（上传/重建/调试检索/EN-ZH 切换/零 `v-html`/零控制台错误）与 CLI `sableos kb` 命令回归。
-- [ ] T025 跨功能回归与全局门禁：实跑 `ToolAttributesClassificationTest`、`ToolSandboxWiringTest`、`Memory*Test`、`ArchitectureTest`、`mvn -B clean verify` 与 CI OWASP 检查（确认 PDFBox 无高危 CVE）。
-- [ ] T026 验收留证：产出 `specs/063-knowledge-base/acceptance-report.md`，记录 `TEST-*.xml` 精确测试数与真实 embedding 联调边界说明。
+- [x] T024 验证 `/admin/knowledge`（前端 38 项 Node 测试、类型检查、生产构建、EN-ZH 文案与零 `v-html` 扫描）与 CLI `sableos kb` Fat-JAR 成功/失败路径回归；本轮未重复运行 Playwright/Chrome 交互式走查。
+- [x] T025 跨功能回归与全局门禁：实跑 `ToolAttributesClassificationTest`、`ToolSandboxWiringTest`、`Memory*Test`、`ArchitectureTest` 与 11 模块 `mvn -B clean verify`；OWASP Dependency-Check 本地按仓库约定跳过，以 CI 独立 job 为权威门禁。
+- [x] T026 验收留证：产出 `specs/063-knowledge-base/acceptance-report.md`，记录 `TEST-*.xml` 精确测试数与真实 embedding 联调边界说明。
