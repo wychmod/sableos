@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" role="img" aria-labelledby="title desc">
   <title id="title">SableOS 架构：接入层 → 引擎层 → 能力层 → 基础层</title>
-  <desc id="desc">当前单机运行时。接入层是 CLI（chat / run / eval）、Web（REST、SSE、管理台）和定时调度。引擎层是 AgentService 与 ReActLoop，含上下文预算、审批、Hook、断点续执行和受控委派。能力层是 Provider、Memory、Tool 与 Notify。基础层是 SQLite 或 PostgreSQL，以及 .sableos/ 文件系统。知识库、人格库和三个 IM 渠道尚未建库。</desc>
+  <desc id="desc">当前单机运行时。接入层是 CLI（chat / run / eval）、Web（REST、SSE、管理台）和定时调度。引擎层是 AgentService 与 ReActLoop，含上下文预算、审批、Hook、断点续执行和受控委派。能力层是 Provider、Memory、Tool 与 Notify。基础层是 SQLite 或 PostgreSQL，以及 .sableos/ 文件系统。人格库以 copy-in 模板生成独立 Agent；知识库和三个 IM 渠道尚未建库。</desc>
   <rect width="1200" height="700" fill="#FBF8F4"/>
   <g font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif">
 
@@ -72,7 +72,7 @@
       <text x="1049" y="404">发前过沙箱</text>
       <text x="406" y="546">会话 · 审计 · 运行检查点</text>
       <text x="406" y="566">Flyway 双轨，默认 SQLite</text>
-      <text x="916" y="546">Agent 目录 · Skill · 记忆</text>
+      <text x="916" y="546">Agent 目录 · Skill · 人格模板 · 记忆</text>
       <text x="916" y="566">一个目录定义一个 Agent</text>
     </g>
     <g text-anchor="middle" fill="#C9BFB3" font-size="13">
@@ -86,6 +86,6 @@
       <text x="600" y="454">↓</text>
     </g>
 
-    <text x="600" y="662" fill="#7A6E64" font-size="13" text-anchor="middle">知识库、人格库、飞书 / 企微 / 钉钉仍是目标模块，尚未建库，不画进当前运行时。</text>
+    <text x="600" y="662" fill="#7A6E64" font-size="13" text-anchor="middle">人格库通过 copy-in 生成 Agent 目录；知识库和飞书 / 企微 / 钉钉仍是目标模块，不画进当前请求链路。</text>
   </g>
 </svg>
