@@ -20,6 +20,11 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
@@ -37,15 +42,18 @@ import org.springframework.test.context.DynamicPropertySource;
 /**
  * 063 T023：真实 PostgreSQL 16 的 V22→V23 迁移与检索契约对账。
  *
- * <p>只在提供 {@code SABLEOS_TEST_POSTGRES_URL}（以及可选 USER / PASSWORD）时执行；未配置时整类跳过。目标库应为验收专用空库， Flyway
- * 会从 V1 依次应用并在 V23 建齐知识库五表与部分唯一索引。
+ * <p>只在提供 {@code SABLEOS_TEST_POSTGRES_URL}（以及可选 USER / PASSWORD）时执行；未配置时整类跳过。本 IT 使用独立库 {@code
+ * sableos_kb_it}，避免与 {@code ArtifactRetentionPostgresIT} 共享 CI 库时，008 白名单播种标记互相污染。Flyway 会从 V1
+ * 依次应用并在 V23 建齐知识库五表与部分唯一索引。
  */
 @EnabledIfEnvironmentVariable(named = "SABLEOS_TEST_POSTGRES_URL", matches = ".+")
 @SpringBootTest(classes = {SableOsRuntime.class, KnowledgePostgresIT.EmbeddingOverride.class})
 class KnowledgePostgresIT {
 
+  private static final String ISOLATED_DATABASE = "sableos_kb_it";
   private static final Path WORKSPACE = tempDir("sableos-063-pg-");
   private static final Path IMPORT_ROOT = WORKSPACE.resolve("knowledge").resolve("imports");
+  private static final String JDBC_URL = isolateDatabase();
 
   static {
     try {
@@ -57,7 +65,7 @@ class KnowledgePostgresIT {
 
   @DynamicPropertySource
   static void overrideProperties(DynamicPropertyRegistry registry) {
-    registry.add("spring.datasource.url", () -> System.getenv("SABLEOS_TEST_POSTGRES_URL"));
+    registry.add("spring.datasource.url", () -> JDBC_URL);
     registry.add(
         "spring.datasource.username",
         () -> System.getenv().getOrDefault("SABLEOS_TEST_POSTGRES_USER", ""));
@@ -182,6 +190,47 @@ class KnowledgePostgresIT {
       return path.toRealPath();
     } catch (IOException error) {
       throw new UncheckedIOException(error);
+    }
+  }
+
+  /**
+   * CI 只有一个 PostgreSQL service。008 的播种判据是库内标记表，先启动的 IT 会把空白名单写进共享库，后启动的 {@code
+   * ArtifactRetentionPostgresIT} 就会忽略自己的 {@code file.allowed-paths}。
+   */
+  private static String isolateDatabase() {
+    String baseUrl = System.getenv("SABLEOS_TEST_POSTGRES_URL");
+    if (baseUrl == null || baseUrl.isBlank()) {
+      return "";
+    }
+    ensureDatabaseExists(baseUrl, ISOLATED_DATABASE);
+    return replaceDatabaseName(baseUrl, ISOLATED_DATABASE);
+  }
+
+  private static String replaceDatabaseName(String jdbcUrl, String database) {
+    int scheme = jdbcUrl.indexOf("://");
+    int slash = scheme < 0 ? -1 : jdbcUrl.indexOf('/', scheme + 3);
+    if (slash < 0) {
+      throw new IllegalArgumentException("PostgreSQL JDBC URL 缺少数据库名");
+    }
+    int query = jdbcUrl.indexOf('?', slash);
+    String suffix = query < 0 ? "" : jdbcUrl.substring(query);
+    return jdbcUrl.substring(0, slash + 1) + database + suffix;
+  }
+
+  private static void ensureDatabaseExists(String adminUrl, String database) {
+    String user = System.getenv().getOrDefault("SABLEOS_TEST_POSTGRES_USER", "");
+    String password = System.getenv().getOrDefault("SABLEOS_TEST_POSTGRES_PASSWORD", "");
+    try (Connection connection = DriverManager.getConnection(adminUrl, user, password);
+        Statement statement = connection.createStatement()) {
+      try (ResultSet existing =
+          statement.executeQuery("select 1 from pg_database where datname = '" + database + "'")) {
+        if (existing.next()) {
+          return;
+        }
+      }
+      statement.execute("create database " + database);
+    } catch (SQLException error) {
+      throw new IllegalStateException("无法为 KnowledgePostgresIT 创建隔离库 " + database, error);
     }
   }
 }

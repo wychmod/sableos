@@ -86,6 +86,8 @@
 
 本轮环境未设置 `SABLEOS_TEST_POSTGRES_URL`，因此报告中的跳过消息为 `Environment variable [SABLEOS_TEST_POSTGRES_URL] does not exist`。SQLite 的 `KnowledgeIT` 已真实执行 2 项并通过；真实 PostgreSQL 16 的 V22→V23 与双库检索契约测试需要在验收环境注入该环境变量后执行。
 
+CI 的 PostgreSQL service 只有一个库。`KnowledgePostgresIT` 使用独立库 `sableos_kb_it`，避免先启动时把 008 白名单播种标记写入共享库，导致随后执行的 `ArtifactRetentionPostgresIT` 忽略自己的 `file.allowed-paths`。
+
 ## 6. TC-063 验收
 
 | 用例 | 结果 | 证据 |
