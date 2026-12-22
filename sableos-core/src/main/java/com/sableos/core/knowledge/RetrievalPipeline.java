@@ -45,7 +45,8 @@ public final class RetrievalPipeline {
       VectorRetriever vectorRetriever) {
     long started = System.nanoTime();
     int limit = request.effectiveTopK(options.defaultTopK(), options.maxTopK());
-    try (ExecutorService executor = newRetrievalExecutor()) {
+    ExecutorService executor = newRetrievalExecutor();
+    try {
       Future<List<ChunkStore.KeywordMatch>> keywordFuture =
           executor.submit(() -> keywordRetriever.search(request.kbId(), request.query(), limit));
 
@@ -106,6 +107,9 @@ public final class RetrievalPipeline {
       }
       return KnowledgeSearchResult.keywordOnly(
           request.kbId(), generationId, degradeReason, top, elapsed);
+    } finally {
+      // 超时路径只取消 Future 并立即 shutdownNow；绝不 close()/awaitTermination() 等待不响应中断的上游。
+      executor.shutdownNow();
     }
   }
 

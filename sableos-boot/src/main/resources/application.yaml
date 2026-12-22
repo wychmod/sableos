@@ -36,16 +36,18 @@ spring:
     dashscope:
       enabled: false
 
+  servlet:
+    multipart:
+      # 063：知识库文档上限 20 MiB；multipart 层留请求开销余量，让合法文档先到
+      # DocumentSecurityValidator 做精确的 20 MiB 校验。
+      # 028：Skill zip 的 5 MiB 整包上限仍由 SkillStagingValidator 在应用层强制。
+      max-file-size: 25MB
+      max-request-size: 28MB
+
 server:
   # 显式配置 SERVER_ADDRESS 才对其他主机开放管理台与 API。
   address: 127.0.0.1
   port: 8080
-  servlet:
-    multipart:
-      # 028：Skill zip 整包上限 5 MiB（SkillStagingValidator 的 maxPackageBytes），
-      # 这里留 1 MiB 余量；Boot 默认 1 MB 会把合法包直接拒掉并落到 500。
-      max-file-size: 6MB
-      max-request-size: 8MB
 
 # 工作区根（默认工作目录下 .sableos/）
 # 27 节：支持系统属性 sableos.root 覆盖（java -Dsableos.root=/tmp/ws ...），

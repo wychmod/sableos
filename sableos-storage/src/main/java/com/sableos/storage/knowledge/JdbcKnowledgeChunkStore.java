@@ -25,6 +25,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.sql.DataSource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -40,6 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class JdbcKnowledgeChunkStore implements ChunkStore {
 
   private static final int DEFAULT_LIMIT = 20;
+  private static final int GENERATION_ALLOCATION_ATTEMPTS = 5;
 
   private final KnowledgeBaseRepository knowledgeBases;
   private final KnowledgeGenerationRepository generations;
@@ -49,6 +52,8 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
   private final JdbcTemplate jdbc;
   private final VectorIndexExtension vectorExtension;
   private final boolean postgres;
+  private final ConcurrentHashMap<String, ReentrantLock> generationLocks =
+      new ConcurrentHashMap<>();
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
@@ -189,21 +194,37 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
 
   @Override
   public KnowledgeGeneration createGeneration(String kbId, Integer embeddingDim) {
-    long next =
-        generations
-            .findFirstByKbIdOrderByGenerationNoDesc(kbId)
-            .map(existing -> existing.getGenerationNo() + 1)
-            .orElse(1L);
-    KnowledgeGenerationEntity entity = new KnowledgeGenerationEntity();
-    entity.setId(KnowledgeIds.newGenerationId());
-    entity.setKbId(kbId);
-    entity.setGenerationNo(next);
-    entity.setStatus(KnowledgeGenerationStatus.BUILDING.name());
-    entity.setEmbeddingDim(embeddingDim);
-    entity.setDocCount(0);
-    entity.setChunkCount(0);
-    entity.setCreatedAt(Instant.now());
-    return toGeneration(generations.saveAndFlush(entity));
+    ReentrantLock lock = generationLocks.computeIfAbsent(kbId, ignored -> new ReentrantLock());
+    lock.lock();
+    try {
+      for (int attempt = 1; attempt <= GENERATION_ALLOCATION_ATTEMPTS; attempt++) {
+        long next =
+            generations
+                .findFirstByKbIdOrderByGenerationNoDesc(kbId)
+                .map(existing -> existing.getGenerationNo() + 1)
+                .orElse(1L);
+        KnowledgeGenerationEntity entity = new KnowledgeGenerationEntity();
+        entity.setId(KnowledgeIds.newGenerationId());
+        entity.setKbId(kbId);
+        entity.setGenerationNo(next);
+        entity.setStatus(KnowledgeGenerationStatus.BUILDING.name());
+        entity.setEmbeddingDim(embeddingDim);
+        entity.setDocCount(0);
+        entity.setChunkCount(0);
+        entity.setCreatedAt(Instant.now());
+        try {
+          return toGeneration(generations.saveAndFlush(entity));
+        } catch (DataIntegrityViolationException conflict) {
+          if (attempt == GENERATION_ALLOCATION_ATTEMPTS) {
+            throw new KnowledgeException(
+                KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引代编号分配冲突，请重试", true, conflict);
+          }
+        }
+      }
+      throw new KnowledgeException(KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引代编号分配失败", true);
+    } finally {
+      lock.unlock();
+    }
   }
 
   @Override
@@ -287,16 +308,18 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
   }
 
   @Override
+  @Transactional(rollbackFor = Exception.class)
   public void markGenerationFailed(String generationId, String errorSummary) {
-    KnowledgeGenerationEntity entity = requireGeneration(generationId);
-    entity.setStatus(KnowledgeGenerationStatus.FAILED.name());
-    entity.setErrorSummary(trim(errorSummary, 2000));
-    generations.saveAndFlush(entity);
+    int updated = generations.markFailedIfNotActive(generationId, trim(errorSummary, 2000));
+    if (updated == 0 && !generations.existsById(generationId)) {
+      throw new KnowledgeException(KnowledgeErrorCode.INDEX_NOT_READY, "索引代不存在：" + generationId);
+    }
   }
 
   @Override
   @Transactional(rollbackFor = Exception.class)
-  public void activateGeneration(String kbId, String generationId) {
+  public void activateGeneration(
+      String kbId, String generationId, String expectedActiveGenerationId) {
     KnowledgeGenerationEntity target = requireGeneration(generationId);
     if (!kbId.equals(target.getKbId())) {
       throw new KnowledgeException(KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引代不属于目标知识库");
@@ -308,14 +331,6 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
       throw new KnowledgeException(
           KnowledgeErrorCode.INDEX_NOT_READY, "索引代尚未 READY，拒绝切换：" + generationId);
     }
-    KnowledgeBaseEntity knowledgeBase =
-        knowledgeBases
-            .findById(kbId)
-            .orElseThrow(
-                () ->
-                    new KnowledgeException(
-                        KnowledgeErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在：" + kbId));
-
     generations.retireOtherActive(kbId, generationId);
     target = requireGeneration(generationId);
     target.setStatus(KnowledgeGenerationStatus.ACTIVE.name());
@@ -323,9 +338,18 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
     target.setErrorSummary(null);
     generations.saveAndFlush(target);
 
-    knowledgeBase.setActiveGenerationId(generationId);
-    knowledgeBase.setUpdatedAt(Instant.now());
-    knowledgeBases.saveAndFlush(knowledgeBase);
+    int switched =
+        expectedActiveGenerationId == null
+            ? knowledgeBases.activateIfNoCurrent(kbId, generationId, Instant.now())
+            : knowledgeBases.activateIfCurrent(
+                kbId, generationId, expectedActiveGenerationId, Instant.now());
+    if (switched == 0) {
+      if (!knowledgeBases.existsById(kbId)) {
+        throw new KnowledgeException(KnowledgeErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在：" + kbId);
+      }
+      throw new KnowledgeException(
+          KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引代激活冲突：知识库 ACTIVE 指针已由其他写入更新，请基于最新代重试", true);
+    }
   }
 
   @Override

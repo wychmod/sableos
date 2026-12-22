@@ -1,0 +1,372 @@
+package com.sableos.knowledge;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.sableos.core.knowledge.EmbeddingProvider;
+import com.sableos.core.knowledge.EmbeddingVector;
+import com.sableos.core.knowledge.KnowledgeBase;
+import com.sableos.core.knowledge.KnowledgeCreateRequest;
+import com.sableos.core.knowledge.KnowledgeDocumentStatus;
+import com.sableos.core.knowledge.KnowledgeErrorCode;
+import com.sableos.core.knowledge.KnowledgeException;
+import com.sableos.core.knowledge.KnowledgeGeneration;
+import com.sableos.core.knowledge.KnowledgeGenerationStatus;
+import com.sableos.core.knowledge.KnowledgeIngestResult;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** P0/P1 并发与故障注入：删除、激活、去重和 embedding 配置切换的生命周期不变量。 */
+class KnowledgeLifecycleConcurrencyTest {
+
+  private static final Duration WAIT = Duration.ofSeconds(10);
+
+  @TempDir Path temp;
+
+  @Test
+  @DisplayName("删除时构建失败：保留文档行、旧 ACTIVE 代与分块，并把失败抛给调用方")
+  void deleteFailurePreservesDocumentAndPreviousGeneration() throws Exception {
+    ControlledEmbeddingProvider provider = new ControlledEmbeddingProvider("gate", "v1", 8);
+    KnowledgeTestSupport.Fixture fixture =
+        KnowledgeTestSupport.fixtureWithProviders(temp, Map.of("gate", provider), WAIT);
+    KnowledgeBase kb =
+        KnowledgeTestSupport.createKnowledgeBase(fixture.backend(), "delete-fail", "gate");
+    KnowledgeGeneration first = ingest(fixture, kb.id(), "a.md", "# A\n\nalpha");
+    KnowledgeGeneration second = ingest(fixture, kb.id(), "b.md", "# B\n\nbeta");
+    List<String> beforeChunks =
+        fixture.store().listChunks(second.id()).stream().map(chunk -> chunk.id()).toList();
+
+    provider.fail.set(true);
+    assertThatThrownBy(
+            () ->
+                fixture
+                    .backend()
+                    .deleteDocument(
+                        kb.id(),
+                        fixture.store().listDocuments(kb.id()).stream()
+                            .filter(document -> document.path().equals("a.md"))
+                            .findFirst()
+                            .orElseThrow()
+                            .id()))
+        .isInstanceOfSatisfying(
+            KnowledgeException.class,
+            error -> assertThat(error.code()).isEqualTo(KnowledgeErrorCode.EMBEDDING_UNAVAILABLE));
+
+    assertThat(fixture.store().listDocuments(kb.id())).hasSize(2);
+    KnowledgeGeneration active = fixture.store().activeGeneration(kb.id()).orElseThrow();
+    assertThat(active.id()).isEqualTo(second.id());
+    assertThat(active.status()).isEqualTo(KnowledgeGenerationStatus.ACTIVE);
+    assertThat(fixture.store().listChunks(active.id()))
+        .extracting(chunk -> chunk.id())
+        .containsExactlyElementsOf(beforeChunks);
+    assertThat(first.id()).isNotEqualTo(active.id());
+  }
+
+  @Test
+  @DisplayName("首次构建中删除：删除等待构建完成；ACTIVE 代永不被改成 FAILED")
+  void deleteWaitsForFirstBuildAndNeverFailsActiveGeneration() throws Exception {
+    ControlledEmbeddingProvider provider = new ControlledEmbeddingProvider("gate", "v1", 8);
+    KnowledgeTestSupport.Fixture fixture =
+        KnowledgeTestSupport.fixtureWithProviders(temp, Map.of("gate", provider), WAIT);
+    KnowledgeBase kb =
+        KnowledgeTestSupport.createKnowledgeBase(fixture.backend(), "delete-first", "gate");
+    Path source = KnowledgeTestSupport.write(temp, "first.md", "# First\n\nbody");
+    provider.blockNext();
+
+    ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    try {
+      Future<KnowledgeIngestResult> ingest =
+          executor.submit(() -> fixture.backend().ingest(kb.id(), source));
+      KnowledgeIngestResult result = ingest.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+      assertThat(provider.awaitEmbedding()).isTrue();
+
+      Future<KnowledgeGeneration> deletion =
+          executor.submit(() -> fixture.backend().deleteDocument(kb.id(), result.documentId()));
+      assertThat(deletion.isDone()).isFalse();
+      provider.releaseEmbedding();
+
+      assertThat(deletion.get(WAIT.toSeconds(), TimeUnit.SECONDS)).isNotNull();
+      assertThat(fixture.store().listDocuments(kb.id())).isEmpty();
+      assertThat(fixture.store().listGenerations(kb.id()))
+          .noneMatch(generation -> generation.status() == KnowledgeGenerationStatus.FAILED);
+      KnowledgeGeneration active = fixture.store().activeGeneration(kb.id()).orElseThrow();
+      assertThat(active.status()).isEqualTo(KnowledgeGenerationStatus.ACTIVE);
+      fixture.store().markGenerationFailed(active.id(), "must-not-overwrite-active");
+      assertThat(fixture.store().findGeneration(active.id()).orElseThrow().status())
+          .isEqualTo(KnowledgeGenerationStatus.ACTIVE);
+    } finally {
+      provider.releaseEmbedding();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("并发上传串行化：不发生 stale ACTIVE 覆盖，最终 ACTIVE 含全部文档")
+  void concurrentIngestsDoNotLoseDocuments() throws Exception {
+    ControlledEmbeddingProvider provider = new ControlledEmbeddingProvider("gate", "v1", 8);
+    KnowledgeTestSupport.Fixture fixture =
+        KnowledgeTestSupport.fixtureWithProviders(temp, Map.of("gate", provider), WAIT);
+    KnowledgeBase kb =
+        KnowledgeTestSupport.createKnowledgeBase(fixture.backend(), "concurrent", "gate");
+    Path first = KnowledgeTestSupport.write(temp, "one.md", "# One\n\nalpha");
+    Path second = KnowledgeTestSupport.write(temp, "two.md", "# Two\n\nbeta");
+    provider.blockNext();
+
+    ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    try {
+      Future<KnowledgeIngestResult> firstIngest =
+          executor.submit(() -> fixture.backend().ingest(kb.id(), first));
+      assertThat(provider.awaitEmbedding()).isTrue();
+      Future<KnowledgeIngestResult> secondIngest =
+          executor.submit(() -> fixture.backend().ingest(kb.id(), second));
+
+      provider.releaseEmbedding();
+      KnowledgeIngestResult firstResult = firstIngest.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+      KnowledgeIngestResult secondResult = secondIngest.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+      KnowledgeGeneration finalGeneration =
+          fixture.pipeline().awaitGeneration(secondResult.generationId());
+
+      assertThat(finalGeneration.status()).isEqualTo(KnowledgeGenerationStatus.ACTIVE);
+      assertThat(activeDocPaths(fixture, kb.id())).containsExactlyInAnyOrder("one.md", "two.md");
+      assertGenerationNumbersUnique(fixture, kb.id());
+      assertThat(firstResult.generationId()).isNotEqualTo(secondResult.generationId());
+    } finally {
+      provider.releaseEmbedding();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("上传与重建交错：重建基于上传完成后的 ACTIVE，不覆盖新文档")
+  void interleavedIngestAndRebuildKeepNewDocument() throws Exception {
+    ControlledEmbeddingProvider provider = new ControlledEmbeddingProvider("gate", "v1", 8);
+    KnowledgeTestSupport.Fixture fixture =
+        KnowledgeTestSupport.fixtureWithProviders(temp, Map.of("gate", provider), WAIT);
+    KnowledgeBase kb =
+        KnowledgeTestSupport.createKnowledgeBase(fixture.backend(), "interleaved", "gate");
+    ingest(fixture, kb.id(), "base.md", "# Base\n\nalpha");
+    Path next = KnowledgeTestSupport.write(temp, "next.md", "# Next\n\nbeta");
+    provider.blockNext();
+
+    ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    try {
+      Future<KnowledgeIngestResult> ingest =
+          executor.submit(() -> fixture.backend().ingest(kb.id(), next));
+      assertThat(provider.awaitEmbedding()).isTrue();
+      Future<KnowledgeGeneration> rebuild =
+          executor.submit(() -> fixture.backend().rebuild(kb.id()));
+
+      provider.releaseEmbedding();
+      KnowledgeGeneration rebuilt = rebuild.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+      assertThat(ingest.get(WAIT.toSeconds(), TimeUnit.SECONDS).generationId()).isNotBlank();
+      assertThat(fixture.pipeline().awaitGeneration(rebuilt.id()).status())
+          .isEqualTo(KnowledgeGenerationStatus.ACTIVE);
+      assertThat(activeDocPaths(fixture, kb.id())).containsExactlyInAnyOrder("base.md", "next.md");
+      assertGenerationNumbersUnique(fixture, kb.id());
+    } finally {
+      provider.releaseEmbedding();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  @DisplayName("FAILED 文档可用相同 SHA-256 重新上传并重新索引，不返回 deduplicated")
+  void failedDocumentReuploadRetriesInsteadOfDeduplicating() throws Exception {
+    ControlledEmbeddingProvider provider = new ControlledEmbeddingProvider("gate", "v1", 8);
+    KnowledgeTestSupport.Fixture fixture =
+        KnowledgeTestSupport.fixtureWithProviders(temp, Map.of("gate", provider), WAIT);
+    KnowledgeBase kb =
+        KnowledgeTestSupport.createKnowledgeBase(fixture.backend(), "retry-upload", "gate");
+    Path source = KnowledgeTestSupport.write(temp, "retry.md", "# Retry\n\ncontent");
+    provider.fail.set(true);
+
+    KnowledgeIngestResult failed = fixture.backend().ingest(kb.id(), source);
+    assertThat(fixture.pipeline().awaitGeneration(failed.generationId()).status())
+        .isEqualTo(KnowledgeGenerationStatus.FAILED);
+    assertThat(fixture.store().findDocument(kb.id(), failed.documentId()).orElseThrow().status())
+        .isEqualTo(KnowledgeDocumentStatus.FAILED);
+
+    provider.fail.set(false);
+    KnowledgeIngestResult retried = fixture.backend().ingest(kb.id(), source);
+    assertThat(retried.deduplicated()).isFalse();
+    assertThat(retried.documentId()).isEqualTo(failed.documentId());
+    assertThat(fixture.pipeline().awaitGeneration(retried.generationId()).status())
+        .isEqualTo(KnowledgeGenerationStatus.ACTIVE);
+    assertThat(fixture.store().findDocument(kb.id(), retried.documentId()).orElseThrow().status())
+        .isEqualTo(KnowledgeDocumentStatus.INDEXED);
+    assertThat(activeDocPaths(fixture, kb.id())).containsExactly("retry.md");
+  }
+
+  @Test
+  @DisplayName("PUT 省略 embedding 字段保留原配置；显式修改则同步重建并切换 ACTIVE")
+  void updatePreservesOmittedEmbeddingSettingsAndRebuildsOnChange() throws Exception {
+    CountingEmbeddingProvider alpha = new CountingEmbeddingProvider("alpha", "model-alpha", 8);
+    CountingEmbeddingProvider beta = new CountingEmbeddingProvider("beta", "model-beta", 8);
+    KnowledgeTestSupport.Fixture fixture =
+        KnowledgeTestSupport.fixtureWithProviders(temp, Map.of("alpha", alpha, "beta", beta), WAIT);
+    KnowledgeBase created =
+        fixture
+            .backend()
+            .create(
+                new KnowledgeCreateRequest(
+                    null, "embedding-update", null, "alpha", "model-alpha", 8, 120, 20));
+    KnowledgeGeneration before = ingest(fixture, created.id(), "doc.md", "# Doc\n\nbody");
+
+    KnowledgeBase omitted =
+        fixture
+            .backend()
+            .update(
+                created.id(),
+                new KnowledgeCreateRequest(
+                    null, null, "new description", null, null, null, null, null));
+    assertThat(omitted.embeddingProvider()).isEqualTo("alpha");
+    assertThat(omitted.embeddingModel()).isEqualTo("model-alpha");
+    assertThat(omitted.embeddingDim()).isEqualTo(8);
+    assertThat(omitted.description()).isEqualTo("new description");
+    assertThat(fixture.store().activeGeneration(created.id()).orElseThrow().id())
+        .isEqualTo(before.id());
+
+    int betaCallsBefore = beta.embedCalls.get();
+    KnowledgeBase changed =
+        fixture
+            .backend()
+            .update(
+                created.id(),
+                new KnowledgeCreateRequest(null, null, null, "beta", "model-beta", 8, null, null));
+    KnowledgeGeneration active = fixture.store().activeGeneration(created.id()).orElseThrow();
+    assertThat(changed.embeddingProvider()).isEqualTo("beta");
+    assertThat(changed.embeddingModel()).isEqualTo("model-beta");
+    assertThat(active.id()).isNotEqualTo(before.id());
+    assertThat(active.status()).isEqualTo(KnowledgeGenerationStatus.ACTIVE);
+    assertThat(beta.embedCalls.get()).isGreaterThan(betaCallsBefore);
+  }
+
+  private static KnowledgeGeneration ingest(
+      KnowledgeTestSupport.Fixture fixture, String kbId, String name, String content)
+      throws IOException {
+    KnowledgeIngestResult result =
+        fixture.backend().ingest(kbId, KnowledgeTestSupport.write(fixture.root(), name, content));
+    return fixture.pipeline().awaitGeneration(result.generationId());
+  }
+
+  private static Set<String> activeDocPaths(KnowledgeTestSupport.Fixture fixture, String kbId) {
+    KnowledgeGeneration active = fixture.store().activeGeneration(kbId).orElseThrow();
+    return fixture.store().listChunks(active.id()).stream()
+        .map(chunk -> chunk.docPath())
+        .collect(Collectors.toSet());
+  }
+
+  private static void assertGenerationNumbersUnique(
+      KnowledgeTestSupport.Fixture fixture, String kbId) {
+    List<Long> numbers =
+        fixture.store().listGenerations(kbId).stream()
+            .map(KnowledgeGeneration::generationNo)
+            .toList();
+    assertThat(numbers).doesNotHaveDuplicates();
+  }
+
+  private static final class CountingEmbeddingProvider implements EmbeddingProvider {
+    private final MockEmbeddingProvider delegate;
+    private final AtomicInteger embedCalls = new AtomicInteger();
+
+    private CountingEmbeddingProvider(String name, String model, int dimension) {
+      this.delegate = new MockEmbeddingProvider(name, model, dimension);
+    }
+
+    @Override
+    public String name() {
+      return delegate.name();
+    }
+
+    @Override
+    public String model() {
+      return delegate.model();
+    }
+
+    @Override
+    public int dimension() {
+      return delegate.dimension();
+    }
+
+    @Override
+    public EmbeddingVector embed(String text) {
+      embedCalls.incrementAndGet();
+      return delegate.embed(text);
+    }
+  }
+
+  private static final class ControlledEmbeddingProvider implements EmbeddingProvider {
+    private final MockEmbeddingProvider delegate;
+    private final AtomicBoolean fail = new AtomicBoolean();
+    private final AtomicBoolean blockOnce = new AtomicBoolean();
+    private volatile CountDownLatch entered = new CountDownLatch(0);
+    private volatile CountDownLatch release = new CountDownLatch(0);
+
+    private ControlledEmbeddingProvider(String name, String model, int dimension) {
+      this.delegate = new MockEmbeddingProvider(name, model, dimension);
+    }
+
+    private void blockNext() {
+      entered = new CountDownLatch(1);
+      release = new CountDownLatch(1);
+      blockOnce.set(true);
+    }
+
+    private boolean awaitEmbedding() throws InterruptedException {
+      return entered.await(WAIT.toSeconds(), TimeUnit.SECONDS);
+    }
+
+    private void releaseEmbedding() {
+      release.countDown();
+    }
+
+    @Override
+    public String name() {
+      return delegate.name();
+    }
+
+    @Override
+    public String model() {
+      return delegate.model();
+    }
+
+    @Override
+    public int dimension() {
+      return delegate.dimension();
+    }
+
+    @Override
+    public EmbeddingVector embed(String text) {
+      if (blockOnce.compareAndSet(true, false)) {
+        entered.countDown();
+        try {
+          release.await(WAIT.toSeconds(), TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw new KnowledgeException(
+              KnowledgeErrorCode.EMBEDDING_UNAVAILABLE, "测试 embedding 被中断", true, interrupted);
+        }
+      }
+      if (fail.get()) {
+        throw new KnowledgeException(
+            KnowledgeErrorCode.EMBEDDING_UNAVAILABLE, "测试 embedding 故障", true);
+      }
+      return delegate.embed(text);
+    }
+  }
+}

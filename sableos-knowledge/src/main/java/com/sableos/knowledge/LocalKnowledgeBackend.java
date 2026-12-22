@@ -10,6 +10,7 @@ import com.sableos.core.knowledge.KnowledgeDocument;
 import com.sableos.core.knowledge.KnowledgeErrorCode;
 import com.sableos.core.knowledge.KnowledgeException;
 import com.sableos.core.knowledge.KnowledgeGeneration;
+import com.sableos.core.knowledge.KnowledgeGenerationStatus;
 import com.sableos.core.knowledge.KnowledgeIds;
 import com.sableos.core.knowledge.KnowledgeIngestResult;
 import com.sableos.core.knowledge.KnowledgeSearchRequest;
@@ -20,6 +21,7 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /** 单机知识库门面：元数据落 {@link ChunkStore}，摄取只经两段式管线，检索只读当前 ACTIVE 代。 */
@@ -104,31 +106,58 @@ public final class LocalKnowledgeBackend implements KnowledgeBackend {
               throw new KnowledgeException(
                   KnowledgeErrorCode.KNOWLEDGE_BASE_NAME_CONFLICT, "知识库名称已存在：" + name);
             });
-    Optional<EmbeddingProvider> provider = configuredProvider(request);
+    explicitProvider(request);
+    String embeddingProvider =
+        request.embeddingProvider() == null || request.embeddingProvider().isBlank()
+            ? current.embeddingProvider()
+            : request.embeddingProvider().trim();
+    String embeddingModel =
+        request.embeddingModel() == null || request.embeddingModel().isBlank()
+            ? current.embeddingModel()
+            : request.embeddingModel().trim();
+    Integer embeddingDim =
+        positiveOrNull(request.embeddingDim()) == null
+            ? current.embeddingDim()
+            : request.embeddingDim();
     KnowledgeBase updated =
         new KnowledgeBase(
             current.id(),
             name,
             request.description() == null ? current.description() : request.description(),
-            firstNonBlank(
-                request.embeddingProvider(),
-                provider.map(EmbeddingProvider::name).orElse(current.embeddingProvider())),
-            firstNonBlank(
-                request.embeddingModel(),
-                provider.map(EmbeddingProvider::model).orElse(current.embeddingModel())),
-            positiveOrNull(request.embeddingDim()) != null
-                ? request.embeddingDim()
-                : provider
-                    .map(EmbeddingProvider::dimension)
-                    .filter(dim -> dim > 0)
-                    .orElse(current.embeddingDim()),
+            embeddingProvider,
+            embeddingModel,
+            embeddingDim,
             request.chunkSize() == null ? current.chunkSize() : request.chunkSize(),
             request.chunkOverlap() == null ? current.chunkOverlap() : request.chunkOverlap(),
             current.activeGenerationId(),
             current.status(),
             current.createdAt(),
             Instant.now());
-    return store.updateKnowledgeBase(updated);
+    boolean embeddingChanged =
+        !Objects.equals(current.embeddingProvider(), updated.embeddingProvider())
+            || !Objects.equals(current.embeddingModel(), updated.embeddingModel())
+            || !Objects.equals(current.embeddingDim(), updated.embeddingDim());
+    if (!embeddingChanged || store.activeGeneration(kbId).isEmpty()) {
+      return store.updateKnowledgeBase(updated);
+    }
+
+    store.updateKnowledgeBase(updated);
+    try {
+      KnowledgeGeneration target = pipeline.rebuild(kbId);
+      KnowledgeGeneration finished = pipeline.awaitGeneration(target.id());
+      if (finished.status() != KnowledgeGenerationStatus.ACTIVE) {
+        throw new KnowledgeException(
+            KnowledgeErrorCode.INDEX_BUILD_FAILED, "embedding 配置更新后的重建未完成", true);
+      }
+      return requireBase(kbId);
+    } catch (RuntimeException failure) {
+      try {
+        store.updateKnowledgeBase(current);
+      } catch (RuntimeException restoreFailure) {
+        failure.addSuppressed(restoreFailure);
+      }
+      throw failure;
+    }
   }
 
   @Override
@@ -160,7 +189,7 @@ public final class LocalKnowledgeBackend implements KnowledgeBackend {
   @Override
   public KnowledgeGeneration deleteDocument(String kbId, String documentId) {
     KnowledgeGeneration generation = pipeline.deleteDocument(kbId, documentId);
-    return generation == null ? null : pipeline.awaitGeneration(generation.id());
+    return generation == null ? null : pipeline.awaitDeletion(generation.id());
   }
 
   @Override
@@ -236,6 +265,20 @@ public final class LocalKnowledgeBackend implements KnowledgeBackend {
       return explicit;
     }
     return embeddings.defaultEmbeddingProvider();
+  }
+
+  private Optional<EmbeddingProvider> explicitProvider(KnowledgeCreateRequest request) {
+    if (request.embeddingProvider() == null || request.embeddingProvider().isBlank()) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        embeddings
+            .find(request.embeddingProvider())
+            .orElseThrow(
+                () ->
+                    new KnowledgeException(
+                        KnowledgeErrorCode.EMBEDDING_NOT_CONFIGURED,
+                        "知识库引用的 embedding provider 未登记：" + request.embeddingProvider().trim())));
   }
 
   private KnowledgeBase requireBase(String kbId) {

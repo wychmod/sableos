@@ -138,7 +138,8 @@ final class InMemoryKnowledgeStore implements ChunkStore {
               .anyMatch(
                   value ->
                       value.kbId().equals(document.kbId())
-                          && value.sha256().equals(document.sha256()));
+                          && value.sha256().equals(document.sha256())
+                          && !value.id().equals(document.id()));
       if (duplicate) {
         throw new KnowledgeException(
             KnowledgeErrorCode.DOCUMENT_DUPLICATE, "同一知识库内已存在相同 SHA-256 文档");
@@ -162,6 +163,20 @@ final class InMemoryKnowledgeStore implements ChunkStore {
       KnowledgeDocument updated = document.withStatus(status, errorSummary, Instant.now());
       documents.put(documentId, updated);
       return updated;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  @Override
+  public void deleteDocument(String kbId, String documentId) {
+    lock.lock();
+    try {
+      KnowledgeDocument document = documents.get(documentId);
+      if (document == null || !document.kbId().equals(kbId)) {
+        throw new KnowledgeException(KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId);
+      }
+      documents.remove(documentId);
     } finally {
       lock.unlock();
     }
@@ -300,6 +315,9 @@ final class InMemoryKnowledgeStore implements ChunkStore {
     lock.lock();
     try {
       KnowledgeGeneration generation = requireGenerationLocked(generationId);
+      if (generation.status() == KnowledgeGenerationStatus.ACTIVE) {
+        return;
+      }
       generations.put(
           generationId,
           generation.withStatus(
@@ -315,7 +333,8 @@ final class InMemoryKnowledgeStore implements ChunkStore {
   }
 
   @Override
-  public void activateGeneration(String kbId, String generationId) {
+  public void activateGeneration(
+      String kbId, String generationId, String expectedActiveGenerationId) {
     lock.lock();
     try {
       KnowledgeGeneration target = requireGenerationLocked(generationId);
@@ -325,6 +344,14 @@ final class InMemoryKnowledgeStore implements ChunkStore {
       if (target.status() != KnowledgeGenerationStatus.READY
           && target.status() != KnowledgeGenerationStatus.ACTIVE) {
         throw new KnowledgeException(KnowledgeErrorCode.INDEX_NOT_READY, "索引代未 READY");
+      }
+      KnowledgeBase base = bases.get(kbId);
+      if (base == null) {
+        throw new KnowledgeException(KnowledgeErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在");
+      }
+      if (!java.util.Objects.equals(base.activeGenerationId(), expectedActiveGenerationId)) {
+        throw new KnowledgeException(
+            KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引代激活冲突：知识库 ACTIVE 指针已由其他写入更新，请基于最新代重试", true);
       }
       for (KnowledgeGeneration generation : generations.values()) {
         if (generation.kbId().equals(kbId)
@@ -350,10 +377,6 @@ final class InMemoryKnowledgeStore implements ChunkStore {
               target.chunkCount(),
               null,
               Instant.now()));
-      KnowledgeBase base = bases.get(kbId);
-      if (base == null) {
-        throw new KnowledgeException(KnowledgeErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在");
-      }
       bases.put(kbId, base.withActiveGeneration(generationId, Instant.now()));
     } finally {
       lock.unlock();

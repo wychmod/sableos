@@ -25,4 +25,11 @@ public interface KnowledgeGenerationRepository
       "update KnowledgeGenerationEntity g set g.status = 'RETIRED' "
           + "where g.kbId = :kbId and g.status = 'ACTIVE' and g.id <> :keepId")
   int retireOtherActive(@Param("kbId") String kbId, @Param("keepId") String keepId);
+
+  @Modifying(clearAutomatically = true, flushAutomatically = true)
+  @Query(
+      "update KnowledgeGenerationEntity g set g.status = 'FAILED', "
+          + "g.errorSummary = :errorSummary where g.id = :generationId and g.status <> 'ACTIVE'")
+  int markFailedIfNotActive(
+      @Param("generationId") String generationId, @Param("errorSummary") String errorSummary);
 }

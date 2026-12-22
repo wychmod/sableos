@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -37,6 +38,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 两段式索引构建：先把文档清单与文本分块写入新一代，再异步完成向量化并原子切代。
@@ -54,8 +56,9 @@ public final class TwoStageIndexPipeline {
   private final DocumentSecurityValidator validator;
   private final DocumentParser parser;
   private final KnowledgePipelineOptions options;
-  private final java.util.concurrent.ConcurrentHashMap<String, CompletableFuture<Void>> builds =
-      new java.util.concurrent.ConcurrentHashMap<>();
+  private final ConcurrentHashMap<String, CompletableFuture<Void>> builds =
+      new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<String, ReentrantLock> mutationLocks = new ConcurrentHashMap<>();
 
   @SuppressFBWarnings(
       value = "EI_EXPOSE_REP2",
@@ -76,62 +79,51 @@ public final class TwoStageIndexPipeline {
   }
 
   public KnowledgeIngestResult ingest(String kbId, Path source) {
-    KnowledgeBase knowledgeBase = requireBase(kbId);
-    return ingestValidated(knowledgeBase, validator.validate(source));
+    requireBase(kbId);
+    return ingestValidated(kbId, validator.validate(source));
   }
 
   public KnowledgeIngestResult ingestBytes(String kbId, String fileName, byte[] content) {
-    KnowledgeBase knowledgeBase = requireBase(kbId);
-    return ingestValidated(knowledgeBase, validator.validateUpload(fileName, content));
+    requireBase(kbId);
+    return ingestValidated(kbId, validator.validateUpload(fileName, content));
   }
 
-  private KnowledgeIngestResult ingestValidated(
-      KnowledgeBase knowledgeBase, ValidatedDocument validated) {
-    String kbId = knowledgeBase.id();
-    Optional<KnowledgeDocument> duplicate = store.findDocumentBySha256(kbId, validated.sha256());
-    if (duplicate.isPresent()) {
-      return deduplicated(knowledgeBase, duplicate.get());
-    }
-
+  private KnowledgeIngestResult ingestValidated(String kbId, ValidatedDocument validated) {
     ParsedDocument parsed = parser.parse(validated);
     if (parsed.text().isBlank()) {
       throw new KnowledgeException(KnowledgeErrorCode.DOCUMENT_REJECTED, "文档解析后没有正文");
     }
+    return runLocked(kbId, prepared -> prepareIngest(kbId, validated, parsed, prepared));
+  }
+
+  private void prepareIngest(
+      String kbId,
+      ValidatedDocument validated,
+      ParsedDocument parsed,
+      CompletableFuture<KnowledgeIngestResult> prepared) {
+    KnowledgeBase knowledgeBase = requireBase(kbId);
+    Optional<KnowledgeDocument> existing = store.findDocumentBySha256(kbId, validated.sha256());
+    if (existing.isPresent() && isDeduplicable(knowledgeBase, existing.get())) {
+      prepared.complete(deduplicated(knowledgeBase, existing.get()));
+      return;
+    }
+
     Optional<EmbeddingProvider> provider = embeddingProvider(knowledgeBase);
     Integer expectedDim = expectedDimension(knowledgeBase, provider.orElse(null));
+    Optional<KnowledgeGeneration> active = store.activeGeneration(kbId);
+    String expectedActiveGenerationId = active.map(KnowledgeGeneration::id).orElse(null);
     Instant now = Instant.now();
-    KnowledgeDocument document =
-        new KnowledgeDocument(
-            KnowledgeIds.newDocumentId(),
-            kbId,
-            validated.displayPath(),
-            parsed.title(),
-            parsed.contentType(),
-            validated.sha256(),
-            validated.sizeBytes(),
-            KnowledgeDocumentStatus.INDEXING,
-            null,
-            now,
-            now);
-    try {
-      document = store.saveDocument(document);
-    } catch (KnowledgeException conflict) {
-      if (conflict.code() != KnowledgeErrorCode.DOCUMENT_DUPLICATE) {
-        throw conflict;
-      }
-      return deduplicated(
-          knowledgeBase,
-          store.findDocumentBySha256(kbId, validated.sha256()).orElseThrow(() -> conflict));
-    }
+    KnowledgeDocument document = indexingDocument(knowledgeBase, validated, parsed, existing, now);
 
     KnowledgeGeneration generation = null;
     try {
+      document = store.saveDocument(document);
       KnowledgeGeneration created = store.createGeneration(kbId, expectedDim);
       generation = created;
       List<KnowledgeChunk> chunks = new ArrayList<>();
-      store
-          .activeGeneration(kbId)
-          .ifPresent(active -> chunks.addAll(copyChunks(active.id(), created.id())));
+      if (active.isPresent()) {
+        chunks.addAll(copyChunks(active.get().id(), created.id()));
+      }
       List<KnowledgeChunk> newChunks =
           new MarkdownAwareChunker(knowledgeBase.chunkSize(), knowledgeBase.chunkOverlap())
               .chunk(kbId, created.id(), document, parsed);
@@ -142,35 +134,55 @@ public final class TwoStageIndexPipeline {
       saveChunks(chunks);
 
       Set<String> docIds = distinctDocIds(chunks);
-      scheduleBuild(created, docIds, Set.of(document.id()));
-      return new KnowledgeIngestResult(
-          kbId,
-          document.id(),
-          validated.sha256(),
-          false,
-          created.id(),
-          KnowledgeGenerationStatus.BUILDING,
-          newChunks.size());
+      Set<String> pendingDocumentIds = Set.of(document.id());
+      CompletableFuture<Void> build = registerBuild(created.id());
+      prepared.complete(
+          new KnowledgeIngestResult(
+              kbId,
+              document.id(),
+              validated.sha256(),
+              false,
+              created.id(),
+              KnowledgeGenerationStatus.BUILDING,
+              newChunks.size()));
+      executeBuild(
+          created, expectedActiveGenerationId, docIds, pendingDocumentIds, false, null, build);
     } catch (RuntimeException failure) {
       String summary = safeSummary(failure);
       if (generation != null) {
         store.markGenerationFailed(generation.id(), summary);
       }
-      store.updateDocumentStatus(document.id(), KnowledgeDocumentStatus.FAILED, summary);
+      try {
+        store.updateDocumentStatus(document.id(), KnowledgeDocumentStatus.FAILED, summary);
+      } catch (RuntimeException ignored) {
+        // 保留原始摄取失败原因；文档行不存在时状态收尾不应覆盖它。
+      }
       throw failure;
     }
   }
 
   /** 以当前 ACTIVE 代的文本分块为输入创建下一代并异步重建向量。 */
   public KnowledgeGeneration rebuild(String kbId) {
-    KnowledgeBase base = requireBase(kbId);
-    KnowledgeGeneration active =
-        store
-            .activeGeneration(kbId)
-            .orElseThrow(
-                () -> new KnowledgeException(KnowledgeErrorCode.INDEX_NOT_READY, "知识库尚无 ACTIVE 代"));
-    return createGenerationFrom(
-        active, expectedDimension(base, embeddingProvider(base).orElse(null)), Set.of());
+    return runLocked(
+        kbId,
+        prepared -> {
+          KnowledgeBase base = requireBase(kbId);
+          KnowledgeGeneration active =
+              store
+                  .activeGeneration(kbId)
+                  .orElseThrow(
+                      () ->
+                          new KnowledgeException(
+                              KnowledgeErrorCode.INDEX_NOT_READY, "知识库尚无 ACTIVE 代"));
+          createGenerationFrom(
+              active,
+              active.id(),
+              expectedDimension(base, embeddingProvider(base).orElse(null)),
+              Set.of(),
+              false,
+              null,
+              prepared);
+        });
   }
 
   /** 重试失败/未就绪代：复制其文本分块到全新的 BUILDING 代，旧 ACTIVE 代保持不变。 */
@@ -185,46 +197,80 @@ public final class TwoStageIndexPipeline {
     if (source.status() == KnowledgeGenerationStatus.ACTIVE) {
       return;
     }
-    KnowledgeBase base = requireBase(source.kbId());
-    createGenerationFrom(
-        source, expectedDimension(base, embeddingProvider(base).orElse(null)), Set.of());
+    this.<KnowledgeGeneration>runLocked(
+        source.kbId(),
+        prepared -> {
+          KnowledgeBase base = requireBase(source.kbId());
+          String expectedActiveGenerationId =
+              store.activeGeneration(source.kbId()).map(KnowledgeGeneration::id).orElse(null);
+          createGenerationFrom(
+              source,
+              expectedActiveGenerationId,
+              expectedDimension(base, embeddingProvider(base).orElse(null)),
+              Set.of(),
+              false,
+              null,
+              prepared);
+        });
   }
 
   /** 删除文档：新代复制其余分块；构建并原子切代成功后才删除文档清单行。 */
   public KnowledgeGeneration deleteDocument(String kbId, String documentId) {
-    KnowledgeBase base = requireBase(kbId);
-    KnowledgeDocument document =
-        store
-            .findDocument(kbId, documentId)
-            .orElseThrow(
-                () ->
-                    new KnowledgeException(
-                        KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId));
-    Optional<KnowledgeGeneration> active = store.activeGeneration(kbId);
-    if (active.isEmpty()) {
-      store.deleteDocument(kbId, documentId);
-      return null;
-    }
-    List<KnowledgeChunk> copied = new ArrayList<>();
-    for (KnowledgeChunk chunk : store.listChunks(active.get().id())) {
-      if (!document.id().equals(chunk.docId())) {
-        copied.add(chunk);
-      }
-    }
-    KnowledgeGeneration target =
-        store.createGeneration(kbId, expectedDimension(base, embeddingProvider(base).orElse(null)));
-    List<KnowledgeChunk> next = new ArrayList<>(copied.size());
-    for (KnowledgeChunk chunk : copied) {
-      next.add(withGeneration(chunk, target.id()));
-    }
-    saveChunks(next);
-    scheduleBuild(
-        target, distinctDocIds(next), Set.of(), true, () -> store.deleteDocument(kbId, documentId));
-    return target;
+    return runLocked(
+        kbId,
+        prepared -> {
+          KnowledgeBase base = requireBase(kbId);
+          KnowledgeDocument document =
+              store
+                  .findDocument(kbId, documentId)
+                  .orElseThrow(
+                      () ->
+                          new KnowledgeException(
+                              KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId));
+          Optional<KnowledgeGeneration> active = store.activeGeneration(kbId);
+          if (active.isEmpty()) {
+            store.deleteDocument(kbId, documentId);
+            prepared.complete(null);
+            return;
+          }
+          List<KnowledgeChunk> copied = new ArrayList<>();
+          for (KnowledgeChunk chunk : store.listChunks(active.get().id())) {
+            if (!document.id().equals(chunk.docId())) {
+              copied.add(chunk);
+            }
+          }
+          KnowledgeGeneration target =
+              store.createGeneration(
+                  kbId, expectedDimension(base, embeddingProvider(base).orElse(null)));
+          List<KnowledgeChunk> next = new ArrayList<>(copied.size());
+          for (KnowledgeChunk chunk : copied) {
+            next.add(withGeneration(chunk, target.id()));
+          }
+          saveChunks(next);
+          CompletableFuture<Void> build = registerBuild(target.id());
+          prepared.complete(target);
+          executeBuild(
+              target,
+              active.get().id(),
+              distinctDocIds(next),
+              Set.of(),
+              true,
+              () -> store.deleteDocument(kbId, documentId),
+              build);
+        });
   }
 
   /** 等待异步构建收口并返回最新状态；构建失败以 FAILED 代状态表达，而不是把工具调用线程炸掉。 */
   public KnowledgeGeneration awaitGeneration(String generationId) {
+    return awaitGeneration(generationId, false);
+  }
+
+  /** 删除路径必须把构建失败暴露给调用方，不能把「未切代就删行」伪装成成功。 */
+  KnowledgeGeneration awaitDeletion(String generationId) {
+    return awaitGeneration(generationId, true);
+  }
+
+  private KnowledgeGeneration awaitGeneration(String generationId, boolean propagateFailure) {
     CompletableFuture<Void> build = builds.get(generationId);
     if (build != null) {
       try {
@@ -236,11 +282,22 @@ public final class TwoStageIndexPipeline {
       } catch (TimeoutException timeout) {
         throw new KnowledgeException(
             KnowledgeErrorCode.INDEX_BUILD_FAILED, "等待索引构建超时", true, timeout);
-      } catch (ExecutionException impossible) {
+      } catch (ExecutionException failed) {
+        Throwable cause = failed.getCause() == null ? failed : failed.getCause();
+        if (!propagateFailure) {
+          return requireGeneration(generationId);
+        }
+        if (cause instanceof KnowledgeException knowledgeFailure) {
+          throw knowledgeFailure;
+        }
         throw new KnowledgeException(
-            KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引构建异常", true, impossible.getCause());
+            KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引构建异常：" + safeSummary(cause), true, cause);
       }
     }
+    return requireGeneration(generationId);
+  }
+
+  private KnowledgeGeneration requireGeneration(String generationId) {
     return store
         .findGeneration(generationId)
         .orElseThrow(
@@ -260,9 +317,15 @@ public final class TwoStageIndexPipeline {
   }
 
   private KnowledgeGeneration createGenerationFrom(
-      KnowledgeGeneration source, Integer expectedDim, Set<String> pendingDocumentIds) {
+      KnowledgeGeneration source,
+      String expectedActiveGenerationId,
+      Integer expectedDim,
+      Set<String> pendingDocumentIds,
+      boolean allowEmpty,
+      Runnable afterActivate,
+      CompletableFuture<KnowledgeGeneration> prepared) {
     List<KnowledgeChunk> chunks = copyChunks(source.id(), null);
-    if (chunks.isEmpty()) {
+    if (chunks.isEmpty() && !allowEmpty) {
       throw new KnowledgeException(KnowledgeErrorCode.INDEX_NOT_READY, "源索引代没有可重试的分块");
     }
     KnowledgeGeneration target = store.createGeneration(source.kbId(), expectedDim);
@@ -271,47 +334,55 @@ public final class TwoStageIndexPipeline {
       copied.add(withGeneration(chunk, target.id()));
     }
     saveChunks(copied);
-    scheduleBuild(target, distinctDocIds(copied), pendingDocumentIds, false, null);
+    CompletableFuture<Void> build = registerBuild(target.id());
+    prepared.complete(target);
+    executeBuild(
+        target,
+        expectedActiveGenerationId,
+        distinctDocIds(copied),
+        pendingDocumentIds,
+        allowEmpty,
+        afterActivate,
+        build);
     return target;
   }
 
-  private void scheduleBuild(
-      KnowledgeGeneration generation, Set<String> docIds, Set<String> pendingDocumentIds) {
-    scheduleBuild(generation, docIds, pendingDocumentIds, false, null);
+  private CompletableFuture<Void> registerBuild(String generationId) {
+    CompletableFuture<Void> future = new CompletableFuture<>();
+    builds.put(generationId, future);
+    future.whenComplete((ignored, error) -> builds.remove(generationId, future));
+    return future;
   }
 
-  private void scheduleBuild(
+  private void executeBuild(
       KnowledgeGeneration generation,
+      String expectedActiveGenerationId,
       Set<String> docIds,
       Set<String> pendingDocumentIds,
       boolean allowEmpty,
-      Runnable afterActivate) {
-    RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
-    CompletableFuture<Void> future = new CompletableFuture<>();
-    builds.put(generation.id(), future);
-    future.whenComplete((ignored, error) -> builds.remove(generation.id()));
-    Thread.ofVirtual()
-        .name("knowledge-index-" + generation.id())
-        .start(
-            snapshot.wrapRunnable(
-                () -> {
-                  try {
-                    build(generation, docIds, pendingDocumentIds, allowEmpty);
-                    if (afterActivate != null) {
-                      afterActivate.run();
-                    }
-                    future.complete(null);
-                  } catch (RuntimeException failure) {
-                    future.completeExceptionally(failure);
-                  }
-                }));
+      Runnable afterActivate,
+      CompletableFuture<Void> future) {
+    try {
+      build(
+          generation,
+          expectedActiveGenerationId,
+          docIds,
+          pendingDocumentIds,
+          allowEmpty,
+          afterActivate);
+      future.complete(null);
+    } catch (RuntimeException failure) {
+      future.completeExceptionally(failure);
+    }
   }
 
   private void build(
       KnowledgeGeneration generation,
+      String expectedActiveGenerationId,
       Set<String> docIds,
       Set<String> pendingDocumentIds,
-      boolean allowEmpty) {
+      boolean allowEmpty,
+      Runnable afterActivate) {
     try {
       KnowledgeBase base = requireBase(generation.kbId());
       Optional<EmbeddingProvider> provider = embeddingProvider(base);
@@ -326,9 +397,12 @@ public final class TwoStageIndexPipeline {
       }
       store.markGenerationReady(
           generation.id(), docIds.size(), chunks.size(), provider.isPresent() ? expectedDim : null);
-      store.activateGeneration(generation.kbId(), generation.id());
-      for (String docId : docIds) {
+      for (String docId : pendingDocumentIds) {
         store.updateDocumentStatus(docId, KnowledgeDocumentStatus.INDEXED, null);
+      }
+      store.activateGeneration(generation.kbId(), generation.id(), expectedActiveGenerationId);
+      if (afterActivate != null) {
+        afterActivate.run();
       }
     } catch (RuntimeException failure) {
       String summary = safeSummary(failure);
@@ -340,7 +414,106 @@ public final class TwoStageIndexPipeline {
           // 文档已删除时不让状态收尾覆盖真正的构建失败原因。
         }
       }
+      throw failure;
     }
+  }
+
+  @FunctionalInterface
+  private interface LockedOperation<T> {
+    void run(CompletableFuture<T> prepared);
+  }
+
+  private <T> T runLocked(String kbId, LockedOperation<T> operation) {
+    CompletableFuture<T> prepared = new CompletableFuture<>();
+    RuntimeContextSnapshot snapshot = RuntimeContextSnapshot.capture();
+    Thread.ofVirtual()
+        .name("knowledge-mutation-" + kbId)
+        .start(
+            snapshot.wrapRunnable(
+                () -> {
+                  ReentrantLock lock =
+                      mutationLocks.computeIfAbsent(kbId, ignored -> new ReentrantLock());
+                  lock.lock();
+                  try {
+                    operation.run(prepared);
+                  } catch (RuntimeException failure) {
+                    prepared.completeExceptionally(failure);
+                  } finally {
+                    lock.unlock();
+                  }
+                }));
+    return awaitPrepared(prepared);
+  }
+
+  private <T> T awaitPrepared(CompletableFuture<T> prepared) {
+    try {
+      return prepared.get(options.buildWaitTimeout().toMillis(), TimeUnit.MILLISECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new KnowledgeException(
+          KnowledgeErrorCode.INDEX_BUILD_FAILED, "等待索引构建准备被中断", true, interrupted);
+    } catch (TimeoutException timeout) {
+      throw new KnowledgeException(
+          KnowledgeErrorCode.INDEX_BUILD_FAILED, "等待索引构建准备超时", true, timeout);
+    } catch (ExecutionException failed) {
+      Throwable cause = failed.getCause() == null ? failed : failed.getCause();
+      if (cause instanceof KnowledgeException knowledgeFailure) {
+        throw knowledgeFailure;
+      }
+      throw new KnowledgeException(
+          KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引构建准备失败：" + safeSummary(cause), true, cause);
+    }
+  }
+
+  private boolean isDeduplicable(KnowledgeBase base, KnowledgeDocument document) {
+    if (document.status() != KnowledgeDocumentStatus.INDEXED) {
+      return false;
+    }
+    Optional<KnowledgeGeneration> active = store.activeGeneration(base.id());
+    if (active.isEmpty()) {
+      return false;
+    }
+    for (KnowledgeChunk chunk : store.listChunks(active.get().id())) {
+      if (chunk.docId().equals(document.id())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static KnowledgeDocument indexingDocument(
+      KnowledgeBase base,
+      ValidatedDocument validated,
+      ParsedDocument parsed,
+      Optional<KnowledgeDocument> existing,
+      Instant now) {
+    if (existing.isEmpty()) {
+      return new KnowledgeDocument(
+          KnowledgeIds.newDocumentId(),
+          base.id(),
+          validated.displayPath(),
+          parsed.title(),
+          parsed.contentType(),
+          validated.sha256(),
+          validated.sizeBytes(),
+          KnowledgeDocumentStatus.INDEXING,
+          null,
+          now,
+          now);
+    }
+    KnowledgeDocument previous = existing.get();
+    return new KnowledgeDocument(
+        previous.id(),
+        base.id(),
+        validated.displayPath(),
+        parsed.title(),
+        parsed.contentType(),
+        validated.sha256(),
+        validated.sizeBytes(),
+        KnowledgeDocumentStatus.INDEXING,
+        null,
+        previous.createdAt(),
+        now);
   }
 
   private void embedAll(

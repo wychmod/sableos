@@ -52,8 +52,13 @@ public interface ChunkStore {
 
   void markGenerationFailed(String generationId, String errorSummary);
 
-  /** 单事务：旧 ACTIVE 置 RETIRED、目标 READY 置 ACTIVE、知识库指针原子切换。 */
-  void activateGeneration(String kbId, String generationId);
+  /**
+   * 单事务：旧 ACTIVE 置 RETIRED、目标 READY 置 ACTIVE、知识库指针按 expected 做 CAS 切换。
+   *
+   * <p>{@code expectedActiveGenerationId} 必须等于调用方构建快照时看到的 ACTIVE 代；为 {@code null} 时要求知识库当前没有 ACTIVE
+   * 代。 指针已被其他写入推进时拒绝激活，避免旧快照覆盖新代。
+   */
+  void activateGeneration(String kbId, String generationId, String expectedActiveGenerationId);
 
   /** 级联删除该知识库的文档、分块、向量、索引代与元数据。 */
   default void deleteKnowledgeBase(String kbId) {

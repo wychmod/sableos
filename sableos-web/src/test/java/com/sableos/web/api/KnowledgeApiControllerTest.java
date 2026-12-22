@@ -169,6 +169,19 @@ class KnowledgeApiControllerTest {
   }
 
   @Test
+  @DisplayName("删除文档的索引构建失败返回非 200，不伪装成功")
+  void deleteDocumentBuildFailureReturnsConflict() throws Exception {
+    when(backend.find("kb_eng")).thenReturn(Optional.of(base("kb_eng", "eng-kb")));
+    when(backend.deleteDocument("kb_eng", "doc-1"))
+        .thenThrow(new KnowledgeException(KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引代激活失败", true));
+
+    mvc.perform(delete("/api/v1/knowledge-bases/kb_eng/documents/doc-1"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.code").value(409))
+        .andExpect(jsonPath("$.message").value(containsString("INDEX_BUILD_FAILED")));
+  }
+
+  @Test
   @DisplayName("领域错误映射：不存在 404、名称冲突 409、文档拒绝 400")
   void mapsKnowledgeErrors() throws Exception {
     when(backend.find("ghost")).thenReturn(Optional.empty());

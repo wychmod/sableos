@@ -6,11 +6,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/** RFC 4180 友好 CSV 解析：支持引号、转义双引号、逗号与换行，行/列均有硬上限。 */
+/** RFC 4180 友好 CSV 解析：支持引号、转义双引号、逗号与换行，行/列/字段与输出总量均有硬上限。 */
 public final class CsvParser implements KnowledgeParser {
 
-  private static final int MAX_ROWS = 10_000;
-  private static final int MAX_COLUMNS = 100;
+  static final int MAX_ROWS = 10_000;
+  static final int MAX_COLUMNS = 100;
+  static final int MAX_FIELD_CHARS = 1024 * 1024;
+  static final int MAX_HEADER_CHARS = 4096;
+  static final int MAX_OUTPUT_CHARS = 24 * 1024 * 1024;
 
   @Override
   public DocumentKind kind() {
@@ -20,30 +23,9 @@ public final class CsvParser implements KnowledgeParser {
   @Override
   public ParsedDocument parse(ValidatedDocument document) {
     String raw = new String(document.copyBytes(), StandardCharsets.UTF_8);
-    List<List<String>> rows = readRows(raw);
-    if (rows.isEmpty()) {
-      throw new KnowledgeException(KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 没有数据行");
-    }
-    List<String> headers = rows.get(0);
-    StringBuilder out = new StringBuilder(raw.length() + 64);
+    StringBuilder out = new StringBuilder(Math.min(raw.length() + 64, MAX_OUTPUT_CHARS));
     out.append("# ").append(document.fileName()).append('\n');
-    for (int rowIndex = 1; rowIndex < rows.size(); rowIndex++) {
-      List<String> row = rows.get(rowIndex);
-      out.append("\n## row ").append(rowIndex).append('\n');
-      for (int column = 0; column < headers.size(); column++) {
-        String value = column < row.size() ? row.get(column) : "";
-        if (value.isBlank()) {
-          continue;
-        }
-        out.append("- ").append(headers.get(column)).append(": ").append(value).append('\n');
-      }
-    }
-    return new ParsedDocument(
-        document.fileName(), DocumentKind.CSV.contentType(), out.toString(), List.of());
-  }
-
-  private static List<List<String>> readRows(String raw) {
-    List<List<String>> rows = new ArrayList<>();
+    CsvRows rows = new CsvRows(out);
     List<String> row = new ArrayList<>();
     StringBuilder field = new StringBuilder();
     boolean quoted = false;
@@ -51,12 +33,12 @@ public final class CsvParser implements KnowledgeParser {
       char ch = raw.charAt(index);
       if (quoted) {
         if (ch == '"' && index + 1 < raw.length() && raw.charAt(index + 1) == '"') {
-          field.append('"');
+          appendFieldChar(field, '"');
           index++;
         } else if (ch == '"') {
           quoted = false;
         } else {
-          field.append(ch);
+          appendFieldChar(field, ch);
         }
         continue;
       }
@@ -69,17 +51,21 @@ public final class CsvParser implements KnowledgeParser {
           index++;
         }
         addField(row, field);
-        addRow(rows, row);
+        rows.add(row);
         row = new ArrayList<>();
       } else {
-        field.append(ch);
+        appendFieldChar(field, ch);
       }
     }
     if (field.length() > 0 || !row.isEmpty()) {
       addField(row, field);
-      addRow(rows, row);
+      rows.add(row);
     }
-    return List.copyOf(rows);
+    if (!rows.headerSeen) {
+      throw new KnowledgeException(KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 没有数据行");
+    }
+    return new ParsedDocument(
+        document.fileName(), DocumentKind.CSV.contentType(), out.toString(), List.of());
   }
 
   private static void addField(List<String> row, StringBuilder field) {
@@ -87,16 +73,90 @@ public final class CsvParser implements KnowledgeParser {
       throw new KnowledgeException(
           KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 列数超过上限 " + MAX_COLUMNS);
     }
+    if (field.length() > MAX_FIELD_CHARS) {
+      throw new KnowledgeException(
+          KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 单个字段超过上限 " + MAX_FIELD_CHARS + " 字符");
+    }
     row.add(field.toString().trim());
     field.setLength(0);
   }
 
-  private static void addRow(List<List<String>> rows, List<String> row) {
-    if (rows.size() >= MAX_ROWS) {
-      throw new KnowledgeException(KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 行数超过上限 " + MAX_ROWS);
+  private static void appendFieldChar(StringBuilder field, char value) {
+    if (field.length() >= MAX_FIELD_CHARS) {
+      throw new KnowledgeException(
+          KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 单个字段超过上限 " + MAX_FIELD_CHARS + " 字符");
     }
-    if (!row.isEmpty()) {
-      rows.add(List.copyOf(row));
+    field.append(value);
+  }
+
+  private static StringBuilder appendBounded(StringBuilder out, String value) {
+    if (out.length() + (long) value.length() > MAX_OUTPUT_CHARS) {
+      throw outputTooLarge();
+    }
+    return out.append(value);
+  }
+
+  private static void appendBounded(StringBuilder out, char value) {
+    if (out.length() >= MAX_OUTPUT_CHARS) {
+      throw outputTooLarge();
+    }
+    out.append(value);
+  }
+
+  private static KnowledgeException outputTooLarge() {
+    return new KnowledgeException(
+        KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 展开后超过上限 " + MAX_OUTPUT_CHARS + " 字符");
+  }
+
+  private static final class CsvRows {
+    private final StringBuilder out;
+    private List<String> headers;
+    private boolean headerSeen;
+    private int rows;
+    private int dataRowIndex = 1;
+
+    private CsvRows(StringBuilder out) {
+      this.out = out;
+    }
+
+    private void add(List<String> row) {
+      if (rows >= MAX_ROWS) {
+        throw new KnowledgeException(
+            KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 行数超过上限 " + MAX_ROWS);
+      }
+      rows++;
+      if (!headerSeen) {
+        headers = List.copyOf(row);
+        headerSeen = true;
+        validateHeaders(headers);
+        return;
+      }
+      if (row.isEmpty()) {
+        return;
+      }
+      appendBounded(out, "\n## row ");
+      appendBounded(out, Integer.toString(dataRowIndex++));
+      appendBounded(out, '\n');
+      for (int column = 0; column < headers.size(); column++) {
+        String value = column < row.size() ? row.get(column) : "";
+        if (value.isBlank()) {
+          continue;
+        }
+        appendBounded(out, "- ");
+        appendBounded(out, headers.get(column));
+        appendBounded(out, ": ");
+        appendBounded(out, value);
+        appendBounded(out, '\n');
+      }
+    }
+
+    private static void validateHeaders(List<String> headers) {
+      for (String header : headers) {
+        if (header.length() > MAX_HEADER_CHARS) {
+          throw new KnowledgeException(
+              KnowledgeErrorCode.DOCUMENT_REJECTED, "CSV 表头字段超过上限 " + MAX_HEADER_CHARS + " 字符");
+        }
+      }
     }
   }
 }
