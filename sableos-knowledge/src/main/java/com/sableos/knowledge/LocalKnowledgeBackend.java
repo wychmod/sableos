@@ -92,6 +92,10 @@ public final class LocalKnowledgeBackend implements KnowledgeBackend {
 
   @Override
   public KnowledgeBase update(String kbId, KnowledgeCreateRequest request) {
+    return pipeline.withMutationLock(kbId, () -> updateLocked(kbId, request));
+  }
+
+  private KnowledgeBase updateLocked(String kbId, KnowledgeCreateRequest request) {
     KnowledgeBase current = requireBase(kbId);
     if (request == null) {
       throw new KnowledgeException(KnowledgeErrorCode.INVALID_REQUEST, "请求体不能为空");
@@ -137,27 +141,74 @@ public final class LocalKnowledgeBackend implements KnowledgeBackend {
         !Objects.equals(current.embeddingProvider(), updated.embeddingProvider())
             || !Objects.equals(current.embeddingModel(), updated.embeddingModel())
             || !Objects.equals(current.embeddingDim(), updated.embeddingDim());
-    if (!embeddingChanged || store.activeGeneration(kbId).isEmpty()) {
-      return store.updateKnowledgeBase(updated);
+    store.updateKnowledgeBaseMetadata(updated);
+    try {
+      if (embeddingChanged) {
+        applyEmbeddingChange(kbId, current, updated);
+      }
+      return requireBase(kbId);
+    } catch (RuntimeException failure) {
+      restoreMetadata(kbId, current, updated, failure);
+      throw failure;
+    }
+  }
+
+  private void restoreMetadata(
+      String kbId, KnowledgeBase previous, KnowledgeBase applied, RuntimeException failure) {
+    try {
+      store.restoreMetadataIfUnchanged(kbId, applied, previous, Instant.now());
+    } catch (RuntimeException restoreFailure) {
+      failure.addSuppressed(restoreFailure);
+    }
+  }
+
+  private void applyEmbeddingChange(String kbId, KnowledgeBase current, KnowledgeBase updated) {
+    ChunkStore.EmbeddingConfiguration expected = embeddingConfiguration(current);
+    ChunkStore.EmbeddingConfiguration requested = embeddingConfiguration(updated);
+    if (store.activeGeneration(kbId).isEmpty()) {
+      applyEmbeddingOrThrow(kbId, expected, requested);
+      return;
     }
 
-    store.updateKnowledgeBase(updated);
+    boolean embeddingApplied = false;
     try {
-      KnowledgeGeneration target = pipeline.rebuild(kbId);
-      KnowledgeGeneration finished = pipeline.awaitGeneration(target.id());
+      KnowledgeGeneration finished =
+          pipeline.rebuildWithinMutationLock(
+              kbId, updated.embeddingProvider(), updated.embeddingDim());
       if (finished.status() != KnowledgeGenerationStatus.ACTIVE) {
         throw new KnowledgeException(
             KnowledgeErrorCode.INDEX_BUILD_FAILED, "embedding 配置更新后的重建未完成", true);
       }
-      return requireBase(kbId);
+      embeddingApplied = store.compareAndSetEmbedding(kbId, expected, requested, Instant.now());
+      if (!embeddingApplied) {
+        throw new KnowledgeException(
+            KnowledgeErrorCode.INDEX_BUILD_FAILED, "embedding 配置已被并发修改，请重试", true);
+      }
     } catch (RuntimeException failure) {
-      try {
-        store.updateKnowledgeBase(current);
-      } catch (RuntimeException restoreFailure) {
-        failure.addSuppressed(restoreFailure);
+      if (embeddingApplied) {
+        try {
+          store.compareAndSetEmbedding(kbId, requested, expected, Instant.now());
+        } catch (RuntimeException restoreFailure) {
+          failure.addSuppressed(restoreFailure);
+        }
       }
       throw failure;
     }
+  }
+
+  private void applyEmbeddingOrThrow(
+      String kbId,
+      ChunkStore.EmbeddingConfiguration expected,
+      ChunkStore.EmbeddingConfiguration requested) {
+    if (!store.compareAndSetEmbedding(kbId, expected, requested, Instant.now())) {
+      throw new KnowledgeException(
+          KnowledgeErrorCode.INDEX_BUILD_FAILED, "embedding 配置已被并发修改，请重试", true);
+    }
+  }
+
+  private static ChunkStore.EmbeddingConfiguration embeddingConfiguration(KnowledgeBase base) {
+    return new ChunkStore.EmbeddingConfiguration(
+        base.embeddingProvider(), base.embeddingModel(), base.embeddingDim());
   }
 
   @Override

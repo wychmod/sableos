@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
  * 两段式索引构建：先把文档清单与文本分块写入新一代，再异步完成向量化并原子切代。
@@ -58,6 +59,10 @@ public final class TwoStageIndexPipeline {
   private final KnowledgePipelineOptions options;
   private final ConcurrentHashMap<String, CompletableFuture<Void>> builds =
       new ConcurrentHashMap<>();
+
+  /** 只保存调用方会同步检查的构建异常（删除与变更锁内重建）；普通上传/重建失败以 FAILED 代表达，避免长期持有堆栈。 */
+  private final ConcurrentHashMap<String, Throwable> buildFailures = new ConcurrentHashMap<>();
+
   private final ConcurrentHashMap<String, ReentrantLock> mutationLocks = new ConcurrentHashMap<>();
 
   @SuppressFBWarnings(
@@ -146,7 +151,15 @@ public final class TwoStageIndexPipeline {
               KnowledgeGenerationStatus.BUILDING,
               newChunks.size()));
       executeBuild(
-          created, expectedActiveGenerationId, docIds, pendingDocumentIds, false, null, build);
+          created,
+          expectedActiveGenerationId,
+          docIds,
+          pendingDocumentIds,
+          false,
+          null,
+          build,
+          null,
+          FailureRetention.DISCARD);
     } catch (RuntimeException failure) {
       String summary = safeSummary(failure);
       if (generation != null) {
@@ -183,6 +196,39 @@ public final class TwoStageIndexPipeline {
               null,
               prepared);
         });
+  }
+
+  /** 在调用方已持有的同一 KB 变更锁内重建，失败直接抛出而不走异步等待。 */
+  KnowledgeGeneration rebuildWithinMutationLock(
+      String kbId, String providerName, Integer embeddingDim) {
+    requireBase(kbId);
+    KnowledgeGeneration active =
+        store
+            .activeGeneration(kbId)
+            .orElseThrow(
+                () -> new KnowledgeException(KnowledgeErrorCode.INDEX_NOT_READY, "知识库尚无 ACTIVE 代"));
+    Optional<EmbeddingProvider> provider = embeddingProvider(providerName);
+    Integer expectedDim = expectedDimension(embeddingDim, provider.orElse(null));
+    KnowledgeGeneration target =
+        createGenerationFrom(
+            active,
+            active.id(),
+            expectedDim,
+            Set.of(),
+            false,
+            null,
+            new CompletableFuture<>(),
+            new EmbeddingPlan(provider, expectedDim),
+            FailureRetention.RETAIN);
+    Throwable failure = buildFailures.remove(target.id());
+    if (failure != null) {
+      throw buildFailure(failure, null);
+    }
+    KnowledgeGeneration finished = requireGeneration(target.id());
+    if (finished.status() != KnowledgeGenerationStatus.ACTIVE) {
+      throw new KnowledgeException(KnowledgeErrorCode.INDEX_BUILD_FAILED, "重建未完成", true);
+    }
+    return finished;
   }
 
   /** 重试失败/未就绪代：复制其文本分块到全新的 BUILDING 代，旧 ACTIVE 代保持不变。 */
@@ -256,7 +302,9 @@ public final class TwoStageIndexPipeline {
               Set.of(),
               true,
               () -> store.deleteDocument(kbId, documentId),
-              build);
+              build,
+              null,
+              FailureRetention.RETAIN);
         });
   }
 
@@ -284,17 +332,34 @@ public final class TwoStageIndexPipeline {
             KnowledgeErrorCode.INDEX_BUILD_FAILED, "等待索引构建超时", true, timeout);
       } catch (ExecutionException failed) {
         Throwable cause = failed.getCause() == null ? failed : failed.getCause();
+        Throwable recorded = buildFailures.remove(generationId);
         if (!propagateFailure) {
           return requireGeneration(generationId);
         }
-        if (cause instanceof KnowledgeException knowledgeFailure) {
-          throw knowledgeFailure;
-        }
-        throw new KnowledgeException(
-            KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引构建异常：" + safeSummary(cause), true, cause);
+        throw buildFailure(recorded == null ? cause : recorded, null);
       }
     }
-    return requireGeneration(generationId);
+    KnowledgeGeneration generation = requireGeneration(generationId);
+    Throwable recorded = buildFailures.remove(generationId);
+    if (!propagateFailure) {
+      return generation;
+    }
+    if (recorded != null) {
+      throw buildFailure(recorded, null);
+    }
+    if (generation.status() == KnowledgeGenerationStatus.FAILED) {
+      throw buildFailure(null, generation.errorSummary());
+    }
+    return generation;
+  }
+
+  private static KnowledgeException buildFailure(Throwable cause, String summary) {
+    if (cause instanceof KnowledgeException knowledgeFailure) {
+      return knowledgeFailure;
+    }
+    String reason = summary == null || summary.isBlank() ? safeSummary(cause) : summary;
+    return new KnowledgeException(
+        KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引构建失败：" + reason, true, cause);
   }
 
   private KnowledgeGeneration requireGeneration(String generationId) {
@@ -324,6 +389,28 @@ public final class TwoStageIndexPipeline {
       boolean allowEmpty,
       Runnable afterActivate,
       CompletableFuture<KnowledgeGeneration> prepared) {
+    return createGenerationFrom(
+        source,
+        expectedActiveGenerationId,
+        expectedDim,
+        pendingDocumentIds,
+        allowEmpty,
+        afterActivate,
+        prepared,
+        null,
+        FailureRetention.DISCARD);
+  }
+
+  private KnowledgeGeneration createGenerationFrom(
+      KnowledgeGeneration source,
+      String expectedActiveGenerationId,
+      Integer expectedDim,
+      Set<String> pendingDocumentIds,
+      boolean allowEmpty,
+      Runnable afterActivate,
+      CompletableFuture<KnowledgeGeneration> prepared,
+      EmbeddingPlan embeddingPlan,
+      FailureRetention failureRetention) {
     List<KnowledgeChunk> chunks = copyChunks(source.id(), null);
     if (chunks.isEmpty() && !allowEmpty) {
       throw new KnowledgeException(KnowledgeErrorCode.INDEX_NOT_READY, "源索引代没有可重试的分块");
@@ -343,7 +430,9 @@ public final class TwoStageIndexPipeline {
         pendingDocumentIds,
         allowEmpty,
         afterActivate,
-        build);
+        build,
+        embeddingPlan,
+        failureRetention);
     return target;
   }
 
@@ -354,6 +443,14 @@ public final class TwoStageIndexPipeline {
     return future;
   }
 
+  boolean hasPendingBuild(String generationId) {
+    return builds.containsKey(generationId);
+  }
+
+  int retainedFailureCount() {
+    return buildFailures.size();
+  }
+
   private void executeBuild(
       KnowledgeGeneration generation,
       String expectedActiveGenerationId,
@@ -361,7 +458,9 @@ public final class TwoStageIndexPipeline {
       Set<String> pendingDocumentIds,
       boolean allowEmpty,
       Runnable afterActivate,
-      CompletableFuture<Void> future) {
+      CompletableFuture<Void> future,
+      EmbeddingPlan embeddingPlan,
+      FailureRetention failureRetention) {
     try {
       build(
           generation,
@@ -369,9 +468,13 @@ public final class TwoStageIndexPipeline {
           docIds,
           pendingDocumentIds,
           allowEmpty,
-          afterActivate);
+          afterActivate,
+          embeddingPlan);
       future.complete(null);
     } catch (RuntimeException failure) {
+      if (failureRetention == FailureRetention.RETAIN) {
+        buildFailures.put(generation.id(), failure);
+      }
       future.completeExceptionally(failure);
     }
   }
@@ -382,11 +485,12 @@ public final class TwoStageIndexPipeline {
       Set<String> docIds,
       Set<String> pendingDocumentIds,
       boolean allowEmpty,
-      Runnable afterActivate) {
+      Runnable afterActivate,
+      EmbeddingPlan plan) {
     try {
-      KnowledgeBase base = requireBase(generation.kbId());
-      Optional<EmbeddingProvider> provider = embeddingProvider(base);
-      Integer expectedDim = expectedDimension(base, provider.orElse(null));
+      EmbeddingPlan effectivePlan = plan == null ? embeddingPlan(generation.kbId()) : plan;
+      Optional<EmbeddingProvider> provider = effectivePlan.provider();
+      Integer expectedDim = effectivePlan.expectedDim();
       List<KnowledgeChunk> chunks = store.listChunks(generation.id());
       if (chunks.isEmpty() && !allowEmpty) {
         throw new KnowledgeException(KnowledgeErrorCode.INDEX_BUILD_FAILED, "索引代没有文本分块");
@@ -421,6 +525,17 @@ public final class TwoStageIndexPipeline {
   @FunctionalInterface
   private interface LockedOperation<T> {
     void run(CompletableFuture<T> prepared);
+  }
+
+  private record EmbeddingPlan(Optional<EmbeddingProvider> provider, Integer expectedDim) {}
+
+  private enum FailureRetention {
+    RETAIN,
+    DISCARD
+  }
+
+  <T> T withMutationLock(String kbId, Supplier<T> operation) {
+    return runLocked(kbId, prepared -> prepared.complete(operation.get()));
   }
 
   private <T> T runLocked(String kbId, LockedOperation<T> operation) {
@@ -612,15 +727,24 @@ public final class TwoStageIndexPipeline {
     return embeddings.defaultEmbeddingProvider();
   }
 
+  private Optional<EmbeddingProvider> embeddingProvider(String providerName) {
+    if (providerName != null && !providerName.isBlank()) {
+      return embeddings.find(providerName);
+    }
+    return embeddings.defaultEmbeddingProvider();
+  }
+
   private static Integer expectedDimension(KnowledgeBase base, EmbeddingProvider provider) {
+    return expectedDimension(base.embeddingDim(), provider);
+  }
+
+  private static Integer expectedDimension(Integer configuredDim, EmbeddingProvider provider) {
     if (provider != null && provider.dimension() > 0) {
-      if (base.embeddingDim() != null
-          && base.embeddingDim() > 0
-          && base.embeddingDim() != provider.dimension()) {
+      if (configuredDim != null && configuredDim > 0 && configuredDim != provider.dimension()) {
         throw new KnowledgeException(
             KnowledgeErrorCode.EMBEDDING_DIMENSION_MISMATCH,
             "知识库配置维度 "
-                + base.embeddingDim()
+                + configuredDim
                 + " 与 embedding provider 维度 "
                 + provider.dimension()
                 + " 不一致；请新建 STAGING 代全量重建",
@@ -628,7 +752,13 @@ public final class TwoStageIndexPipeline {
       }
       return provider.dimension();
     }
-    return base.embeddingDim();
+    return configuredDim;
+  }
+
+  private EmbeddingPlan embeddingPlan(String kbId) {
+    KnowledgeBase base = requireBase(kbId);
+    Optional<EmbeddingProvider> provider = embeddingProvider(base);
+    return new EmbeddingPlan(provider, expectedDimension(base, provider.orElse(null)));
   }
 
   private KnowledgeIngestResult deduplicated(KnowledgeBase base, KnowledgeDocument document) {

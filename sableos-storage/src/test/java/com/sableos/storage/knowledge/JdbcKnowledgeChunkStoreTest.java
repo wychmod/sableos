@@ -3,6 +3,7 @@ package com.sableos.storage.knowledge;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.sableos.core.knowledge.ChunkStore.EmbeddingConfiguration;
 import com.sableos.core.knowledge.KnowledgeBase;
 import com.sableos.core.knowledge.KnowledgeBaseStatus;
 import com.sableos.core.knowledge.KnowledgeErrorCode;
@@ -63,6 +64,186 @@ class JdbcKnowledgeChunkStoreTest {
     KnowledgeGeneration unchanged = store.findGeneration(active.id()).orElseThrow();
     assertThat(unchanged.status()).isEqualTo(KnowledgeGenerationStatus.ACTIVE);
     assertThat(unchanged.errorSummary()).isNull();
+  }
+
+  @Test
+  @DisplayName("metadata 更新不写 embedding 配置与 ACTIVE 代指针")
+  void metadataUpdatePreservesEmbeddingAndActivePointer() {
+    String kbId = "kb_metadata_only";
+    store.createKnowledgeBase(
+        new KnowledgeBase(
+            kbId,
+            "metadata-only",
+            "old",
+            "alpha",
+            "model-alpha",
+            8,
+            800,
+            120,
+            null,
+            KnowledgeBaseStatus.READY,
+            NOW,
+            NOW));
+    KnowledgeGeneration active = ready(kbId, 8);
+    store.activateGeneration(kbId, active.id(), null);
+
+    store.updateKnowledgeBaseMetadata(
+        new KnowledgeBase(
+            kbId,
+            "metadata-renamed",
+            "new",
+            "beta",
+            "model-beta",
+            16,
+            900,
+            100,
+            "stale-generation",
+            KnowledgeBaseStatus.READY,
+            NOW,
+            NOW.plusSeconds(1)));
+
+    KnowledgeBase current = store.findKnowledgeBase(kbId).orElseThrow();
+    assertThat(current.name()).isEqualTo("metadata-renamed");
+    assertThat(current.description()).isEqualTo("new");
+    assertThat(current.chunkSize()).isEqualTo(900);
+    assertThat(current.chunkOverlap()).isEqualTo(100);
+    assertThat(current.embeddingProvider()).isEqualTo("alpha");
+    assertThat(current.embeddingModel()).isEqualTo("model-alpha");
+    assertThat(current.embeddingDim()).isEqualTo(8);
+    assertThat(current.activeGenerationId()).isEqualTo(active.id());
+  }
+
+  @Test
+  @DisplayName("metadata 回滚按字段恢复，不覆盖并发改名、embedding 或 ACTIVE 代")
+  void metadataRollbackRestoresOnlyFieldsStillHoldingAppliedValues() {
+    String kbId = "kb_metadata_rollback";
+    KnowledgeBase previous =
+        new KnowledgeBase(
+            kbId,
+            "rollback-original",
+            "original-description",
+            "alpha",
+            "model-alpha",
+            8,
+            800,
+            120,
+            null,
+            KnowledgeBaseStatus.READY,
+            NOW,
+            NOW);
+    store.createKnowledgeBase(previous);
+    KnowledgeGeneration active = ready(kbId, 8);
+    store.activateGeneration(kbId, active.id(), null);
+    KnowledgeBase applied =
+        new KnowledgeBase(
+            kbId,
+            "rollback-applied",
+            "applied-description",
+            "beta",
+            "model-beta",
+            16,
+            900,
+            100,
+            active.id(),
+            KnowledgeBaseStatus.READY,
+            NOW,
+            NOW.plusSeconds(1));
+
+    store.updateKnowledgeBaseMetadata(applied);
+    store.updateKnowledgeBaseMetadata(
+        new KnowledgeBase(
+            kbId,
+            "concurrent-name",
+            applied.description(),
+            applied.embeddingProvider(),
+            applied.embeddingModel(),
+            applied.embeddingDim(),
+            applied.chunkSize(),
+            applied.chunkOverlap(),
+            applied.activeGenerationId(),
+            applied.status(),
+            applied.createdAt(),
+            NOW.plusSeconds(2)));
+
+    assertThat(store.restoreMetadataIfUnchanged(kbId, applied, previous, NOW.plusSeconds(3)))
+        .isTrue();
+
+    KnowledgeBase current = store.findKnowledgeBase(kbId).orElseThrow();
+    assertThat(current.name()).isEqualTo("concurrent-name");
+    assertThat(current.description()).isEqualTo("original-description");
+    assertThat(current.chunkSize()).isEqualTo(800);
+    assertThat(current.chunkOverlap()).isEqualTo(120);
+    assertThat(current.embeddingProvider()).isEqualTo("alpha");
+    assertThat(current.embeddingModel()).isEqualTo("model-alpha");
+    assertThat(current.embeddingDim()).isEqualTo(8);
+    assertThat(current.activeGenerationId()).isEqualTo(active.id());
+  }
+
+  @Test
+  @DisplayName("embedding CAS 只改 embedding 三列，不覆盖 ACTIVE 代与名称")
+  void embeddingCasPreservesActivePointerAndMetadata() {
+    String kbId = "kb_embedding_cas";
+    store.createKnowledgeBase(
+        new KnowledgeBase(
+            kbId,
+            "embedding-cas",
+            "keep",
+            "alpha",
+            "model-alpha",
+            8,
+            800,
+            120,
+            null,
+            KnowledgeBaseStatus.READY,
+            NOW,
+            NOW));
+    KnowledgeGeneration active = ready(kbId, 8);
+    store.activateGeneration(kbId, active.id(), null);
+
+    boolean changed =
+        store.compareAndSetEmbedding(
+            kbId,
+            new EmbeddingConfiguration("alpha", "model-alpha", 8),
+            new EmbeddingConfiguration("beta", "model-beta", 16),
+            NOW.plusSeconds(1));
+
+    assertThat(changed).isTrue();
+    KnowledgeBase current = store.findKnowledgeBase(kbId).orElseThrow();
+    assertThat(current.name()).isEqualTo("embedding-cas");
+    assertThat(current.description()).isEqualTo("keep");
+    assertThat(current.activeGenerationId()).isEqualTo(active.id());
+    assertThat(current.embeddingProvider()).isEqualTo("beta");
+    assertThat(current.embeddingModel()).isEqualTo("model-beta");
+    assertThat(current.embeddingDim()).isEqualTo(16);
+
+    assertThat(
+            store.compareAndSetEmbedding(
+                kbId,
+                new EmbeddingConfiguration("alpha", "model-alpha", 8),
+                new EmbeddingConfiguration("gamma", "model-gamma", 32),
+                NOW.plusSeconds(2)))
+        .isFalse();
+    assertThat(store.findKnowledgeBase(kbId).orElseThrow().embeddingProvider()).isEqualTo("beta");
+  }
+
+  @Test
+  @DisplayName("embedding CAS 支持空配置到已配置的条件更新")
+  void embeddingCasHandlesNullExpectedConfiguration() {
+    String kbId = "kb_embedding_null_cas";
+    store.createKnowledgeBase(base(kbId, "embedding-null-cas"));
+
+    boolean changed =
+        store.compareAndSetEmbedding(
+            kbId,
+            new EmbeddingConfiguration(null, null, null),
+            new EmbeddingConfiguration("alpha", "model-alpha", 8),
+            NOW.plusSeconds(1));
+
+    assertThat(changed).isTrue();
+    KnowledgeBase current = store.findKnowledgeBase(kbId).orElseThrow();
+    assertThat(current.embeddingProvider()).isEqualTo("alpha");
+    assertThat(current.embeddingModel()).isEqualTo("model-alpha");
+    assertThat(current.embeddingDim()).isEqualTo(8);
   }
 
   @Test

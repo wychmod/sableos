@@ -1,6 +1,7 @@
 package com.sableos.storage.knowledge;
 
 import com.sableos.core.knowledge.ChunkStore;
+import com.sableos.core.knowledge.ChunkStore.EmbeddingConfiguration;
 import com.sableos.core.knowledge.EmbeddingVector;
 import com.sableos.core.knowledge.KnowledgeBase;
 import com.sableos.core.knowledge.KnowledgeBaseStatus;
@@ -118,6 +119,66 @@ public class JdbcKnowledgeChunkStore implements ChunkStore {
                         "知识库不存在：" + knowledgeBase.id()));
     fill(entity, knowledgeBase);
     return toKnowledgeBase(knowledgeBases.saveAndFlush(entity));
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public KnowledgeBase updateKnowledgeBaseMetadata(KnowledgeBase knowledgeBase) {
+    int updated =
+        knowledgeBases.updateMetadata(
+            knowledgeBase.id(),
+            knowledgeBase.name(),
+            knowledgeBase.description(),
+            knowledgeBase.chunkSize(),
+            knowledgeBase.chunkOverlap(),
+            knowledgeBase.status().name(),
+            knowledgeBase.updatedAt());
+    if (updated == 0) {
+      throw new KnowledgeException(
+          KnowledgeErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在：" + knowledgeBase.id());
+    }
+    return findKnowledgeBase(knowledgeBase.id())
+        .orElseThrow(
+            () ->
+                new KnowledgeException(
+                    KnowledgeErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在：" + knowledgeBase.id()));
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public boolean restoreMetadataIfUnchanged(
+      String kbId, KnowledgeBase applied, KnowledgeBase previous, Instant updatedAt) {
+    return knowledgeBases.restoreMetadataIfMatches(
+            kbId,
+            applied.name(),
+            applied.description(),
+            applied.chunkSize(),
+            applied.chunkOverlap(),
+            previous.name(),
+            previous.description(),
+            previous.chunkSize(),
+            previous.chunkOverlap(),
+            updatedAt)
+        == 1;
+  }
+
+  @Override
+  @Transactional(rollbackFor = Exception.class)
+  public boolean compareAndSetEmbedding(
+      String kbId,
+      EmbeddingConfiguration expected,
+      EmbeddingConfiguration updated,
+      Instant updatedAt) {
+    return knowledgeBases.updateEmbeddingIfMatches(
+            kbId,
+            expected.provider(),
+            expected.model(),
+            expected.dimension(),
+            updated.provider(),
+            updated.model(),
+            updated.dimension(),
+            updatedAt)
+        == 1;
   }
 
   @Override

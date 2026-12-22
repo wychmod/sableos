@@ -20,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
@@ -34,6 +35,7 @@ final class InMemoryKnowledgeStore implements ChunkStore {
   private final Map<String, List<KnowledgeChunk>> chunks = new HashMap<>();
   private final Map<String, KnowledgeEmbedding> embeddings = new LinkedHashMap<>();
   private final Map<String, AtomicLong> generationSequence = new HashMap<>();
+  private boolean failNextDocumentDelete;
 
   @Override
   public KnowledgeBase createKnowledgeBase(KnowledgeBase knowledgeBase) {
@@ -56,6 +58,112 @@ final class InMemoryKnowledgeStore implements ChunkStore {
     try {
       bases.put(knowledgeBase.id(), knowledgeBase);
       return knowledgeBase;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  @Override
+  public KnowledgeBase updateKnowledgeBaseMetadata(KnowledgeBase knowledgeBase) {
+    lock.lock();
+    try {
+      KnowledgeBase current = requireBaseLocked(knowledgeBase.id());
+      KnowledgeBase updated =
+          new KnowledgeBase(
+              current.id(),
+              knowledgeBase.name(),
+              knowledgeBase.description(),
+              current.embeddingProvider(),
+              current.embeddingModel(),
+              current.embeddingDim(),
+              knowledgeBase.chunkSize(),
+              knowledgeBase.chunkOverlap(),
+              current.activeGenerationId(),
+              knowledgeBase.status(),
+              current.createdAt(),
+              knowledgeBase.updatedAt());
+      bases.put(current.id(), updated);
+      return updated;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  @Override
+  public boolean restoreMetadataIfUnchanged(
+      String kbId, KnowledgeBase applied, KnowledgeBase previous, Instant updatedAt) {
+    lock.lock();
+    try {
+      KnowledgeBase current = bases.get(kbId);
+      if (current == null) {
+        return false;
+      }
+      boolean restoreName =
+          !Objects.equals(applied.name(), previous.name())
+              && Objects.equals(current.name(), applied.name());
+      boolean restoreDescription =
+          !Objects.equals(applied.description(), previous.description())
+              && Objects.equals(current.description(), applied.description());
+      boolean restoreChunkSize =
+          applied.chunkSize() != previous.chunkSize() && current.chunkSize() == applied.chunkSize();
+      boolean restoreChunkOverlap =
+          applied.chunkOverlap() != previous.chunkOverlap()
+              && current.chunkOverlap() == applied.chunkOverlap();
+      if (!restoreName && !restoreDescription && !restoreChunkSize && !restoreChunkOverlap) {
+        return false;
+      }
+      bases.put(
+          kbId,
+          new KnowledgeBase(
+              current.id(),
+              restoreName ? previous.name() : current.name(),
+              restoreDescription ? previous.description() : current.description(),
+              current.embeddingProvider(),
+              current.embeddingModel(),
+              current.embeddingDim(),
+              restoreChunkSize ? previous.chunkSize() : current.chunkSize(),
+              restoreChunkOverlap ? previous.chunkOverlap() : current.chunkOverlap(),
+              current.activeGenerationId(),
+              current.status(),
+              current.createdAt(),
+              updatedAt));
+      return true;
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  @Override
+  public boolean compareAndSetEmbedding(
+      String kbId,
+      EmbeddingConfiguration expected,
+      EmbeddingConfiguration updated,
+      Instant updatedAt) {
+    lock.lock();
+    try {
+      KnowledgeBase current = bases.get(kbId);
+      if (current == null
+          || !java.util.Objects.equals(current.embeddingProvider(), expected.provider())
+          || !java.util.Objects.equals(current.embeddingModel(), expected.model())
+          || !java.util.Objects.equals(current.embeddingDim(), expected.dimension())) {
+        return false;
+      }
+      bases.put(
+          kbId,
+          new KnowledgeBase(
+              current.id(),
+              current.name(),
+              current.description(),
+              updated.provider(),
+              updated.model(),
+              updated.dimension(),
+              current.chunkSize(),
+              current.chunkOverlap(),
+              current.activeGenerationId(),
+              current.status(),
+              current.createdAt(),
+              updatedAt));
+      return true;
     } finally {
       lock.unlock();
     }
@@ -172,11 +280,24 @@ final class InMemoryKnowledgeStore implements ChunkStore {
   public void deleteDocument(String kbId, String documentId) {
     lock.lock();
     try {
+      if (failNextDocumentDelete) {
+        failNextDocumentDelete = false;
+        throw new KnowledgeException(KnowledgeErrorCode.INDEX_BUILD_FAILED, "测试删除回调故障", true);
+      }
       KnowledgeDocument document = documents.get(documentId);
       if (document == null || !document.kbId().equals(kbId)) {
         throw new KnowledgeException(KnowledgeErrorCode.DOCUMENT_NOT_FOUND, "文档不存在：" + documentId);
       }
       documents.remove(documentId);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  void failNextDocumentDelete() {
+    lock.lock();
+    try {
+      failNextDocumentDelete = true;
     } finally {
       lock.unlock();
     }
@@ -497,6 +618,14 @@ final class InMemoryKnowledgeStore implements ChunkStore {
       throw new KnowledgeException(KnowledgeErrorCode.INDEX_NOT_READY, "索引代不存在");
     }
     return generation;
+  }
+
+  private KnowledgeBase requireBaseLocked(String kbId) {
+    KnowledgeBase base = bases.get(kbId);
+    if (base == null) {
+      throw new KnowledgeException(KnowledgeErrorCode.KNOWLEDGE_BASE_NOT_FOUND, "知识库不存在：" + kbId);
+    }
+    return base;
   }
 
   private static List<String> terms(String query) {

@@ -1,5 +1,6 @@
 package com.sableos.core.knowledge;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -9,6 +10,20 @@ public interface ChunkStore {
   KnowledgeBase createKnowledgeBase(KnowledgeBase knowledgeBase);
 
   KnowledgeBase updateKnowledgeBase(KnowledgeBase knowledgeBase);
+
+  /** 仅更新名称、描述、分块参数与状态，不触碰 embedding 配置或 ACTIVE 代指针。 */
+  KnowledgeBase updateKnowledgeBaseMetadata(KnowledgeBase knowledgeBase);
+
+  /** 按字段条件回滚元数据；已并发改走的字段保持现值，且永不触碰 embedding 或 ACTIVE 代指针。 */
+  boolean restoreMetadataIfUnchanged(
+      String kbId, KnowledgeBase applied, KnowledgeBase previous, Instant updatedAt);
+
+  /** 单次条件更新 embedding 三列；ACTIVE 代指针、名称与描述保持不变。 */
+  boolean compareAndSetEmbedding(
+      String kbId,
+      EmbeddingConfiguration expected,
+      EmbeddingConfiguration updated,
+      Instant updatedAt);
 
   Optional<KnowledgeBase> findKnowledgeBase(String kbId);
 
@@ -89,4 +104,7 @@ public interface ChunkStore {
       }
     }
   }
+
+  /** 知识库 embedding provider/model/dimension 三元组。 */
+  record EmbeddingConfiguration(String provider, String model, Integer dimension) {}
 }
