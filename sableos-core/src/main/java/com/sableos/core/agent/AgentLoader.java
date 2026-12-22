@@ -224,7 +224,8 @@ public class AgentLoader {
         toolDiscovery,
         delegation,
         memoryExtraction,
-        repeatedFailure);
+        repeatedFailure,
+        asTextList(frontmatter.get("knowledge_bases")));
   }
 
   /** {@code repeated_failure} 段键名（PMD 常量规则；全类只此一处拼写）。 */

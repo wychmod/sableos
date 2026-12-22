@@ -122,6 +122,41 @@ sableos:
   # 非法 IANA 名直接启动失败（不静默回落 GMT）。
   timezone: ${SABLEOS_TIMEZONE:}
 
+  # --- 知识库（063）---
+  # 默认不配置向量模型：检索自动降级为关键词路并显式标记 degraded=true。
+  # providers 是显式「名称 -> 类型」映射，不做 classpath 类型扫描：
+  #   embedding:
+  #     enabled: true
+  #     default-provider: local-mock
+  #     providers:
+  #       local-mock:
+  #         type: mock
+  #         model: mock-embedding
+  #         dimension: 64
+  # openai / dashscope 使用兼容 /embeddings 协议；api-key 建议仅由环境变量注入。
+  embedding:
+    enabled: ${SABLEOS_EMBEDDING_ENABLED:false}
+    default-provider: ${SABLEOS_EMBEDDING_DEFAULT_PROVIDER:}
+    providers: {}
+
+  knowledge:
+    # 留空 = <workspace.root>/knowledge/imports；导入路径必须落在该根目录内且拒绝符号链接。
+    import-root: ""
+    max-file-bytes: 20971520
+    validate-bindings-on-startup: true
+    default-top-k: 5
+    max-top-k: 20
+    rrf-k: 60
+    keyword-weight: 1.0
+    vector-weight: 1.0
+    embedding-timeout: 10s
+    backend-timeout: 15s
+    embedding-concurrency: 4
+    max-pending-chunks: 256
+    build-wait-timeout: 5m
+    default-chunk-size: 800
+    default-chunk-overlap: 120
+
   # --- 022 人机交互（Web 交互运行）---
   interaction:
     default-wait-timeout: 15m

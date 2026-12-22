@@ -1,50 +1,50 @@
 # Tasks — 知识库（063-knowledge-base）
 
-**Status**: 待人工评审计划后实施
+**Status**: Stage 1（T001–T016、T021）已完成；T017–T020、T022–T026 待实施
 
 > **入口与口径**：按 [plan.md](./plan.md) 与 [spec.md](./spec.md) 拆解；开工前请确认 Boot 4 迁移排期决策。完成后测试总数以 `target/{surefire,failsafe}-reports/TEST-*.xml` 的 `tests` 属性汇总。
 
 ## 1. 开工与依赖（H0）
 
-- [ ] T001 核对宪章 III/IV/VI/VIII、V22 迁移基线及 019（`ToolResultRef`）、021（只读并行）、027（与 Memory 边界）、048（最小化审计）衔接点，并完成 Boot 4 迁移前置评估结论登记。
-- [ ] T002 在 Maven Central 核验 PDF 解析依赖（Apache PDFBox）最新版本、JDK 21 兼容性、Apache 2.0 许可证与 CVE 状态，在 `pom.xml` 登记第 11 个模块 `sableos-knowledge` 与受管版本。
+- [x] T001 核对宪章 III/IV/VI/VIII、V22 迁移基线及 019（`ToolResultRef`）、021（只读并行）、027（与 Memory 边界）、048（最小化审计）衔接点，并完成 Boot 4 迁移前置评估结论登记。
+- [x] T002 在 Maven Central 核验 PDF 解析依赖（Apache PDFBox）最新版本、JDK 21 兼容性、Apache 2.0 许可证与 CVE 状态，在 `pom.xml` 登记第 11 个模块 `sableos-knowledge` 与受管版本。
   - **预期落点**：`pom.xml`、`sableos-knowledge/pom.xml`。
 
 ## 2. US1 — 知识库管理与两段式双缓冲文档摄取（P1，FR-001 ~ FR-005、FR-014）
 
-- [ ] T003 [US1] 在 `sableos-core/knowledge/` 定义 DIP 契约与领域值对象：`KnowledgeBackend`、`ChunkStore`、`EmbeddingProvider`、`KnowledgeBindingService`、`RetrievalPipeline`、`KnowledgeDocument`、`KnowledgeChunk`、`KnowledgeSearchRequest`、`KnowledgeSearchResult`、`KnowledgeException`（严禁引用 `sableos-knowledge`）。
+- [x] T003 [US1] 在 `sableos-core/knowledge/` 定义 DIP 契约与领域值对象：`KnowledgeBackend`、`ChunkStore`、`EmbeddingProvider`、`KnowledgeBindingService`、`RetrievalPipeline`、`KnowledgeDocument`、`KnowledgeChunk`、`KnowledgeSearchRequest`、`KnowledgeSearchResult`、`KnowledgeException`（严禁引用 `sableos-knowledge`）。
   - **预期落点**：`sableos-core/src/main/java/com/sableos/core/knowledge/`。
-- [ ] T004 [US1] 编写双轨 Flyway **V23** 迁移（五表、`(kb_id, sha256)` 唯一索引、单库至多一条 `ACTIVE` 的部分唯一索引、SQLite FTS5 / PostgreSQL `tsvector` + GIN）。
+- [x] T004 [US1] 编写双轨 Flyway **V23** 迁移（五表、`(kb_id, sha256)` 唯一索引、单库至多一条 `ACTIVE` 的部分唯一索引、SQLite FTS5 / PostgreSQL `tsvector` + GIN）。
   - **预期落点**：`sableos-storage/src/main/resources/db/migration/{sqlite,postgresql}/V23__knowledge_base.sql`。
-- [ ] T005 [US1] 实现 `sableos-storage/knowledge/` 实体、仓储与 `ChunkStore` 双库方言适配器（含 BLOB/BYTEA 向量存取、单事务原子切代 `activateGeneration` 与可选 `pgvector` SPI 钩子）。
+- [x] T005 [US1] 实现 `sableos-storage/knowledge/` 实体、仓储与 `ChunkStore` 双库方言适配器（含 BLOB/BYTEA 向量存取、单事务原子切代 `activateGeneration` 与可选 `pgvector` SPI 钩子）。
   - **预期落点**：`sableos-storage/src/main/java/com/sableos/storage/knowledge/`。
-- [ ] T006 [US1] 实现 6 类格式解析器（`.md` / `.txt` / `.html` / `.csv` / `.json` / `.pdf`）与安全校验（20 MiB 上限、扩展名白名单、魔数/UTF-8、防路径穿越、防加密 PDF/炸弹内容）。
+- [x] T006 [US1] 实现 6 类格式解析器（`.md` / `.txt` / `.html` / `.csv` / `.json` / `.pdf`）与安全校验（20 MiB 上限、扩展名白名单、魔数/UTF-8、防路径穿越、防加密 PDF/炸弹内容）。
   - **预期落点**：`sableos-knowledge/src/main/java/com/sableos/knowledge/parser/`。
-- [ ] T007 [US1] 实现 `MarkdownAwareChunker`（保留标题路径、chunk 序号、起止行/页偏移、可配 `chunkSize`/`chunkOverlap`）。
+- [x] T007 [US1] 实现 `MarkdownAwareChunker`（保留标题路径、chunk 序号、起止行/页偏移、可配 `chunkSize`/`chunkOverlap`）。
   - **预期落点**：`sableos-knowledge/src/main/java/com/sableos/knowledge/MarkdownAwareChunker.java`。
-- [ ] T008 [US1] 实现 `TwoStageIndexPipeline` 与 `LocalKnowledgeBackend`：SHA-256 幂等去重、先落 `STAGING` 代文本分块、虚拟线程 + 有界队列 + `Semaphore` 异步向量化（复用 `RuntimeContextSnapshot`，不注册第二个 `TaskDecorator`）、全校验通过后原子切代、失败可重试且旧代零空窗。
+- [x] T008 [US1] 实现 `TwoStageIndexPipeline` 与 `LocalKnowledgeBackend`：SHA-256 幂等去重、先落 `STAGING` 代文本分块、虚拟线程 + 有界队列 + `Semaphore` 异步向量化（复用 `RuntimeContextSnapshot`，不注册第二个 `TaskDecorator`）、全校验通过后原子切代、失败可重试且旧代零空窗。
   - **预期落点**：`sableos-knowledge/src/main/java/com/sableos/knowledge/`。
 
 ## 3. US2 — 双路召回 + RRF 融合与无向量优雅降级（P1，FR-006 ~ FR-008）
 
-- [ ] T009 [US2] 实现显式 `EmbeddingProviderRegistry`（`openai` 兼容 `/embeddings`、阿里 `dashscope`、`mock` 离线桩），禁止类型扫描，记录 `model` 与 `dimension`。
+- [x] T009 [US2] 实现显式 `EmbeddingProviderRegistry`（`openai` 兼容 `/embeddings`、阿里 `dashscope`、`mock` 离线桩），禁止类型扫描，记录 `model` 与 `dimension`。
   - **预期落点**：`sableos-knowledge/src/main/java/com/sableos/knowledge/EmbeddingProviderRegistry.java`。
-- [ ] T010 [US2] 实现维度一致性 fail-fast 检查：同代禁止混存不同维度向量，检测到变更提示新建 `STAGING` 代全量重建。
+- [x] T010 [US2] 实现维度一致性 fail-fast 检查：同代禁止混存不同维度向量，检测到变更提示新建 `STAGING` 代全量重建。
   - **预期落点**：`sableos-knowledge/src/main/java/com/sableos/knowledge/TwoStageIndexPipeline.java`。
-- [ ] T011 [US2] 实现 `RetrievalPipeline`（关键词路 + 向量余弦路并行召回、RRF 融合 `score = Σ w_i / (k + rank_i)`、去重与排名解释、Top-K 默认 5 上限 20）及优雅降级（`EMBEDDING_NOT_CONFIGURED` / `EMBEDDING_UNAVAILABLE`，显式 `degraded=true`）。
+- [x] T011 [US2] 实现 `RetrievalPipeline`（关键词路 + 向量余弦路并行召回、RRF 融合 `score = Σ w_i / (k + rank_i)`、去重与排名解释、Top-K 默认 5 上限 20）及优雅降级（`EMBEDDING_NOT_CONFIGURED` / `EMBEDDING_UNAVAILABLE`，显式 `degraded=true`）。
   - **预期落点**：`sableos-core/src/main/java/com/sableos/core/knowledge/RetrievalPipeline.java`、`sableos-knowledge/src/main/java/com/sableos/knowledge/LocalKnowledgeBackend.java`。
-- [ ] T012 [US2] 补齐 boot 配置与装配：`EmbeddingProperties`、`KnowledgeProperties`、`KnowledgeConfiguration` 与 `application.yaml` 的 `sableos.embedding.*` / `sableos.knowledge.*` 默认段。
+- [x] T012 [US2] 补齐 boot 配置与装配：`EmbeddingProperties`、`KnowledgeProperties`、`KnowledgeConfiguration` 与 `application.yaml` 的 `sableos.embedding.*` / `sableos.knowledge.*` 默认段。
   - **预期落点**：`sableos-boot/src/main/java/com/sableos/boot/knowledge/`、`sableos-boot/src/main/resources/application.yaml`。
 
 ## 4. US3 — Agent 绑定隔离与 `retrieve_knowledge` 工具闭环（P2，FR-009 ~ FR-011）
 
-- [ ] T013 [US3] 扩展 `AgentDefinitionFile` / `Profile` 支持可选 `knowledge_bases: [<kbId>...]` 与启动期存在性校验，实现 `KnowledgeBindingService`。
+- [x] T013 [US3] 扩展 `AgentDefinitionFile` / `Profile` 支持可选 `knowledge_bases: [<kbId>...]` 与启动期存在性校验，实现 `KnowledgeBindingService`。
   - **预期落点**：`sableos-core/src/main/java/com/sableos/core/agent/`、`sableos-core/src/main/java/com/sableos/core/profile/`、`sableos-knowledge/`。
-- [ ] T014 [US3] 实现 `KnowledgeTools`（`retrieve_knowledge(query, kbId?, topK?)`）：标 `@ToolAttributes(readOnly = true, sideEffectClass = READ_ONLY)`，输出稳定引用 `[kbId:docPath#chunkIndex]` 与降级尾行，越权返回 `KNOWLEDGE_BASE_NOT_BOUND`；登记 `ToolSandboxWiringTest.EXEMPTIONS` 并附理由。
+- [x] T014 [US3] 实现 `KnowledgeTools`（`retrieve_knowledge(query, kbId?, topK?)`）：标 `@ToolAttributes(readOnly = true, sideEffectClass = READ_ONLY)`，输出稳定引用 `[kbId:docPath#chunkIndex]` 与降级尾行，越权返回 `KNOWLEDGE_BASE_NOT_BOUND`；登记 `ToolSandboxWiringTest.EXEMPTIONS` 并附理由。
   - **预期落点**：`sableos-knowledge/src/main/java/com/sableos/knowledge/KnowledgeTools.java`、`ToolSandboxWiringTest`。
-- [ ] T015 [US3] 接入 019 `ToolResultRef`（大片段预算裁剪）与 048 最小化审计（`queryHash` / `kbId` / `topK` / `hitCount` / `degraded` 落 `tool_invocations`，不原样落敏感长文本）。
+- [x] T015 [US3] 接入 019 `ToolResultRef`（大片段预算裁剪）与 048 最小化审计（`queryHash` / `kbId` / `topK` / `hitCount` / `degraded` 落 `tool_invocations`，不原样落敏感长文本）。
   - **预期落点**：`sableos-knowledge/src/main/java/com/sableos/knowledge/KnowledgeTools.java`、`sableos-core/src/main/java/com/sableos/core/knowledge/`。
-- [ ] T016 [US3] 编写 `KnowledgeToolsTest` 与并行调度单测：验证只读并行（021）、越权零泄漏、空命中与异常语义区分、最小化审计。
+- [x] T016 [US3] 编写 `KnowledgeToolsTest` 与并行调度单测：验证只读并行（021）、越权零泄漏、空命中与异常语义区分、最小化审计。
   - **预期落点**：`sableos-knowledge/src/test/java/com/sableos/knowledge/`。
 
 ## 5. US4 — 管理台、CLI 与删除保护（P3，FR-012 / FR-013）
@@ -60,7 +60,7 @@
 
 ## 6. 验收与 Harness 门禁（TC-063-01 ~ TC-063-06，H1 ~ H6）
 
-- [ ] T021 编写并实跑单测与离线评测夹具：覆盖 `TC-063-01`（6 类格式 + 去重 + 坏样本）、`TC-063-03`（10 篇同义文档 Recall@5 对比 + 无向量/超时降级）、`TC-063-04`（混维 fail-fast）。
+- [x] T021 编写并实跑单测与离线评测夹具：覆盖 `TC-063-01`（6 类格式 + 去重 + 坏样本）、`TC-063-03`（10 篇同义文档 Recall@5 对比 + 无向量/超时降级）、`TC-063-04`（混维 fail-fast）。
   - **预期落点**：`sableos-knowledge/src/test/java/com/sableos/knowledge/`。
 - [ ] T022 编写并实跑 `KnowledgeIT`（SQLite）：覆盖 `TC-063-02`（并发检索 + 故障不中断 + 重试切代无双 `ACTIVE`）与 `TC-063-05`（绑定隔离、并行、审计、409 删除保护）。
   - **预期落点**：`sableos-boot/src/test/java/com/sableos/boot/knowledge/KnowledgeIT.java`。

@@ -49,6 +49,10 @@
     </dependency>
     <dependency>
       <groupId>com.sableos</groupId>
+      <artifactId>sableos-knowledge</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.sableos</groupId>
       <artifactId>sableos-cli</artifactId>
     </dependency>
 

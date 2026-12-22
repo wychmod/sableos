@@ -1,0 +1,77 @@
+package com.sableos.core.knowledge;
+
+import java.util.List;
+import java.util.Optional;
+
+/** 知识库持久化端口：实现负责方言差异、FTS/tsvector 与单事务切代。 */
+public interface ChunkStore {
+
+  KnowledgeBase createKnowledgeBase(KnowledgeBase knowledgeBase);
+
+  KnowledgeBase updateKnowledgeBase(KnowledgeBase knowledgeBase);
+
+  Optional<KnowledgeBase> findKnowledgeBase(String kbId);
+
+  Optional<KnowledgeBase> findKnowledgeBaseByName(String name);
+
+  List<KnowledgeBase> listKnowledgeBases();
+
+  Optional<KnowledgeDocument> findDocumentBySha256(String kbId, String sha256);
+
+  Optional<KnowledgeDocument> findDocument(String kbId, String documentId);
+
+  List<KnowledgeDocument> listDocuments(String kbId);
+
+  KnowledgeDocument saveDocument(KnowledgeDocument document);
+
+  KnowledgeDocument updateDocumentStatus(
+      String documentId, KnowledgeDocumentStatus status, String errorSummary);
+
+  KnowledgeGeneration createGeneration(String kbId, Integer embeddingDim);
+
+  Optional<KnowledgeGeneration> findGeneration(String generationId);
+
+  List<KnowledgeGeneration> listGenerations(String kbId);
+
+  Optional<KnowledgeGeneration> activeGeneration(String kbId);
+
+  void saveChunks(List<KnowledgeChunk> chunks);
+
+  List<KnowledgeChunk> listChunks(String generationId);
+
+  void saveEmbedding(KnowledgeEmbedding embedding);
+
+  void deleteEmbeddingsForGeneration(String generationId);
+
+  void markGenerationReady(String generationId, int docCount, int chunkCount, Integer embeddingDim);
+
+  void markGenerationFailed(String generationId, String errorSummary);
+
+  /** 单事务：旧 ACTIVE 置 RETIRED、目标 READY 置 ACTIVE、知识库指针原子切换。 */
+  void activateGeneration(String kbId, String generationId);
+
+  List<KeywordMatch> keywordSearch(String kbId, String query, int limit);
+
+  List<VectorMatch> vectorSearch(String kbId, EmbeddingVector query, int limit);
+
+  /** 一代内已声明/已观察到的向量维度；无向量返回空。 */
+  Optional<Integer> embeddingDimension(String generationId);
+
+  /** 关键词后端命中（未融合）；rawScore 为 BM25/ts_rank 或等价分值。 */
+  record KeywordMatch(KnowledgeChunk chunk, double rawScore) {
+    public KeywordMatch {
+      if (chunk == null) {
+        throw new IllegalArgumentException("chunk 不能为空");
+      }
+    }
+  }
+
+  /** 向量后端命中（未融合）；rawScore 为余弦相似度。 */
+  record VectorMatch(KnowledgeChunk chunk, double rawScore) {
+    public VectorMatch {
+      if (chunk == null) {
+        throw new IllegalArgumentException("chunk 不能为空");
+      }
+    }
+  }
+}

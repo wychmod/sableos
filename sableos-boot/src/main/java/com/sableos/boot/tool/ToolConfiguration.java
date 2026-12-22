@@ -265,6 +265,7 @@ public class ToolConfiguration {
       SearchProvider searchProvider,
       McpClientService mcpClientService,
       MemoryTools memoryTools,
+      com.sableos.knowledge.KnowledgeTools knowledgeTools,
       com.sableos.tool.builtin.SkillTools skillTools,
       NotifyChannelStore notifyChannelStore,
       com.sableos.core.prompt.ToolResultRefStore toolResultRefStore,
@@ -313,6 +314,8 @@ public class ToolConfiguration {
     registry.registerAnnotated(new com.sableos.tool.builtin.DelegationTools(delegationService));
     // 028：按需披露当前 Agent 已绑定 Skill 的正文（只读、路径由 ContextLoader 强制校验）。
     registry.registerAnnotated(skillTools);
+    // 063：只读知识检索；绑定隔离在工具入口校验，结果由 019 统一按上下文预算裁剪。
+    registry.registerAnnotated(knowledgeTools);
     // 28 节：notify 每次执行从全局注册表解析渠道，改渠道无需重启 Agent。
     registry.register(
         new NotifyTools(sandbox, new WebhookNotifyAdapter(restClient), notifyChannelStore));

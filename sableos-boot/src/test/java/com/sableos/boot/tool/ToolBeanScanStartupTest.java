@@ -68,7 +68,8 @@ class ToolBeanScanStartupTest {
           "load_skill_resource",
           "notify",
           "save_memory",
-          "recall_memory");
+          "recall_memory",
+          "retrieve_knowledge");
 
   private static final String SCANNED_TOOL = "demo_lookup";
 

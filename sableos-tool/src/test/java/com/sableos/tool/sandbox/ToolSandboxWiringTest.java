@@ -117,7 +117,12 @@ class ToolSandboxWiringTest {
                   + "绑定校验（软链归属 + 真实目录落在 skills 根内）、包内相对路径校验（拒绝绝对路径 / 盘符 / '..' / NUL）、"
                   + "toRealPath 后的二次包内判定、二进制与字节上限全部由 ContextLoader.readBoundSkillResource 强制完成；"
                   + "工具侧不接受任意文件路径、不执行脚本、不回显绝对路径。同理不能改走全局 FILE_READ 白名单："
-                  + "那等于把公共 skills 根对所有 Agent 开放，未绑定的 Agent 会越权读到别人的 Skill"));
+                  + "那等于把公共 skills 根对所有 Agent 开放，未绑定的 Agent 会越权读到别人的 Skill"),
+          Map.entry(
+              "com.sableos.knowledge.KnowledgeTools.retrieveKnowledge(java.lang.String, java.lang.String, java.lang.Integer)",
+              "063：只读本地知识库文本，不产生文件、进程或网络动作，没有涉外目标可供校验；"
+                  + "访问边界由 Profile 显式 knowledge_bases 绑定与工具入口的零泄漏校验保证，"
+                  + "检索调用仍由 ToolExecutor 落 tool_invocations 最小化审计"));
 
   /**
    * 扫描到的 {@code @Tool} 方法数下限。低于它说明包名或注解换过、规则正在空转（"零目标通过"），比断言失败更危险。 新增工具不必改此数；若某次重构让计数下降，须先确认不是漏注册。
@@ -169,7 +174,11 @@ class ToolSandboxWiringTest {
 
     assertThat(actual)
         .as("EXEMPTIONS 中存在失效条目（方法已删除、改名或不再是 @Tool）——请同步清理，避免豁免表腐化")
-        .containsAll(EXEMPTIONS.keySet());
+        // 外部模块的 @Tool 不在 sableos-tool 的测试类路径上；其方法名契约由 KnowledgeToolsTest 单独钉住。
+        .containsAll(
+            EXEMPTIONS.keySet().stream()
+                .filter(name -> name.startsWith(BUILTIN_PACKAGE + "."))
+                .toList());
   }
 
   // ---------- 内部实现 ----------
